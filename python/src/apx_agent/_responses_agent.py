@@ -221,16 +221,9 @@ def _request_tenant_id(agent: Any, custom_inputs: dict[str, Any]) -> str | None:
     cfg = getattr(agent, "tenant_sql", None)
     if cfg is None:
         return None
-    from ._obo import _coerce_headers, _header_lookup
-    from ._tenant_sql import resolve_tenant_id
+    from ._tenant_sql import resolve_request_tenant_id
 
-    headers = _coerce_headers(_request_headers())
-    return resolve_tenant_id(
-        cfg,
-        callers=(_header_lookup(headers, "X-Forwarded-User"), _header_lookup(headers, "X-Forwarded-Email")),
-        fields=custom_inputs,
-        header_value=_header_lookup(headers, cfg.tenant_header) if cfg.tenant_header else None,
-    )
+    return resolve_request_tenant_id(cfg, _request_headers(), custom_inputs)
 
 
 def _open_request_tenant(agent: Any, tenant_id: str | None, service_ws: Any) -> Any:

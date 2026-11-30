@@ -52,29 +52,39 @@ SQL runner bound to the tenant's token on the pinned warehouse.
 
 ## What apx-agent enforces
 
-- **The tenant id comes only from trusted request context.** On the durable
-  agent server, apx-agent reads it from the invocation input field
-  (`tenant_field`). On the Responses agent, it reads it from `custom_inputs` or
-  `tenant_header`. Either way, apx-agent honors the tenant id only when the
-  authenticated upstream caller is in `trusted_callers`. On the durable server,
-  the caller is the runtime's verified request user. On the Responses agent, it
-  is `X-Forwarded-User` or `X-Forwarded-Email` from the Apps proxy. The tenant
-  never comes from the model, a tool argument, or a prompt. A tool that exposes
-  a tenant parameter to the model is refused.
+- **The tenant id comes only from trusted request context.** apx-agent honors
+  the tenant id only when the authenticated upstream caller is in
+  `trusted_callers`. Where it reads each value depends on the route:
+
+  | Route | Tenant id from | Upstream caller from |
+  |---|---|---|
+  | Durable agent server | invocation input field (`tenant_field`) | the runtime's verified request user |
+  | Responses agent | `custom_inputs` or `tenant_header` | `X-Forwarded-User` / `X-Forwarded-Email` |
+  | ChatAgent (`/invocations`) | `custom_inputs` or `tenant_header` | `X-Forwarded-User` / `X-Forwarded-Email` on that route, never `custom_inputs` |
+  | `/tools/<name>` and MCP `call_tool` | `tenant_header` only | `X-Forwarded-User` / `X-Forwarded-Email` |
+
+  A direct tool call's body holds the tool's arguments, so it never names the
+  tenant. Those routes need `tenant_header` and refuse without it. MCP
+  forwards the upstream caller and `tenant_header` to the tool route. A
+  ChatAgent turn run outside a served route has no trusted caller and is
+  refused. The tenant never comes from the model, a tool argument, or a
+  prompt. A tool that exposes a tenant parameter to the model is refused.
 - **Refusal, never fallback.** If the request has no tenant id, comes from an
   untrusted caller, or carries a tenant id that does not match
   `tenant_pattern`, it is refused before any SQL runs. A provider failure or an
   expired token is also refused. Tenant SQL never falls back to the app service
   principal or to the per-user client, including when
-  `APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK` is set.
-- **Tools that cannot use per-tenant credentials fail at compile time and in
-  `apx-agent doctor`.** A tool may depend on `Dependencies.TenantSql`,
+  `APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK` is set. On `/invocations` and
+  `/tools/<name>`, a refusal is an HTTP 403.
+- **Tools that cannot use per-tenant credentials fail at compile time, at app
+  startup, and in `apx-agent doctor`.** A tool may depend on `Dependencies.TenantSql`,
   `Principal`, `Progress`, or `State`. Tools that use `UserClient`,
   `Workspace`, `Sql`, `Client`, `Headers`, or `Request` are refused, as are
   remote sub-agents and `platform_tools`. To allow a tool you have reviewed,
   wrap it with `apx_agent.tenant_safe(fn)`.
 - **Per-tenant state.** Session and thread keys, durable checkpoint threads,
-  and the memory principal all include the tenant id. Two tenants behind the
+  and the memory principal (including `Dependencies.Principal` on a direct
+  tool call) all include the tenant id. Two tenants behind the
   same upstream caller and the same raw session id never share state. The
   durable session-history route is refused in tenant mode, because a history
   read does not name a tenant.
@@ -100,5 +110,5 @@ filtering. Doctor does not yet check these grants.
 - Tenant credentials for UC function tools and other warehouse tools beyond
   `sql_tool`.
 - Signed upstream tenant assertions.
-- The ChatAgent and direct `/tools/<name>` routes. There, a
-  `Dependencies.TenantSql` tool is refused.
+- The A2A route (`message/send`). It refuses tenant-mode turns, because its
+  task store is owned per upstream caller, not per tenant.

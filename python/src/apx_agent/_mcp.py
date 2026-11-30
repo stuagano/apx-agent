@@ -20,13 +20,33 @@ class _McpComponents:
 _mcp_auth_header: contextvars.ContextVar[str] = contextvars.ContextVar("_mcp_auth_header", default="")
 _mcp_obo_token: contextvars.ContextVar[str] = contextvars.ContextVar("_mcp_obo_token", default="")
 _mcp_caller_email: contextvars.ContextVar[str] = contextvars.ContextVar("_mcp_caller_email", default="")
+_mcp_tenant_headers: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "_mcp_tenant_headers", default=None
+)
 
 
-def set_mcp_auth(auth_header: str, obo_token: str, caller_email: str) -> None:
-    """Set MCP auth context for the current request (called from protocol routes)."""
+def set_mcp_auth(
+    auth_header: str, obo_token: str, caller_email: str, tenant_headers: dict[str, str] | None = None
+) -> None:
+    """Set MCP auth context for the current request (called from protocol routes).
+
+    *tenant_headers* (tenant mode only) are forwarded to the tool route, which
+    resolves the tenant from them under the trusted-caller rules.
+    """
     _mcp_auth_header.set(auth_header)
     _mcp_obo_token.set(obo_token)
     _mcp_caller_email.set(caller_email)
+    _mcp_tenant_headers.set(tenant_headers)
+
+
+def mcp_tenant_headers(request: Any) -> dict[str, str] | None:
+    """The upstream caller and tenant header to forward to ``/tools`` in tenant mode."""
+    ctx = getattr(request.app.state, "agent_context", None)
+    cfg = getattr(ctx.agent, "tenant_sql", None) if ctx is not None else None
+    if cfg is None:
+        return None
+    names = ["X-Forwarded-User", *([cfg.tenant_header] if cfg.tenant_header else [])]
+    return {name: request.headers[name] for name in names if name in request.headers}
 
 
 def _build_mcp_components(ctx: AgentContext, app: FastAPI, api_prefix: str = "/api") -> _McpComponents:
@@ -74,6 +94,9 @@ def _build_mcp_components(ctx: AgentContext, app: FastAPI, api_prefix: str = "/a
         if mcp_caller:
             # The tool route enforces the callers allowlist (#831) on this header.
             extra_headers["X-Forwarded-Email"] = mcp_caller
+        tenant_headers = _mcp_tenant_headers.get()
+        if tenant_headers:
+            extra_headers.update(tenant_headers)
 
         async with AsyncClient(
             transport=ASGITransport(app=app),

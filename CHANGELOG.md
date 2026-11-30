@@ -6,6 +6,24 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Per-tenant SQL credentials on ChatAgent and direct `/tools/<name>` routes
+  (#1297).** Extends bring-your-own per-tenant SQL credentials for row-level
+  filtering to two more routes. On ChatAgent (`/invocations`, streaming and
+  non-streaming), the tenant id comes from `custom_inputs` or `tenant_header`.
+  The upstream caller comes only from the Apps proxy headers on that route,
+  never from `custom_inputs`. On a direct `/tools/<name>` call, and on MCP
+  `call_tool`, which dispatches through it, the tenant id comes only from
+  `tenant_header`. A tool-call body never names the tenant, so these routes
+  need `tenant_header` set. `Dependencies.TenantSql` and
+  `sql_tool(tenant=True)` run as the provider's token on the pinned
+  warehouse. A missing tenant, an untrusted caller, a pattern mismatch, or a
+  provider failure returns 403 before any SQL runs, with no fallback to the
+  app service principal or `user_ws`. Session keys, checkpoint threads, and
+  the memory principal (`Dependencies.Principal` on `/tools/<name>`) include
+  the tenant. An app in tenant mode now refuses unsupported tools at startup,
+  because direct tool routes skip compilation. The A2A route stays fail
+  closed: it refuses tenant-mode turns.
+
 - **Bring-your-own per-tenant SQL credentials for row-level filtering
   (#1295).** A new `tenant_sql=` agent setting registers an app-supplied
   provider that turns a tenant id into a token. apx-agent never mints these tokens. `sql_tool(tenant=True)` and

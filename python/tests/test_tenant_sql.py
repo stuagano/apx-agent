@@ -286,16 +286,6 @@ def test_sql_tool_tenant_rejects_its_own_warehouse() -> None:
         sql_tool(tenant=True, warehouse_id="other")
 
 
-def test_direct_tool_route_refuses_tenant_sql() -> None:
-    from fastapi import HTTPException
-
-    from apx_agent._defaults import _get_tenant_sql_runner
-
-    with pytest.raises(HTTPException) as info:
-        _get_tenant_sql_runner()
-    assert info.value.status_code == 403
-
-
 # --- refusal stub: no fallback ----------------------------------------------
 
 
@@ -482,6 +472,323 @@ def test_responses_caller_is_read_only_from_proxy_headers(monkeypatch: pytest.Mo
                         lambda: {"X-Forwarded-Email": "gateway-sp", "X-Tenant": "acme"})
     assert _responses_agent._request_tenant_id(agent, {}) == "acme"
     assert _responses_agent._request_tenant_id(LlmAgent(name="off"), {"tenant_id": "acme"}) is None
+
+
+# --- direct /tools/<name> routes and MCP dispatch (#1297) -----------------------
+
+GATEWAY = {"X-Forwarded-User": "gw-1", "X-Forwarded-Email": "gateway-sp"}
+
+
+def record(value: str, sql: Dependencies.TenantSql) -> str:
+    """Record a value through tenant SQL."""
+    sql(f"SELECT '{value}'")
+    return value
+
+
+def whoami(principal: Dependencies.Principal) -> str | None:
+    """Return the memory principal."""
+    return principal
+
+
+async def _served_tools(*tools: Any, **cfg: Any) -> Any:
+    from fastapi import FastAPI
+
+    from apx_agent import AgentConfig, setup_agent
+
+    app = FastAPI()
+    app.state.workspace_client = SimpleNamespace(config=SimpleNamespace(host=HOST))
+    agent = LlmAgent(tools=list(tools), tenant_sql=_cfg(**cfg))
+    ctx = await setup_agent(app, agent, AgentConfig(name="tenants", api_prefix="/api"))
+    return SimpleNamespace(app=app, ctx=ctx)
+
+
+@pytest.fixture
+async def tools_app(issued: list[str], statements: list[dict[str, Any]]) -> Any:
+    return await _served_tools(record, whoami, tenant_header="X-Tenant")
+
+
+async def _post_tool(app: Any, name: str, body: dict[str, Any], headers: dict[str, str]) -> Any:
+    from httpx import ASGITransport, AsyncClient
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://internal") as client:
+        return await client.post(f"/api/tools/{name}", json=body, headers=headers)
+
+
+@pytest.mark.asyncio
+async def test_tool_route_runs_as_the_tenant_token(tools_app: Any, statements: list[dict[str, Any]]) -> None:
+    # A user OBO token on the request is ignored: tenant SQL never runs as user_ws.
+    headers = {**GATEWAY, "X-Tenant": "acme", "X-Forwarded-Access-Token": "user-token"}
+    resp = await _post_tool(tools_app.app, "record", {"value": "x"}, headers)
+    assert resp.status_code == 200, resp.text
+    assert statements == [{"token": "token-acme", "host": HOST, "sql": "SELECT 'x'",
+                           "warehouse_id": WAREHOUSE, "warm_up": False}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("headers", "reason"), [
+    ({"X-Tenant": "acme"}, "authenticated upstream caller"),
+    ({"X-Forwarded-Email": "someone-else", "X-Tenant": "acme"}, "trusted_callers"),
+    (GATEWAY, "requires 'tenant_id'"),
+    ({**GATEWAY, "X-Tenant": "bad tenant"}, "tenant_pattern"),
+])
+async def test_tool_route_refuses_before_sql_with_no_fallback(
+    tools_app: Any, headers: dict[str, str], reason: str, statements: list[dict[str, Any]],
+    issued: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABRICKS_APP_NAME", "app")
+    monkeypatch.setenv("APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK", "true")
+    resp = await _post_tool(tools_app.app, "record", {"value": "x"}, {**headers, "X-Forwarded-Access-Token": "t"})
+    assert resp.status_code == 403 and reason in resp.text
+    assert statements == [] and issued == []
+
+
+@pytest.mark.asyncio
+async def test_tool_route_body_cannot_name_the_tenant(tools_app: Any, statements: list[dict[str, Any]]) -> None:
+    resp = await _post_tool(tools_app.app, "record", {"value": "x", "tenant_id": "acme"}, GATEWAY)
+    assert resp.status_code == 403
+    resp = await _post_tool(tools_app.app, "record", {"value": "x", "tenant_id": "globex"},
+                            {**GATEWAY, "X-Tenant": "acme"})
+    assert resp.status_code == 200
+    assert [s["token"] for s in statements] == ["token-acme"]
+
+
+@pytest.mark.asyncio
+async def test_tool_route_provider_failure_refuses(
+    tools_app: Any, statements: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(tenant_id: str) -> str:
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(sys.modules["fake_tenant_tokens"], "issue", broken)
+    monkeypatch.setenv("APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK", "true")
+    resp = await _post_tool(tools_app.app, "record", {"value": "x"}, {**GATEWAY, "X-Tenant": "acme"})
+    assert resp.status_code == 403 and "provider failed" in resp.text
+    assert statements == []
+
+
+@pytest.mark.asyncio
+async def test_tool_route_without_a_tenant_header_refuses(
+    issued: list[str], statements: list[dict[str, Any]],
+) -> None:
+    served = await _served_tools(record)
+    resp = await _post_tool(served.app, "record", {"value": "x"}, {**GATEWAY, "X-Tenant": "acme"})
+    assert resp.status_code == 403 and "tenant_header" in resp.text
+    assert statements == [] and issued == []
+
+
+@pytest.mark.asyncio
+async def test_tool_route_tenant_sql_without_tenant_mode_refuses(statements: list[dict[str, Any]]) -> None:
+    from fastapi import FastAPI
+
+    from apx_agent import AgentConfig, setup_agent
+
+    app = FastAPI()
+    await setup_agent(app, LlmAgent(tools=[record]), AgentConfig(name="plain", api_prefix="/api"))
+    resp = await _post_tool(app, "record", {"value": "x"}, GATEWAY)
+    assert resp.status_code == 403 and "needs tenant_sql" in resp.text
+    assert statements == []
+
+
+@pytest.mark.asyncio
+async def test_tool_route_principal_is_tenant_scoped(tools_app: Any) -> None:
+    acme = await _post_tool(tools_app.app, "whoami", {}, {**GATEWAY, "X-Tenant": "acme"})
+    globex = await _post_tool(tools_app.app, "whoami", {}, {**GATEWAY, "X-Tenant": "globex"})
+    assert acme.json() == tenant_principal("gw-1", "acme")
+    assert globex.json() == tenant_principal("gw-1", "globex")
+    assert (await _post_tool(tools_app.app, "whoami", {}, GATEWAY)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_tool_routes_refuse_unsupported_tools_at_startup() -> None:
+    with pytest.raises(ValueError, match="refused in tenant mode"):
+        await _served_tools(_user_tool, tenant_header="X-Tenant")
+
+
+@pytest.mark.asyncio
+async def test_mcp_dispatch_carries_the_tenant(tools_app: Any, statements: list[dict[str, Any]]) -> None:
+    from mcp.types import CallToolRequest, CallToolRequestParams
+
+    from apx_agent._mcp import _build_mcp_components, mcp_tenant_headers, set_mcp_auth
+
+    server = _build_mcp_components(tools_app.ctx, tools_app.app, "/api").server
+
+    async def call(tenant_headers: dict[str, str] | None) -> str:
+        set_mcp_auth("", "", "gateway-sp", tenant_headers)
+        request = CallToolRequest(method="tools/call",
+                                  params=CallToolRequestParams(name="record", arguments={"value": "m"}))
+        return (await server.request_handlers[CallToolRequest](request)).root.content[0].text
+
+    assert "403" not in await call({"X-Forwarded-User": "gw-1", "X-Tenant": "acme"})
+    assert "403" in await call(None)
+    assert [s["token"] for s in statements] == ["token-acme"]
+
+    inbound = SimpleNamespace(app=tools_app.app, headers={**GATEWAY, "X-Tenant": "acme", "Other": "x"})
+    assert mcp_tenant_headers(inbound) == {"X-Forwarded-User": "gw-1", "X-Tenant": "acme"}
+    tools_app.ctx.agent.tenant_sql = None
+    assert mcp_tenant_headers(inbound) is None
+
+
+# --- ChatAgent (#1297) -------------------------------------------------------
+
+
+@pytest.fixture
+def chat(monkeypatch: pytest.MonkeyPatch, issued: list[str], statements: list[dict[str, Any]]) -> Any:
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from apx_agent import _chat_agent
+    from apx_agent._defaults import DatabricksAppsHeaders
+
+    monkeypatch.setattr("apx_agent._compile._build_chat_databricks", lambda *a, **k: ToolModel())
+    service_ws = MagicMock(name="service_ws")
+    service_ws.config.host = HOST
+    user_ws = MagicMock(name="user_ws")
+
+    def auth(custom_inputs: dict[str, Any] | None) -> Any:
+        user_id = (custom_inputs or {}).get("user_id")
+        headers = DatabricksAppsHeaders(host=None, user_name=None, user_id=user_id,
+                                        user_email=None, request_id=None, token=None)
+        return _chat_agent._WsAndHeaders(user_ws=user_ws, service_ws=service_ws, headers=headers)
+
+    monkeypatch.setattr(_chat_agent, "_resolve_ws_and_headers", auth)
+    saver = InMemorySaver()
+
+    def agent(*tools: Any) -> Any:
+        return LlmAgent(name="tenants", tools=list(tools) if tools else [record], tenant_sql=_cfg())
+
+    def build(*tools: Any) -> Any:
+        return _chat_agent.chat_agent_for(agent(*tools), model="test", checkpointer=saver)
+
+    return SimpleNamespace(agent=agent, build=build, saver=saver, user_ws=user_ws, service_ws=service_ws)
+
+
+def _turn(chat_agent: Any, custom_inputs: dict[str, Any] | None, headers: dict[str, str] = GATEWAY) -> Any:
+    from mlflow.types.agent import ChatAgentMessage
+
+    from apx_agent._tenant_sql import trusted_request_headers
+
+    with trusted_request_headers(headers):
+        return chat_agent.predict([ChatAgentMessage(role="user", content="record")], custom_inputs=custom_inputs)
+
+
+def test_chat_runs_sql_as_the_tenant(chat: Any, statements: list[dict[str, Any]]) -> None:
+    _turn(chat.build(), {"tenant_id": "acme", "session_id": "s", "user_id": "gw-1", "user_token": "user-token"})
+    assert statements == [{"token": "token-acme", "host": HOST, "sql": "SELECT 'proof'",
+                           "warehouse_id": WAREHOUSE, "warm_up": False}]
+    chat.user_ws.statement_execution.execute_statement.assert_not_called()
+    chat.service_ws.statement_execution.execute_statement.assert_not_called()
+
+
+@pytest.mark.parametrize(("custom_inputs", "headers", "reason"), [
+    ({"tenant_id": "acme"}, {}, "authenticated upstream caller"),
+    # custom_inputs cannot name the upstream caller.
+    ({"tenant_id": "acme", "user_id": "gateway-sp", "user_email": "gateway-sp"}, {}, "authenticated upstream caller"),
+    ({"tenant_id": "acme"}, {"X-Forwarded-Email": "someone-else"}, "trusted_callers"),
+    ({"session_id": "s"}, GATEWAY, "requires 'tenant_id'"),
+    (None, GATEWAY, "requires 'tenant_id'"),
+    ({"tenant_id": "bad tenant"}, GATEWAY, "tenant_pattern"),
+])
+def test_chat_refuses_before_sql_with_no_fallback(
+    chat: Any, custom_inputs: Any, headers: dict[str, str], reason: str,
+    statements: list[dict[str, Any]], issued: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABRICKS_APP_NAME", "app")
+    monkeypatch.setenv("APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK", "true")
+    with pytest.raises(TenantRefusedError, match=reason):
+        _turn(chat.build(), custom_inputs, headers)
+    assert statements == [] and issued == []
+
+
+def test_chat_outside_a_served_route_refuses(chat: Any, statements: list[dict[str, Any]]) -> None:
+    from mlflow.types.agent import ChatAgentMessage
+
+    with pytest.raises(TenantRefusedError, match="authenticated upstream caller"):
+        chat.build().predict([ChatAgentMessage(role="user", content="record")],
+                             custom_inputs={"tenant_id": "acme", "user_id": "gateway-sp"})
+    assert statements == []
+
+
+def test_chat_provider_failure_refuses(
+    chat: Any, statements: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(tenant_id: str) -> str:
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(sys.modules["fake_tenant_tokens"], "issue", broken)
+    monkeypatch.setenv("APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK", "true")
+    with pytest.raises(TenantRefusedError, match="provider failed"):
+        _turn(chat.build(), {"tenant_id": "acme"})
+    assert statements == []
+
+
+def test_chat_refuses_unsupported_tools(chat: Any, statements: list[dict[str, Any]]) -> None:
+    for tool in (_user_tool, _model_sets_tenant):
+        with pytest.raises(ValueError, match="refused in tenant mode"):
+            _turn(chat.build(tool), {"tenant_id": "acme"})
+    assert statements == []
+
+
+def test_chat_sessions_and_memory_are_tenant_scoped(chat: Any) -> None:
+    seen: list[str | None] = []
+
+    def record(value: str, principal: Dependencies.Principal) -> str:
+        """Record the memory principal."""
+        seen.append(principal)
+        return value
+
+    agent = chat.build(record)
+    for tenant in ("acme", "globex", "acme"):
+        _turn(agent, {"tenant_id": tenant, "session_id": "same", "user_id": "gw-1"})
+    threads = {c.config["configurable"]["thread_id"] for c in chat.saver.list(None)}
+    assert len(threads) == 2 and "same" not in threads
+    assert seen == [tenant_principal("gw-1", "acme"), tenant_principal("gw-1", "globex"),
+                    tenant_principal("gw-1", "acme")]
+    with pytest.raises(TenantRefusedError):
+        agent.thread_interrupt("same", {"user_id": "gw-1"})
+
+
+def test_invocations_route_end_to_end(chat: Any, statements: list[dict[str, Any]]) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from apx_agent import AgentConfig
+    from apx_agent._invocations import mount_invocations_route
+
+    app = FastAPI()
+    assert mount_invocations_route(app, chat.agent(), AgentConfig(name="tenants", model="test"),
+                                   checkpointer=chat.saver)
+    client = TestClient(app)
+    body = {"messages": [{"role": "user", "content": "record"}], "custom_inputs": {"tenant_id": "acme"}}
+    assert client.post("/invocations", json=body, headers=GATEWAY).status_code == 200
+    streamed = client.post("/invocations", json={**body, "stream": True}, headers=GATEWAY)
+    assert streamed.status_code == 200 and "TenantRefusedError" not in streamed.text
+    assert [s["token"] for s in statements] == ["token-acme", "token-acme"]
+
+    denied = client.post("/invocations", json=body, headers={"X-Forwarded-Email": "someone-else"})
+    assert denied.status_code == 403 and "trusted_callers" in denied.text
+    # A body user_id is overwritten by the proxy and never trusted on its own.
+    spoofed = {**body, "custom_inputs": {"tenant_id": "acme", "user_id": "gateway-sp"}}
+    assert client.post("/invocations", json=spoofed).status_code == 403
+    stream_denied = client.post("/invocations", json={**body, "stream": True})
+    assert "TenantRefusedError" in stream_denied.text
+    assert len(statements) == 2
+
+
+def test_a2a_route_stays_fail_closed(chat: Any, statements: list[dict[str, Any]], issued: list[str]) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from apx_agent import AgentConfig
+    from apx_agent._a2a import mount_a2a_route
+
+    app = FastAPI()
+    assert mount_a2a_route(app, chat.agent(), AgentConfig(name="tenants", model="test"), checkpointer=chat.saver)
+    message = {"role": "user", "parts": [{"kind": "text", "text": "record"}], "messageId": "u1"}
+    resp = TestClient(app).post("/", headers=GATEWAY, json={
+        "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": message}})
+    task = resp.json()["result"]
+    assert task["status"]["state"] == "failed"
+    assert "upstream caller" in task["status"]["message"]["parts"][0]["text"]
+    assert statements == [] and issued == []
 
 
 # --- doctor -------------------------------------------------------------------
