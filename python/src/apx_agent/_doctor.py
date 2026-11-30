@@ -1411,7 +1411,8 @@ def _memory_store_capacity(client: Any, store_name: str | None) -> Check:
         ids = {store.id for store in client.memory_stores.list()}
     except Exception:
         return Check(label, Status.WARN, "Could not list workspace memory stores; capacity is unverified",
-                     "Rerun doctor as a workspace admin to count memory stores.")
+                     "Any workspace user can list memory stores; check authentication, that the "
+                     "Agent Memory Sessions preview is enabled, and that the API is available in this region.")
     count = len(ids)
     detail = f"{count} of {MEMORY_STORE_CAP} memory stores per workspace (counts stores visible to the checking identity)"
     if count < _MEMORY_STORE_WARN_AT:
