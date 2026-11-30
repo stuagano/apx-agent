@@ -731,6 +731,49 @@ class NativeBinding(BaseModel):
     timeout_s: float = Field(default=60, gt=0, le=600)
 
 
+class TenantSqlConfig(BaseModel):
+    """Bring-your-own per-tenant SQL credentials for row-level filtering.
+
+    The app supplies ``provider``, a ``"module:function"`` path to a callable
+    that turns a tenant id into a token (a ``str`` or a
+    :class:`~apx_agent.TenantToken`). apx-agent never mints these tokens.
+    SQL tools that opt in run as that token on the pinned warehouse, so
+    warehouse views can filter rows per tenant. The tenant id is read from the
+    request only when the authenticated upstream caller is in
+    ``trusted_callers``; it never comes from the model.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(pattern=r"^[A-Za-z_][\w.]*:[A-Za-z_]\w*$")
+    """Import path of the token provider, for example ``"myapp.tokens:for_tenant"``."""
+    warehouse_id: str = Field(min_length=1)
+    """Pinned SQL warehouse; tenant mode never auto-selects one."""
+    trusted_callers: list[str] = Field(min_length=1)
+    """Upstream callers (user id, user name, or email) allowed to name a tenant."""
+    tenant_field: str = Field(default="tenant_id", min_length=1)
+    """Request field (``custom_inputs`` or the native invocation input) carrying the tenant id."""
+    tenant_header: str | None = None
+    """Optional HTTP header carrying the tenant id, honored only from a trusted caller."""
+    tenant_pattern: str = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"
+    """Full-match pattern every tenant id must satisfy."""
+    refresh_before_s: float = Field(default=60, ge=0)
+    """Fetch a new token when a cached one has less than this much lifetime left."""
+    default_ttl_s: float = Field(default=300, gt=0)
+    """Cache lifetime for a provider that returns a bare token without an expiry."""
+    max_tenants: int = Field(default=1024, ge=1)
+    """LRU bound on the process-local token cache."""
+
+    @field_validator("tenant_pattern")
+    @classmethod
+    def _compiles(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"tenant_pattern is not a valid regular expression: {exc}") from exc
+        return value
+
+
 class AgentConfig(BaseModel):
     """Agent configuration — declared as agent constructor arguments in agent.py or constructed directly."""
 
@@ -890,6 +933,9 @@ class AgentConfig(BaseModel):
 
     data: DataConfig | None = None
     """Declared data governance (ABAC tags + policies) — see ``data=``."""
+
+    tenant_sql: TenantSqlConfig | None = None
+    """Bring-your-own per-tenant SQL credentials — see ``tenant_sql=``."""
 
     tools: list[dict[str, Any]] = []
     """Tool declarations from a YAML spec ``tools:`` block.

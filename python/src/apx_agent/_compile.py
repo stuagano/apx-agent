@@ -63,6 +63,7 @@ from ._defaults import (
     _get_progress,
     _get_request,
     _get_sql_runner,
+    _get_tenant_sql_runner,
     _get_user_client,
     _get_workspace_client,
     get_databricks_headers,
@@ -90,6 +91,7 @@ if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
     from fastapi import Request
     from ._eval_fixtures import _FixtureReplay
+    from ._tenant_sql import TenantSqlSession
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +129,22 @@ class CompileContext:
     platform_tools: dict[str, list[Any]] | None = None
     """agent.toml tools by id, already materialized (see _platform_tools).
     None = not provided (only the durable host materializes them)."""
+    tenant_mode: bool = False
+    """The agent declares ``tenant_sql``: principals are tenant-scoped."""
+    tenant: "TenantSqlSession | None" = None
+    """The request's resolved tenant; never stored on ``user_ws``."""
+
+
+def _request_principal(ctx: CompileContext) -> str | None:
+    """The memory principal: the OBO user, tenant-scoped in tenant mode."""
+    user_id = ctx.headers.user_id if ctx.headers else None
+    if not ctx.tenant_mode:
+        return user_id
+    if ctx.tenant is None:
+        return None
+    from ._tenant_sql import tenant_principal
+
+    return tenant_principal(user_id, ctx.tenant.tenant_id)
 
 
 # ---------------------------------------------------------------------------
@@ -139,12 +157,14 @@ def _make_dep_resolvers(ctx: CompileContext) -> dict[Any, Any]:
     from ._sql import run_sql
 
     user_ws = ctx.user_ws
+    tenant = ctx.tenant
     return {
         _get_workspace_client: ctx.service_ws,
         _get_user_client: user_ws,
         get_databricks_headers: ctx.headers,
         _get_sql_runner: None if user_ws is None else lambda q: run_sql(user_ws, q),
-        _get_principal: (ctx.headers.user_id if ctx.headers else None),  # E3b
+        _get_tenant_sql_runner: None if tenant is None else tenant.run,
+        _get_principal: _request_principal(ctx),  # E3b
         _get_progress: emit_progress,  # tool progress → trace span events
         _get_request: ctx.request,
     }
@@ -199,16 +219,21 @@ def _make_langchain_tool(fn: Any, ctx: CompileContext) -> Any:
     resolved_deps = _resolve_deps_for_fn(fn, ctx)
     is_async = inspect.iscoroutinefunction(fn)
     state_param = _state_param_name(fn)
-    missing_user_identity = ctx.user_ws is None and any(
-        dependency in {_get_user_client, _get_sql_runner}
-        for dependency in _tool_dependency_callables(fn).values()
+    dependencies = set(_tool_dependency_callables(fn).values())
+    missing_user_identity = ctx.user_ws is None and bool(
+        dependencies & {_get_user_client, _get_sql_runner}
     )
+    # Tenant SQL never falls back to user_ws or the app service principal.
+    missing_tenant = ctx.tenant is None and _get_tenant_sql_runner in dependencies
 
-    if missing_user_identity:
+    if missing_user_identity or missing_tenant:
         from ._obo import ApxIdentityError
 
         message = (
-            f"Tool {fn.__name__!r} requires an OBO user identity, but this request "
+            f"Tool {fn.__name__!r} requires a resolved tenant, but this request "
+            "did not provide one; refusing."
+            if missing_tenant
+            else f"Tool {fn.__name__!r} requires an OBO user identity, but this request "
             "did not provide one."
         )
         if is_async:
@@ -480,8 +505,11 @@ def _memory_recall_middleware(agent: LlmAgent, ctx: CompileContext) -> Any | Non
     cfg = getattr(agent, "_apx_memory_config", None)
     if store is None or cfg is None or not cfg.auto_recall:
         return None
-    request_principal = ctx.headers.user_id if ctx.headers else None
-    principal = request_principal or getattr(agent, "_apx_memory_principal", None)
+    request_principal = _request_principal(ctx)
+    # Tenant mode never recalls under the attach-time default principal.
+    principal = request_principal if ctx.tenant_mode else (
+        request_principal or getattr(agent, "_apx_memory_principal", None)
+    )
     if not principal:
         return None
 
@@ -2039,6 +2067,7 @@ def compile_to_langgraph(
     headers: Any | None = None,
     checkpointer: Any | None = None,
     platform_tools: dict[str, list[Any]] | None = None,
+    tenant: "TenantSqlSession | None" = None,
 ) -> Any:
     """Compile an apx-agent declarative agent tree to a LangGraph runtime.
 
@@ -2060,6 +2089,10 @@ def compile_to_langgraph(
             declare ``Dependencies.Headers``.
         platform_tools: Materialized agent.toml tools by id, bound to every
             leaf that references them with ``platform_tools(...)``.
+        tenant: The request's resolved tenant (tenant mode only), which
+            ``Dependencies.TenantSql`` closes over. ``None`` refuses those
+            tools. When the agent declares ``tenant_sql``, every tool must be
+            able to run in tenant mode or compilation raises.
 
     Returns:
         A LangGraph ``CompiledStateGraph``. Invoke with
@@ -2097,6 +2130,11 @@ def compile_to_langgraph(
             "checkpointer (short-term memory) is currently supported only for "
             f"LlmAgent and GraphAgent, not {type(agent).__name__}."
         )
+    tenant_cfg = getattr(agent, "tenant_sql", None)
+    if tenant_cfg is not None:
+        from ._tenant_sql import require_tenant_safe_tools
+
+        require_tenant_safe_tools(agent, tenant_cfg)
     ctx = CompileContext(
         service_ws=service_ws,
         user_ws=ws,
@@ -2105,5 +2143,7 @@ def compile_to_langgraph(
         checkpointer=checkpointer,
         remote_leaf_bindings=getattr(agent, "_apx_remote_leaf_bindings", {}),
         platform_tools=None if platform_tools is None else dict(platform_tools),
+        tenant_mode=tenant_cfg is not None,
+        tenant=tenant,
     )
     return _compile_any(agent, ctx)

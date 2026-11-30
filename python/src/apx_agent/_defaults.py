@@ -277,6 +277,24 @@ def _get_sql_runner(headers: HeadersDependency) -> SqlRunnerFn:
 SqlDependency: TypeAlias = Annotated[SqlRunnerFn, Depends(_get_sql_runner)]
 
 
+def _get_tenant_sql_runner() -> SqlRunnerFn:
+    """SQL runner bound to the request tenant's own credentials (tenant mode).
+
+    Resolved by the compiled agent from trusted request context; see
+    ``_tenant_sql``. A direct ``/tools/<name>`` call carries no resolved tenant,
+    so it is refused rather than run under any other identity.
+    """
+    from fastapi import HTTPException
+
+    raise HTTPException(
+        status_code=403,
+        detail="Per-tenant SQL runs only through the agent invocation path; refusing.",
+    )
+
+
+TenantSqlDependency: TypeAlias = Annotated[SqlRunnerFn, Depends(_get_tenant_sql_runner)]
+
+
 # Not a FastAPI Depends — resolved per-call from LangGraph state, not the request
 # cycle. See _compile._make_stateful_langchain_tool and
 # docs/design/keyed-state-tool-access.md.
@@ -326,6 +344,12 @@ class Dependencies:
     Sql: TypeAlias = SqlDependency
     """SQL runner bound to the current user's workspace — excluded from schemas.
     Recommended usage: ``sql: Dependencies.Sql``"""
+
+    TenantSql: TypeAlias = TenantSqlDependency
+    """SQL runner bound to the request tenant's own credentials on the pinned
+    ``tenant_sql`` warehouse — excluded from schemas. Never the user or app
+    client; a request with no resolved tenant is refused.
+    Recommended usage: ``sql: Dependencies.TenantSql``"""
 
     Principal: TypeAlias = PrincipalDependency
     """Per-request OBO user identity from X-Forwarded-User.

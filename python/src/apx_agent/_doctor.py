@@ -249,6 +249,9 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
         app_constants = check_app_constants(agent, agent_config, cwd / "agent.py")
         if app_constants is not None:
             project.append(app_constants)
+        tenant_check = check_tenant_sql(agent, agent_config)
+        if tenant_check is not None:
+            project.append(tenant_check)
     memory_check = check_memory_backend(cwd, auth_ok=auth.status is Status.OK)
     if memory_check is not None:
         project.append(memory_check)
@@ -326,6 +329,22 @@ def _agent_toml_rows(cwd: Path, agent: BaseAgent, config: AgentConfig | None) ->
                       "Install apx-agent[agentbricks] to check agent.toml.")]
     except ValueError as exc:
         return [Check("agent.toml", Status.FAIL, str(exc))]
+
+
+def check_tenant_sql(agent: BaseAgent | None, config: AgentConfig | None) -> Check | None:
+    """Tenant mode: every tool must be able to run with per-tenant credentials."""
+    cfg = config.tenant_sql if config is not None else None
+    if cfg is None:
+        return None
+    if agent is None:
+        return Check("Tenant SQL", Status.SKIP, "agent not importable; tools not checked")
+    from ._tenant_sql import tenant_tool_problems  # noqa: PLC0415
+
+    problems = tenant_tool_problems(agent, cfg)
+    if problems:
+        return Check("Tenant SQL", Status.FAIL, "; ".join(problems),
+                     "Use sql_tool(tenant=True) / Dependencies.TenantSql, or mark a tool tenant_safe.")
+    return Check("Tenant SQL", Status.OK, f"all tools run with per-tenant credentials on warehouse {cfg.warehouse_id}")
 
 
 def check_python_version() -> Check:

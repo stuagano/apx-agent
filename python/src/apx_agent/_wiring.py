@@ -578,6 +578,9 @@ def finalize_agent(
         apply_config_knobs(agent, config)
         apply_config_service_policies(agent, config)
         _apply_remote_leaf_bindings(agent, config.bindings)
+        if config.tenant_sql is not None:
+            # The served handlers read tenant mode off the root agent.
+            agent.tenant_sql = config.tenant_sql
 
     # Attach config-declared memory/example tools after Python tools have been
     # registered, so their names are already in the collision guard.

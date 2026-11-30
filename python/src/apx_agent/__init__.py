@@ -172,6 +172,8 @@ from ._durable_agent import compile_to_durable_agent_server
 
 # Unified OBO header extraction (both runtimes use this)
 from ._obo import apps_inbound_oauth_headers, extract_obo_headers, make_obo_workspace_client
+from ._models import TenantSqlConfig
+from ._tenant_sql import TenantRefusedError, TenantToken, tenant_safe
 
 # Resource declaration — auto-derive MLflow resources from the agent tree
 from ._resources import (
@@ -585,6 +587,11 @@ __all__ = [
     "apps_inbound_oauth_headers",
     "extract_obo_headers",
     "make_obo_workspace_client",
+    # Bring-your-own per-tenant SQL credentials
+    "TenantRefusedError",
+    "TenantSqlConfig",
+    "TenantToken",
+    "tenant_safe",
     # Resource declaration
     "ResourceSpec",
     "ServiceBinding",

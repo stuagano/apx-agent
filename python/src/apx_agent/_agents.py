@@ -38,6 +38,7 @@ from ._models import (
     OutputGuardrailFn,
     RuntimeTarget,
     SessionBackendConfig,
+    TenantSqlConfig,
     _ToolFn,
     FLOW_GRAPH_TOOL_NAME,
     message_input_schema,
@@ -113,6 +114,7 @@ class AgentSettings(TypedDict, total=False):
     executor: str
     example: ExampleBackendConfig
     app_state: dict[str, Any]
+    tenant_sql: TenantSqlConfig
 
 
 class CompositeSettings(AgentSettings, total=False):
@@ -148,6 +150,8 @@ class BaseAgent:
     example: ExampleBackendConfig | None = None
     app_state: dict[str, Any] | None = None
     """Deploy-time constants seeded as ``app:<key>`` on every invoke (#1233)."""
+    tenant_sql: TenantSqlConfig | None = None
+    """Bring-your-own per-tenant SQL credentials for row-level filtering."""
     _description: str | None = None
     _overrides: Mapping[str, Any] = MappingProxyType({})
     """Per-agent values that differ from the app's; written by resolve_settings."""

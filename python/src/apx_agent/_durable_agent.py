@@ -187,6 +187,21 @@ def _validate_native_input(value: Any, agent: BaseAgent, *, checkpointed: bool,
             "parts": parts, "domain_input": domain_input}
 
 
+def _durable_tenant_id(cfg: Any, value: Any, user_ws: Any) -> str:
+    """The tenant named on a native invocation's ``cfg.tenant_field``.
+
+    The upstream caller is the SDK-verified request user; the tenant field is
+    honored only when that caller is in ``trusted_callers``.
+    """
+    from ._tenant_sql import resolve_tenant_id
+
+    callers: list[str | None] = []
+    if user_ws is not None:
+        me = user_ws.current_user.me()
+        callers = [me.id, me.user_name]
+    return resolve_tenant_id(cfg, callers=callers, fields=value if isinstance(value, dict) else None)
+
+
 def _session_state_client(store_name: str, service_ws: Any) -> Any:
     """The SDK client bound to the App's managed store, for composite session_keys."""
     from databricks_agentkit.runtime.session_store_client import SessionStoreClient
@@ -221,7 +236,14 @@ def compile_durable_handlers(
     report = inspect_target(agent, target="durable_agent_server", checkpointer=checkpointer,
                             requirements=RuntimeRequirements(recovery=recovery, user_identity=require_user))
     report.require_compatible()
-    require_user = require_user or report.user_identity_required
+    tenant_cfg = getattr(agent, "tenant_sql", None)
+    if tenant_cfg is not None:
+        from ._tenant_sql import require_tenant_safe_tools
+
+        # Refuse unsupported tools at startup, not on the first request.
+        require_tenant_safe_tools(agent, tenant_cfg)
+    # Tenant mode trusts only a verified upstream caller.
+    require_user = require_user or report.user_identity_required or tenant_cfg is not None
     if checkpointer is not None and not isinstance(agent, (LlmAgent, GraphAgent)):
         raise ValueError("Checkpoint sessions currently require LlmAgent or GraphAgent")
 
@@ -269,6 +291,11 @@ def compile_durable_handlers(
         """The session's transcript, read from the checkpoint ``execute`` writes (#978)."""
         if checkpointer is None:
             return {"messages": []}
+        if tenant_cfg is not None:
+            from ._tenant_sql import TenantRefusedError
+
+            # A history read names no tenant, so it cannot find a tenant-scoped thread.
+            raise TenantRefusedError("Session history is unavailable in tenant mode; refusing.")
         config = session_thread_config(getattr(agent, "_name", None), session_id, request_principal(auth))
         saved = checkpointer.get_tuple(config)
         messages = saved.checkpoint["channel_values"].get("messages", []) if saved is not None else []
@@ -287,6 +314,16 @@ def compile_durable_handlers(
             # developer's own profile, forwarded so bound peers can be tested (#1178).
             forward = has_delegates and (not auth._local or not os.environ.get("DATABRICKS_APP_NAME"))
             headers = durable_request_headers(auth, principal=principal, forward=forward)
+        thread_user = headers.user_id if headers is not None else None
+        tenant = None
+        if tenant_cfg is not None:
+            from ._tenant_sql import open_tenant_session, tenant_principal
+
+            tenant_id = _durable_tenant_id(tenant_cfg, value, user_ws)
+            # The tenant field is request context, not native input.
+            value = {k: v for k, v in value.items() if k != tenant_cfg.tenant_field}
+            tenant = open_tenant_session(tenant_cfg, tenant_id, host=service_ws.config.host)
+            thread_user = tenant_principal(thread_user, tenant_id)
         validated = _validate_native_input(value, agent, checkpointed=checkpointer is not None,
                                            recovery=recovery, session_id=context.session_id)
         messages = validated["messages"]
@@ -297,8 +334,7 @@ def compile_durable_handlers(
         config = None
         if checkpointer is not None:
             session = context.session_id
-            config = session_thread_config(getattr(agent, "_name", None), session,
-                                           headers.user_id if headers is not None else None)
+            config = session_thread_config(getattr(agent, "_name", None), session, thread_user)
         keys = getattr(agent, "_session_keys", ())
         state_thread = None
         if keys and session_state_client is not None:
@@ -306,7 +342,7 @@ def compile_durable_handlers(
 
             session = context.session_id
             state_thread = session_thread_config(getattr(agent, "_name", None), session,
-                                                 headers.user_id if headers is not None else None)["configurable"]["thread_id"]
+                                                 thread_user)["configurable"]["thread_id"]
             # A typed caller's fresh part wins over a persisted key of the same name.
             loaded = load_session_state(session_state_client, state_thread, keys)
             domain_input.update({k: v for k, v in loaded.items() if k not in domain_input})
@@ -315,7 +351,7 @@ def compile_durable_handlers(
         graph = compile_to_langgraph(
             agent, ws=user_ws, service_ws=service_ws, model=model, headers=headers,
             **({"checkpointer": checkpointer} if checkpointer is not None else {}),
-            platform_tools=platform,
+            platform_tools=platform, **({"tenant": tenant} if tenant is not None else {}),
         )
         input_messages = [HumanMessage(content=m["content"]) for m in messages]
         if parts is not None:
@@ -463,7 +499,7 @@ def compile_to_durable_agent_server(
 
     report = inspect_target(agent, target="durable_agent_server", checkpointer=checkpointer)
     policy = InvocationAuthPolicy.from_manifest(allow_missing=True)
-    if require_user or report.user_identity_required:
+    if require_user or report.user_identity_required or getattr(agent, "tenant_sql", None) is not None:
         policy = replace(policy, user_required=True)
     if recovery and policy.requires_user:
         raise ValueError("recovery is incompatible with the manifest's request-user authentication")

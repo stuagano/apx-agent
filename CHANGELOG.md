@@ -6,6 +6,24 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Bring-your-own per-tenant SQL credentials for row-level filtering
+  (#1295).** A new `tenant_sql=` agent setting registers an app-supplied
+  provider that turns a tenant id into a token. apx-agent never mints these tokens. `sql_tool(tenant=True)` and
+  `Dependencies.TenantSql` run as that token on the pinned `warehouse_id`.
+  The token is kept off the per-user client, and the mode requires a pinned
+  warehouse. apx-agent reads the tenant id from the request only when the
+  authenticated upstream caller is in `trusted_callers`, and never from the
+  model. A missing tenant, an untrusted caller, a pattern mismatch, or a
+  provider failure refuses the request before any SQL runs. There is no
+  fallback to the app service principal or `user_ws`, even with
+  `APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK`. Tools that cannot use per-tenant
+  credentials fail at compile time and in `apx-agent doctor`, unless they are
+  marked `tenant_safe`. Session keys, durable checkpoint threads, and the
+  memory principal include the tenant id. Tokens are cached per tenant with
+  refresh before expiry and an LRU bound, and they are never logged. The mode
+  is wired on the durable agent server and the Responses agent. Grant checks
+  and deploy grants come later. See `docs/safety/tenant-sql.md`.
+
 - **`apx-agent doctor`: the memory-store list-failure hint no longer says to
   rerun as a workspace admin (#1292).** Databricks documents that any workspace
   user can list memory stores, so when the `Memory store capacity` count cannot
