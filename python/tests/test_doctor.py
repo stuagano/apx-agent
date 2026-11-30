@@ -106,6 +106,12 @@ def test_native_provisioning_defers_only_missing_stores(code):
     # The capacity count fails on the same error and stays a WARN; it never blocks provisioning.
     assert [check.status for check in checks] == [Status.OK, Status.WARN, expected, expected, Status.FAIL]
     assert "sensitive-response" not in repr(checks)
+    # #1292: any workspace user can list stores, so the hint names auth / preview / API, not admin.
+    assert "capacity is unverified" in checks[1].detail
+    list_fix = checks[1].fix
+    assert list_fix is not None
+    assert all(word in list_fix for word in ("authentication", "preview", "API"))
+    assert "admin" not in list_fix
     if expected is Status.WARN:
         assert all("Agent Bricks" in check.fix and "unverified" in check.detail for check in checks[2:4])
     assert all(call.args[0] == "GET" for call in ws.api_client.do.call_args_list)

@@ -6,6 +6,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent doctor`: the memory-store list-failure hint no longer says to
+  rerun as a workspace admin (#1292).** Databricks documents that any workspace
+  user can list memory stores, so when the `Memory store capacity` count cannot
+  list them the fix now points at authentication, Agent Memory Sessions preview
+  enablement, and API availability. The check stays a WARN with capacity
+  unverified.
+
 - **`apx-agent doctor` counts workspace memory stores against the 50-store cap
   (#1289).** For a managed-memory agent, online doctor lists the workspace's
   memory stores (every page) and adds a `Memory store capacity` check: OK below
@@ -13,7 +20,7 @@ All notable changes to apx-agent. Format loosely follows
   declared store does not exist yet and so cannot be created. The fix points at
   the Databricks docs and says that raising the limit means contacting a
   Databricks representative. The count covers the stores the checking identity
-  can list, so a non-admin may see fewer than the workspace holds. Offline doctor
+  can list. Offline doctor
   still skips workspace probes. A native Agent Bricks deploy that fails with
   `Workspace has reached the maximum of … managed memory stores` now gets the
   same hint instead of the generic failure. Neither check blocks provisioning.
