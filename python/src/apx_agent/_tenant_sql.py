@@ -25,6 +25,7 @@ Raw tokens are never logged; tenant ids are logged as audit hashes.
 
 from __future__ import annotations
 
+import contextvars
 import importlib
 import json
 import logging
@@ -32,7 +33,8 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -51,12 +53,15 @@ __all__ = [
     "TenantSqlSession",
     "TenantToken",
     "TenantTokenCache",
+    "chat_tenant_id",
     "open_tenant_session",
     "require_tenant_safe_tools",
+    "resolve_request_tenant_id",
     "resolve_tenant_id",
     "tenant_principal",
     "tenant_safe",
     "tenant_tool_problems",
+    "trusted_request_headers",
 ]
 
 
@@ -193,6 +198,50 @@ def resolve_tenant_id(
     if not isinstance(tenant_id, str) or re.fullmatch(cfg.tenant_pattern, tenant_id) is None:
         raise TenantRefusedError("The tenant id does not match tenant_sql.tenant_pattern; refusing the request.")
     return tenant_id
+
+
+def resolve_request_tenant_id(
+    cfg: TenantSqlConfig, headers: Any, fields: Mapping[str, Any] | None
+) -> str:
+    """:func:`resolve_tenant_id` for an HTTP request behind the Apps proxy.
+
+    The upstream caller is read only from ``X-Forwarded-User`` /
+    ``X-Forwarded-Email`` in *headers*, never from *fields*.
+    """
+    from ._obo import _coerce_headers, _header_lookup
+
+    h = _coerce_headers(headers)
+    return resolve_tenant_id(
+        cfg,
+        callers=(_header_lookup(h, "X-Forwarded-User"), _header_lookup(h, "X-Forwarded-Email")),
+        fields=fields,
+        header_value=_header_lookup(h, cfg.tenant_header) if cfg.tenant_header else None,
+    )
+
+
+_TRUSTED_HEADERS: contextvars.ContextVar[Mapping[str, str] | None] = contextvars.ContextVar(
+    "apx_tenant_trusted_headers", default=None
+)
+
+
+@contextmanager
+def trusted_request_headers(headers: Mapping[str, str]) -> Iterator[None]:
+    """Hand a served route's proxy headers to the ChatAgent for one turn.
+
+    ``ChatAgent.predict`` sees only ``custom_inputs``, which the client
+    controls, so tenant mode reads the upstream caller from these headers.
+    A turn run outside a served route has none and is refused.
+    """
+    token = _TRUSTED_HEADERS.set(dict(headers))
+    try:
+        yield
+    finally:
+        _TRUSTED_HEADERS.reset(token)
+
+
+def chat_tenant_id(cfg: TenantSqlConfig, custom_inputs: Mapping[str, Any] | None) -> str:
+    """The ChatAgent turn's tenant: trusted route headers plus ``custom_inputs``."""
+    return resolve_request_tenant_id(cfg, _TRUSTED_HEADERS.get(), custom_inputs)
 
 
 def tenant_principal(principal: str | None, tenant_id: str) -> str:

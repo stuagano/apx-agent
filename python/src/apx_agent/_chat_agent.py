@@ -314,6 +314,46 @@ def _resolve_ws_and_headers(
     )
 
 
+@dataclass(frozen=True)
+class _ChatTurnScope:
+    custom_inputs: dict[str, Any] | None
+    tenant_id: str | None
+
+
+def _scoped_chat_inputs(
+    agent: BaseAgent, custom_inputs: dict[str, Any] | None
+) -> _ChatTurnScope:
+    """Resolve the turn's tenant (tenant mode) and namespace its session key.
+
+    #491: the client ``session_id`` is namespaced by the OBO principal so the
+    checkpoint thread and conversation key cannot collide across users. In
+    tenant mode the tenant, read only from trusted route headers and
+    ``custom_inputs`` (never the model), is folded in too; an unresolved
+    tenant raises :class:`~apx_agent.TenantRefusedError` before anything runs.
+    """
+    from ._obo import extract_obo_headers, scope_session_key
+
+    cfg = getattr(agent, "tenant_sql", None)
+    tenant_id = None
+    if cfg is not None:
+        from ._tenant_sql import chat_tenant_id
+
+        tenant_id = chat_tenant_id(cfg, custom_inputs)
+    principal = extract_obo_headers(custom_inputs=custom_inputs).get("user_id") if custom_inputs else None
+    return _ChatTurnScope(scope_session_key(custom_inputs, principal, tenant_id), tenant_id)
+
+
+def _tenant_compile_kwargs(agent: BaseAgent, tenant_id: str | None, service_ws: Any) -> dict[str, Any]:
+    """``compile_to_langgraph`` kwargs carrying the turn's tenant SQL session."""
+    if tenant_id is None:
+        return {}
+    from ._tenant_sql import open_tenant_session
+
+    cfg = agent.tenant_sql
+    assert cfg is not None
+    return {"tenant": open_tenant_session(cfg, tenant_id, host=service_ws.config.host)}
+
+
 # ---------------------------------------------------------------------------
 # Message conversion: ChatAgentMessage ↔ langchain BaseMessage
 # ---------------------------------------------------------------------------
@@ -652,13 +692,10 @@ def chat_agent_for(
             # Namespace the thread key by the OBO principal so it matches the
             # scoped key predict() stores under (#491) — else an A2A pause-check
             # with the raw contextId wouldn't find predict's namespaced interrupt.
-            from ._obo import extract_obo_headers, scope_session_key
-            _principal = (
-                extract_obo_headers(custom_inputs=custom_inputs).get("user_id")
-                if custom_inputs else None
-            )
-            scoped_id = scope_session_key({"session_id": session_id}, _principal)
-            thread_key = (scoped_id or {}).get("session_id", session_id)
+            # In tenant mode the tenant is part of that key too.
+            raw = {**(custom_inputs or {}), "session_id": session_id}
+            scoped = _scoped_chat_inputs(self._agent, raw).custom_inputs
+            thread_key = (scoped or {}).get("session_id", session_id)
             lg_config = {"configurable": {"thread_id": thread_key}}
             auth = _resolve_ws_and_headers(custom_inputs)
             graph = compile_to_langgraph(
@@ -796,13 +833,12 @@ def chat_agent_for(
             from ._trace_store import ensure_capture_processor
             ensure_capture_processor()
 
-            # #491: namespace the client session_id by the OBO principal so the
-            # checkpoint thread + conversation key can't collide across users.
-            # Both _load_or_create_conversation and _short_term_thread read the
-            # (now scoped) session_id, so this one rewrite covers both.
-            from ._obo import extract_obo_headers, scope_session_key
-            _principal = extract_obo_headers(custom_inputs=custom_inputs).get("user_id")
-            custom_inputs = scope_session_key(custom_inputs, _principal)
+            # #491 + tenant mode: namespace the client session_id by the OBO
+            # principal (and tenant). Both _load_or_create_conversation and
+            # _short_term_thread read the scoped session_id, so this one rewrite
+            # covers both. A tenant-mode turn with no trusted tenant refuses here.
+            turn = _scoped_chat_inputs(self._agent, custom_inputs)
+            custom_inputs = turn.custom_inputs
 
             conv = self._load_or_create_conversation(custom_inputs)
             conv_id = conv.conversation_id if conv is not None else None
@@ -855,6 +891,7 @@ def chat_agent_for(
                         service_ws=_auth.service_ws,
                         model=effective_model,
                         headers=_auth.headers,
+                        **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
                         **({"checkpointer": checkpointer} if checkpointer else {}),
                     )
 
@@ -981,13 +1018,9 @@ def chat_agent_for(
             from ._trace_store import ensure_capture_processor
             ensure_capture_processor()
 
-            # #491: namespace the client session_id by the OBO principal so the
-            # checkpoint thread + conversation key can't collide across users.
-            # Both _load_or_create_conversation and _short_term_thread read the
-            # (now scoped) session_id, so this one rewrite covers both.
-            from ._obo import extract_obo_headers, scope_session_key
-            _principal = extract_obo_headers(custom_inputs=custom_inputs).get("user_id")
-            custom_inputs = scope_session_key(custom_inputs, _principal)
+            # See predict — principal/tenant-scoped session key, or refuse.
+            turn = _scoped_chat_inputs(self._agent, custom_inputs)
+            custom_inputs = turn.custom_inputs
 
             conv = self._load_or_create_conversation(custom_inputs)
             conv_id = conv.conversation_id if conv is not None else None
@@ -1035,6 +1068,7 @@ def chat_agent_for(
                     service_ws=_auth.service_ws,
                     model=effective_model,
                     headers=_auth.headers,
+                    **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
                     **({"checkpointer": checkpointer} if checkpointer else {}),
                 )
                 # Session budget (#768): refuse before running if already over.
