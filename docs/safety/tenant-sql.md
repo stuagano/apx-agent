@@ -46,6 +46,9 @@ Optional fields, with their defaults:
 | `refresh_before_s` | `60` | Refresh a cached token with less lifetime left |
 | `default_ttl_s` | `300` | Lifetime of a bare-string token |
 | `max_tenants` | `1024` | LRU bound on the token cache |
+| `views` | `[]` | Tenant-filtered views (`catalog.schema.view`), for doctor's grant check |
+| `base_tables` | `[]` | Base tables behind those views (`catalog.schema.table`), for doctor's grant check |
+| `tenant_principal` | none | UC principal the tenant credentials act as (user, service principal application id, or group), for doctor's grant check |
 
 A custom tool opts in with `sql: Dependencies.TenantSql`. That dependency is a
 SQL runner bound to the tenant's token on the pinned warehouse.
@@ -100,13 +103,45 @@ The tenant credentials need `CAN USE` on the pinned warehouse and `SELECT` on
 the tenant-filtered views. Do not grant the app service principal `SELECT` on
 the base tables behind those views. If you do, SQL that runs as the app (for
 example a non-tenant tool you marked `tenant_safe`) could bypass row-level
-filtering. Doctor does not yet check these grants.
+filtering.
+
+Declare the views and base tables so `apx-agent doctor --online` can check
+these grants:
+
+```python
+tenant_sql=TenantSqlConfig(
+    ...,
+    views=["main.tenant.orders_v"],
+    base_tables=["main.raw.orders"],
+    tenant_principal="tenant-readers",  # optional
+)
+```
+
+The `Tenant SQL grants` row then reports:
+
+| Finding | Status |
+|---|---|
+| The app service principal or `tenant_principal` holds `SELECT` or `ALL PRIVILEGES` on a base table, granted on the table, its schema, or its catalog | FAIL |
+| `tenant_principal` lacks `SELECT` on a view, or the warehouse ACL gives neither it nor the `users` group `CAN USE` or higher | WARN |
+| The identity running doctor cannot list grants on an object (grants unverified), or an object is not found | WARN |
+| No `views` or `base_tables` declared, offline, or no auth | SKIP |
+
+Doctor reads grants as the identity running it, not as the app or a tenant,
+and never changes them. It reads Unity Catalog effective privileges, which
+include grants inherited from the schema and catalog. A permissions error on
+that read is a WARN, so run doctor as an owner, or a user with `MANAGE` on
+these objects, to verify every grant. Doctor never calls the token provider, so
+it checks tenant credentials only through `tenant_principal`. If you leave it
+unset, doctor checks only the app service principal. The warehouse check reads
+the warehouse ACL directly. It does not expand group membership beyond a
+direct entry for `tenant_principal` or the `users` group, so it reports a
+missing `CAN USE` as a WARN, not a FAIL.
 
 ## Not yet covered
 
-- Doctor checks for warehouse `CAN USE`, `SELECT` on the views, and app
-  service principal grants on base tables, plus deploy-time grants for the
-  warehouse and views.
+- Deploy-time grants for the warehouse and views. Deploy grants resources to
+  the app service principal, and the tenant credentials are what need
+  `CAN USE` and `SELECT`, so deploy does not emit them.
 - Tenant credentials for UC function tools and other warehouse tools beyond
   `sql_tool`.
 - Signed upstream tenant assertions.

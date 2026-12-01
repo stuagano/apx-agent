@@ -763,6 +763,14 @@ class TenantSqlConfig(BaseModel):
     """Cache lifetime for a provider that returns a bare token without an expiry."""
     max_tenants: int = Field(default=1024, ge=1)
     """LRU bound on the process-local token cache."""
+    views: list[str] = []
+    """Tenant-filtered views (``catalog.schema.view``) the tenant credentials read; doctor checks their grants."""
+    base_tables: list[str] = []
+    """Tables behind ``views`` (``catalog.schema.table``). Doctor flags any direct read grant on them."""
+    tenant_principal: str | None = None
+    """UC principal the tenant credentials act as (user, service principal application id, or group).
+
+    Optional; when set, doctor checks its grants as well as the app service principal's."""
 
     @field_validator("tenant_pattern")
     @classmethod
@@ -772,6 +780,22 @@ class TenantSqlConfig(BaseModel):
         except re.error as exc:
             raise ValueError(f"tenant_pattern is not a valid regular expression: {exc}") from exc
         return value
+
+    @field_validator("views", "base_tables")
+    @classmethod
+    def _three_part(cls, names: list[str]) -> list[str]:
+        for name in names:
+            parts = name.split(".")
+            if len(parts) != 3 or not all(p.strip() for p in parts):
+                raise ValueError(f"{name!r} must be a three-part UC name (catalog.schema.name)")
+        return names
+
+    @model_validator(mode="after")
+    def _views_are_not_base_tables(self) -> "TenantSqlConfig":
+        both = sorted(set(self.views) & set(self.base_tables))
+        if both:
+            raise ValueError(f"listed as both a view and a base table: {', '.join(both)}")
+        return self
 
 
 class AgentConfig(BaseModel):

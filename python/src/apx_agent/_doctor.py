@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from ._models import AgentConfig
+from ._models import AgentConfig, TenantSqlConfig
 
 if TYPE_CHECKING:
     from ._agents import BaseAgent
@@ -252,6 +252,9 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
         tenant_check = check_tenant_sql(agent, agent_config)
         if tenant_check is not None:
             project.append(tenant_check)
+        tenant_grants = check_tenant_sql_grants(agent_config, auth_ok=auth.status is Status.OK, online=online)
+        if tenant_grants is not None:
+            project.append(tenant_grants)
     memory_check = check_memory_backend(cwd, auth_ok=auth.status is Status.OK)
     if memory_check is not None:
         project.append(memory_check)
@@ -345,6 +348,121 @@ def check_tenant_sql(agent: BaseAgent | None, config: AgentConfig | None) -> Che
         return Check("Tenant SQL", Status.FAIL, "; ".join(problems),
                      "Use sql_tool(tenant=True) / Dependencies.TenantSql, or mark a tool tenant_safe.")
     return Check("Tenant SQL", Status.OK, f"all tools run with per-tenant credentials on warehouse {cfg.warehouse_id}")
+
+
+_READ_PRIVILEGES = frozenset({"SELECT", "ALL_PRIVILEGES"})
+# Warehouse permission levels that include CAN USE.
+_WAREHOUSE_USE_LEVELS = frozenset({"CAN_USE", "CAN_MONITOR", "CAN_MANAGE", "IS_OWNER"})
+
+
+def _read_grants(ws: Any, name: str, principal: str) -> list[str]:
+    """Each read privilege ``principal`` holds on ``name``, with where it is granted.
+
+    Effective privileges include those inherited from the schema and catalog, so a
+    catalog- or schema-level ``SELECT`` covers the table just as a table grant does."""
+    response = ws.grants.get_effective("TABLE", name, principal=principal)
+    found: list[str] = []
+    for assignment in response.privilege_assignments or []:
+        for privilege in assignment.privileges or []:
+            if privilege.privilege is not None and privilege.privilege.value in _READ_PRIVILEGES:
+                origin = privilege.inherited_from_name
+                where = f"{privilege.inherited_from_type.value.lower()} {origin}" if origin else "the table"
+                found.append(f"{privilege.privilege.value} (granted on {where})")
+    return found
+
+
+def _can_use_warehouse(ws: Any, warehouse_id: str, principal: str) -> bool:
+    """True when the warehouse ACL gives ``principal`` (or the ``users`` group) CAN USE or more."""
+    acl = ws.warehouses.get_permissions(warehouse_id).access_control_list or []
+    for entry in acl:
+        if principal not in (entry.user_name, entry.group_name, entry.service_principal_name) and entry.group_name != "users":
+            continue
+        if any(p.permission_level is not None and p.permission_level.value in _WAREHOUSE_USE_LEVELS
+               for p in entry.all_permissions or []):
+            return True
+    return False
+
+
+def _tenant_grant_check(app_name: str, cfg: TenantSqlConfig, ws: Any) -> Check:
+    from databricks.sdk.errors import NotFound, PermissionDenied  # noqa: PLC0415
+
+    label = "Tenant SQL grants"
+    try:
+        sp_id = ws.apps.get(app_name).service_principal_client_id
+    except NotFound:
+        sp_id = None
+    principals = ([("app SP", sp_id)] if sp_id else []) + (
+        [("tenant principal", cfg.tenant_principal)] if cfg.tenant_principal else [])
+    if not principals:
+        return Check(label, Status.SKIP, f"{app_name!r} has no service principal yet and no tenant_principal is declared",
+                     "Deploy the app, or set tenant_sql.tenant_principal, then re-run doctor --online.")
+    over: list[str] = []
+    missing: list[str] = []
+    unverified: list[str] = []
+
+    def read(name: str, principal: str) -> list[str] | None:
+        try:
+            return _read_grants(ws, name, principal)
+        except PermissionDenied:
+            unverified.append(name)
+        except NotFound:
+            missing.append(f"{name} not found")
+        return None
+
+    for table in cfg.base_tables:
+        for who, principal in principals:
+            over.extend(f"{who} {principal} holds {held} on base table {table}" for held in read(table, principal) or [])
+    if cfg.tenant_principal:
+        for view in cfg.views:
+            held = read(view, cfg.tenant_principal)
+            if held is not None and not held:
+                missing.append(f"tenant principal lacks SELECT on view {view}")
+        try:
+            if not _can_use_warehouse(ws, cfg.warehouse_id, cfg.tenant_principal):
+                missing.append(f"tenant principal has no CAN USE on warehouse {cfg.warehouse_id}")
+        except PermissionDenied:
+            unverified.append(f"warehouse {cfg.warehouse_id}")
+    unverified = sorted(set(unverified))
+    if over:
+        return Check(label, Status.FAIL, "; ".join(over) + " — SQL run as that identity bypasses row-level filtering",
+                     "Revoke SELECT / ALL PRIVILEGES on the base tables (or the schema or catalog that holds them) "
+                     "from that principal; grant SELECT on the tenant-filtered views instead.")
+    if missing or unverified:
+        parts = missing + ([f"could not list grants on {', '.join(unverified)} (grants unverified)"] if unverified else [])
+        fix = ("Doctor reads grants as the identity running it, not as the app or a tenant. "
+               "Run it as an owner or a user with MANAGE on these objects, or check with SHOW GRANTS."
+               if unverified else
+               "Grant the tenant principal SELECT on each view and CAN USE on the warehouse; check the names.")
+        return Check(label, Status.WARN, "; ".join(parts), fix)
+    checked = ", ".join(f"{who} {principal}" for who, principal in principals)
+    return Check(label, Status.OK,
+                 f"no read grant on {len(cfg.base_tables)} base table(s) for {checked}"
+                 + (f"; tenant principal can read {len(cfg.views)} view(s) and use the warehouse" if cfg.tenant_principal else ""))
+
+
+def check_tenant_sql_grants(config: AgentConfig | None, *, auth_ok: bool, online: bool) -> Check | None:
+    """Tenant mode: flag read grants on base tables that would bypass row-level filtering."""
+    if config is None or config.tenant_sql is None:
+        return None
+    cfg = config.tenant_sql
+    label = "Tenant SQL grants"
+    if not cfg.base_tables and not cfg.views:
+        return Check(label, Status.SKIP, "no tenant_sql.views or base_tables declared; grants not checked",
+                     "List the tenant-filtered views and their base tables in tenant_sql to check grants.")
+    if not auth_ok or not online:
+        reason = "fix Databricks auth first" if not auth_ok else "run doctor --online to verify grants"
+        return Check(label, Status.SKIP, f"skipped — {reason}")
+    from ._defaults import _make_workspace_client  # noqa: PLC0415
+
+    try:
+        ws = _make_workspace_client()
+    except Exception as exc:
+        return Check(label, Status.SKIP, f"workspace client unavailable ({str(exc)[:120]})")
+    try:
+        return _tenant_grant_check(config.name, cfg, ws)
+    except Exception as exc:  # reported, not raised: doctor keeps going
+        return Check(label, Status.WARN, f"could not verify tenant grants ({str(exc)[:120]})",
+                     "Doctor reads grants as the identity running it; confirm it can read the app and these objects.")
 
 
 def check_python_version() -> Check:

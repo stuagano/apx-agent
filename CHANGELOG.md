@@ -6,6 +6,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Doctor flags base-table grants that bypass tenant row-level filtering
+  (#1299).** Part of bring-your-own per-tenant SQL credentials for row-level
+  filtering. `TenantSqlConfig` gains optional `views`, `base_tables`, and
+  `tenant_principal` fields. With them declared, `apx-agent doctor --online`
+  adds a `Tenant SQL grants` row. It FAILs when the app service principal or
+  `tenant_principal` holds `SELECT` or `ALL PRIVILEGES` on a base table,
+  granted directly or on its schema or catalog. It WARNs when
+  `tenant_principal` lacks `SELECT` on a view or `CAN USE` on the pinned
+  warehouse. The grant reads are read-only. If the identity running doctor
+  cannot list grants, the row WARNs that grants are unverified instead of
+  failing. With no views or base tables declared, or offline, the row is
+  skipped. Deploy does not emit warehouse or view grants, because the tenant
+  credentials, not the app service principal, need them.
+
 - **Per-tenant SQL credentials on ChatAgent and direct `/tools/<name>` routes
   (#1297).** Extends bring-your-own per-tenant SQL credentials for row-level
   filtering to two more routes. On ChatAgent (`/invocations`, streaming and
