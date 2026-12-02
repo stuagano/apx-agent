@@ -342,12 +342,13 @@ See [docs/get-started/dev-ui.md](docs/get-started/dev-ui.md) for the full `/_apx
 
 ## Examples
 
-13 worked examples in [`python/examples/`](python/examples/EXAMPLES.md):
+14 worked examples in [`python/examples/`](python/examples/EXAMPLES.md):
 
 | Example | What it shows |
 |---|---|
 | **customer_triage** | `HandoffAgent` + memory + UC tools |
 | **data-triage-agent** | 6-step `SequentialAgent` (presence → lineage → pipeline → genie → code → synthesis) |
+| **tenant-sql-agent** | Multi-tenant SQL — per-tenant credentials + UC row filtering, refuse-never-fallback |
 | **entity-resolution-agent** | Fuzzy account match via Vector Search + `HandoffAgent` |
 | **memory_demo** | `MemoryStore` + `ExampleStore` — recall across handoffs |
 | **slack-agent** | Slack-initiated runs as the Slack user's Databricks identity |

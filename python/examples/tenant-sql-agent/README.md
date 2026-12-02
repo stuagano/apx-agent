@@ -1,0 +1,262 @@
+# Tenant SQL Agent
+
+One Databricks App serves many tenants; every query runs as **that tenant's own credentials** on a pinned warehouse, and row filtering lives in Unity Catalog — not in app code. Built on **`sql_tool(tenant=True)` + `TenantSqlConfig`** (tenant mode). Deploys to Databricks Apps via `apx-agent agents deploy --target apps`.
+
+## What it does
+
+A chat agent answers questions about orders. Two synthetic tenants — `acme` and `globex` — share one base table, but each tenant's token reads through a dynamic view that keeps only its tenant's rows. The agent has **no tenant logic**: it declares tenant mode, and apx-agent resolves the tenant from trusted request context, fetches the tenant's token from your provider, runs the SQL as that token, and refuses (never falls back) when anything is missing. The full concept guide is [docs/safety/tenant-sql-how-it-works.md](../../../docs/safety/tenant-sql-how-it-works.md).
+
+```
+trusted caller ──tenant_id=acme──▶ apx-agent app ──▶ provider("acme") ─▶ acme token
+                                        │
+                                        ▼
+                              pinned warehouse ──▶ UC dynamic view
+                                        │            (is_account_group_member)
+                                        ▼
+                                   only acme rows
+```
+
+## Prerequisites
+
+- Databricks workspace with a configured CLI profile (`databricks auth login`)
+- A running SQL warehouse
+- Permission to create a catalog/schema, a view, and account groups — or an admin to run `fixtures/setup.sql` for you
+- Per-tenant credentials (one principal per tenant, each in its tenant's account group). The example's `tokens.py` reads them from env vars as a stand-in; a real deployment calls its own token service.
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+
+## Part 1: Workspace setup (one-time)
+
+### Step 1: Create the account groups
+
+At the account level, create one group per tenant — `tenant-acme-readers` and `tenant-globex-readers` — and put each tenant's principal (user or service principal) in its group. These names are what the dynamic view's `is_account_group_member(concat('tenant-', tenant_id, '-readers'))` predicate looks up.
+
+### Step 2: Create the schema, view, and sample data
+
+```bash
+CATALOG=main SCHEMA=tenant_demo PROFILE=your-profile WAREHOUSE=your-warehouse-id \
+  bash fixtures/run_setup.sh
+```
+
+This creates `main.tenant_demo.orders` (base table, 6 synthetic rows across `acme` and `globex`), the `orders_v` dynamic view, and grants each tenant group `SELECT` on the view only. The base table gets **no** tenant grants — reading it directly would bypass the filter.
+
+### Step 3: Note your warehouse ID and caller identity
+
+- Warehouse: **SQL Warehouses → your warehouse → ID**. Tenant mode pins this warehouse and never starts a stopped one.
+- Caller: the identity that may name a tenant. For this walkthrough that's *you* — `databricks current-user me --profile your-profile` prints your `userName`. In production it's your gateway's identity.
+
+Each tenant principal also needs **CAN USE** on the warehouse (SQL Warehouses → permissions). You can grant it to a shared group the tenant principals belong to.
+
+## Part 2: Local development
+
+### Step 1: Install
+
+```bash
+cd python/examples/tenant-sql-agent
+uv sync
+```
+
+### Step 2: Create a `.env` file
+
+```env
+DATABRICKS_CONFIG_PROFILE=your-profile
+TENANT_SQL_WAREHOUSE_ID=your-warehouse-id
+TENANT_SQL_GATEWAY_CALLER=you@example.com      # your userName from Step 3
+TENANT_SQL_CATALOG=main
+TENANT_SQL_SCHEMA=tenant_demo
+TENANT_SQL_TOKEN_ACME=<token that acts as acme's principal>
+TENANT_SQL_TOKEN_GLOBEX=<token that acts as globex's principal>
+```
+
+> `.env` is gitignored. Never commit it. The two tokens are the stand-in
+> provider's whole job — see `tokens.py`.
+
+### Step 3: Run the tests
+
+All tests run offline — a fake SQL executor stands in for the warehouse, and
+the real apx-agent tenant code (resolution, token cache, provider, tool) runs
+around it:
+
+```bash
+uv run pytest tests/ -v
+```
+
+Expected: 14 passed — two tenants get different rows through the real tenant
+code path, the provider is called once per tenant (cache), missing/untrusted/
+malformed tenants are refused, an unknown tenant is refused without leaking
+its id, and no service-principal fallback happens even with
+`APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK=true`.
+
+### Step 4: Run locally
+
+```bash
+DATABRICKS_AGENTBRICKS_RUNTIME_STORE_LOCAL=true \
+  uv run uvicorn app:app --port 8001 --reload
+```
+
+Locally, your CLI profile identity is the caller — so `TENANT_SQL_GATEWAY_CALLER` must be your own user name.
+
+**(1) acme asks, sees only acme rows:**
+
+```bash
+curl -X POST http://localhost:8001/api/invocations \
+  -H "Content-Type: application/json" \
+  -d '{
+        "id": "11111111-1111-1111-1111-111111111111",
+        "session_id": "demo",
+        "input": {
+          "messages": [{"role": "user", "content": "List my orders."}],
+          "tenant_id": "acme"
+        }
+      }'
+```
+
+The answer lists an anvil, bird seed, and rocket skates — never globex's lazy susan.
+
+**(2) globex asks the same question, sees different rows:**
+
+```bash
+curl -X POST http://localhost:8001/api/invocations \
+  -H "Content-Type: application/json" \
+  -d '{
+        "id": "22222222-2222-2222-2222-222222222222",
+        "session_id": "demo",
+        "input": {
+          "messages": [{"role": "user", "content": "List my orders."}],
+          "tenant_id": "globex"
+        }
+      }'
+```
+
+Same app, same session id, same question — different rows. Sessions are also keyed per tenant, so the two conversations never share state.
+
+**(3) refusal cases:**
+
+```bash
+# Missing tenant — refused before any SQL runs
+curl -X POST http://localhost:8001/api/invocations \
+  -H "Content-Type: application/json" \
+  -d '{
+        "id": "33333333-3333-3333-3333-333333333333",
+        "input": {"messages": [{"role": "user", "content": "List my orders."}]}
+      }'
+# → error: Tenant mode requires 'tenant_id' on the request; refusing the request.
+
+# A tenant with no configured token — provider failure, still no fallback
+curl -X POST http://localhost:8001/api/invocations \
+  -H "Content-Type: application/json" \
+  -d '{
+        "id": "44444444-4444-4444-4444-444444444444",
+        "input": {
+          "messages": [{"role": "user", "content": "List my orders."}],
+          "tenant_id": "initech"
+        }
+      }'
+# → error: Tenant token provider failed for tenant hash <hash> (KeyError); refusing the request.
+```
+
+To see the **untrusted-caller** refusal, set `TENANT_SQL_GATEWAY_CALLER` to
+someone else and repeat (1): every request is refused because you are no
+longer in `trusted_callers`.
+
+**(4) doctor:**
+
+```bash
+uv run apx-agent doctor --online
+```
+
+Look for the two tenant rows:
+
+```
+Tenant SQL          OK    all tools run with per-tenant credentials on warehouse <id>
+Tenant SQL grants   OK    no read grant on 1 base table(s) for app SP <id>
+```
+
+The grants row goes FAIL if the app service principal can read the base table
+(the bypass), WARN if grants can't be verified (run doctor as an owner or a
+user with MANAGE on the objects), and SKIP when `views`/`base_tables` aren't
+declared or doctor runs offline.
+
+## Part 3: Deploy to Databricks Apps
+
+### Step 1: Deploy
+
+```bash
+uv run quickstart
+apx-agent agents deploy --target apps \
+  --var "tenant_sql_warehouse_id=your-warehouse-id" \
+  --var "tenant_sql_gateway_caller=your-gateway-identity"
+```
+
+### Step 2: Set the per-tenant tokens as secrets
+
+Tokens are secrets — don't put them in `databricks.yml`. Create secret-backed
+app environment variables `TENANT_SQL_TOKEN_ACME` and
+`TENANT_SQL_TOKEN_GLOBEX` (Apps UI → your app → Configuration → environment
+variables from secrets), or swap `tokens.py` for a call to your token service
+before deploying.
+
+### Step 3: Verify
+
+```bash
+APP_URL=$(databricks apps get tenant-sql-agent --profile your-profile -o json | jq -r .url)
+TOKEN=$(databricks auth token --profile your-profile | jq -r .access_token)
+
+curl -X POST "$APP_URL/api/invocations" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+        "id": "55555555-5555-5555-5555-555555555555",
+        "input": {
+          "messages": [{"role": "user", "content": "List my orders."}],
+          "tenant_id": "acme"
+        }
+      }'
+```
+
+Behind the Apps proxy, your identity arrives as `X-Forwarded-User` /
+`X-Forwarded-Email`; the deployed `TENANT_SQL_GATEWAY_CALLER` must match it
+(for a demo, your own user name; in production, your gateway calling with its
+own OAuth token). The tenant id can also travel in the `X-Tenant-Id` header
+(the configured `tenant_header`) on the tool routes and MCP.
+
+## Configuration
+
+| Env var | Required | Description |
+|---------|----------|-------------|
+| `TENANT_SQL_WAREHOUSE_ID` | Yes | Pinned SQL warehouse for all tenant queries |
+| `TENANT_SQL_GATEWAY_CALLER` | Yes | The one identity allowed to name a tenant |
+| `TENANT_SQL_CATALOG` / `TENANT_SQL_SCHEMA` | Yes | UC location from `fixtures/setup.sql` |
+| `TENANT_SQL_TOKEN_<TENANT>` | Yes | Stand-in per-tenant tokens for `tokens.py` |
+| `DATABRICKS_CONFIG_PROFILE` | Local only | CLI profile for local dev |
+
+## Tools
+
+| Tool | What it does |
+|------|--------------|
+| `run_sql` | `sql_tool(tenant=True)` — runs the model's SQL as the request tenant's token on the pinned warehouse; the tenant-filtered view decides which rows come back |
+
+## Project structure
+
+```
+tenant-sql-agent/
+├── agent.py                 # Agent + TenantSqlConfig declaration
+├── tokens.py                # Stand-in tenant token provider (env vars)
+├── app.py                   # Native DurableAgentServer entrypoint
+├── agent.toml               # Agent runtime metadata
+├── databricks.yml           # Asset Bundle — build, deploy, app resource
+├── fixtures/
+│   ├── setup.sql            # Schema, base table, view, grants, sample rows
+│   └── run_setup.sh         # Applies setup.sql via the SQL statement API
+├── scripts/quickstart.py    # Creates the MLflow experiment, writes .env
+└── tests/                   # Offline tests — no Databricks access needed
+```
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| Every request refused with "authenticated upstream caller" | Local: run via `app.py` so the runtime sees your profile identity. Deployed: call through the Apps URL with an OAuth token, not a PAT |
+| Refused with "not in tenant_sql.trusted_callers" | `TENANT_SQL_GATEWAY_CALLER` doesn't match your `userName` — check `databricks current-user me` |
+| Refused with "provider failed" | No `TENANT_SQL_TOKEN_<TENANT>` env var for that tenant id |
+| Empty result set for every tenant | The tenant principal is in the wrong account group, or lacks CAN USE on the warehouse |
+| Doctor FAIL on "Tenant SQL grants" | Some principal (app SP or tenant) can read the base table — revoke it; grant SELECT on the view only |

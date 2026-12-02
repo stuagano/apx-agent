@@ -1,0 +1,28 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local lock — apx deploy writes its own wheel-pinned lock
+uv.lock
+
+# env files
+.env
+.env.local
+.env.*
+!.env.example
+
+# mac
+.DS_Store
+
+# DABs
+.databricks
+
+# apx
+.apx/
