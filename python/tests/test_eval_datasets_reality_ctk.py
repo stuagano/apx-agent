@@ -39,6 +39,9 @@ def store(tmp_path, monkeypatch):
     mlflow.set_tracking_uri(None)
 
 
+# Runs a real mlflow.genai.evaluate over a SQL store — seconds normally, but
+# transient stalls on a loaded CI worker must not trip the 90s default (#1301).
+@pytest.mark.timeout(300)
 def test_run_scores_a_managed_dataset_and_tags_its_digest(store, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     cases = tmp_path / "cases.jsonl"

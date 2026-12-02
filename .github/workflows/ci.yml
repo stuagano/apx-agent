@@ -121,12 +121,12 @@ jobs:
       - name: Run tests
         if: needs.changes.outputs.code == 'true'
         # paths is an intentionally space-separated list from the selector.
-        run: uv run pytest ${{ steps.pytest_paths.outputs.paths }} -n auto --tb=short --timeout=90 --timeout-method=thread
+        run: uv run pytest ${{ steps.pytest_paths.outputs.paths }} -n auto --tb=short --timeout=90 --timeout-method=signal
 
       - name: Run adapter tests
         if: needs.changes.outputs.code == 'true'
         # Self-contained subtree outside python/tests (and the selector); ~6s, always run.
-        run: uv run pytest ../adapters/ontos/tests --tb=short --timeout=90 --timeout-method=thread
+        run: uv run pytest ../adapters/ontos/tests --tb=short --timeout=90 --timeout-method=signal
 
       - name: Docs-only change — tests not required
         if: needs.changes.outputs.code != 'true'
