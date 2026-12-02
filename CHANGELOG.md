@@ -6,6 +6,30 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Pin Prompt Registry versions in `[experimental.prompts]`; APX loads them
+  at startup and stamps traces and eval runs (#1245).** The upstream
+  `agentbricks experimental prompts bind` value stays `catalog.schema.name`
+  so `agentbricks deploy` grants keep working; the pin is the MLflow version
+  URI in a trailing comment (`writer = "main.prompts.writer" #
+  prompts:/main.prompts.writer/7`). Startup (`compile_agent` with
+  `project_root`, and `setup_agent`) loads each pin with
+  `mlflow.genai.load_prompt` and fails clearly when the prompt is missing or
+  the loading identity lacks grants; a single plain pin, or the
+  `instructions` key, replaces the agent's instructions, while templates stay
+  available from `loaded_prompts` uninterpolated. Traces carry
+  `apx.prompt.key`, `apx.prompt.uri`, and `apx.prompt.version` plus the
+  native `mlflow.linkedPrompts` tag. `evaluate` and `eval_against_endpoint`
+  record the same tags on the eval run and link each version with
+  `MlflowClient.link_prompt_version_to_run`; `pinned_judge` builds a judge
+  from an exact prompt version and records it as `apx.judge_prompt.*`.
+  `apx-agent doctor` reports each binding: a missing or unauthorized pin
+  FAILs online, and offline or unauthenticated runs record the pin without
+  contacting the registry. Name-only and `@alias` bindings keep their
+  previous behavior — APX does not load them — and doctor WARNs that they
+  are not pinned. Promotion is a pull request that bumps the pinned version;
+  `open_prompt_pin_pr` in `apx_agent._prompt_pins` rewrites the comment and
+  runs the `gh pr create` flow. See `docs/running/prompt-registry.md`.
+
 - **Doctor flags base-table grants that bypass tenant row-level filtering
   (#1299).** Part of bring-your-own per-tenant SQL credentials for row-level
   filtering. `TenantSqlConfig` gains optional `views`, `base_tables`, and
