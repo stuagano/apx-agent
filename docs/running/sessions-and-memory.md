@@ -492,7 +492,12 @@ importance and metadata are not persisted or filtered. A workspace can have at
 most 50 managed memory stores; to raise that limit, contact your Databricks
 representative (see [Agent memory](https://docs.databricks.com/aws/en/agents/agent-memory/managed-memory),
 Limitations). Online `apx-agent doctor` counts the workspace's memory stores and
-warns when 5 or fewer slots remain. Managed sessions are a
+warns when 5 or fewer slots remain. For an agent with a declared session store,
+online doctor also lists the workspace's session stores (every page) and reports
+the count in a `Session stores` row — information only: no service-level
+session-store cap is published, and sessions per store and items per session
+follow [Lakebase limits](https://docs.databricks.com/aws/en/oltp/projects/manage-projects).
+Managed sessions are a
 separate declaration; see the [runtime guide](runtime-targets.md).
 
 ---

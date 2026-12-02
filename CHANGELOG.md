@@ -6,6 +6,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent doctor` reports the workspace session-store count (#1293).** For
+  an agent with a declared session store, online doctor lists the workspace's
+  session stores (every page) and adds a `Session stores` check that reports
+  the visible count as OK. No service-level session-store limit is published,
+  so the row is informational only and never warns or fails on the count; its
+  detail points at the Lakebase limits that govern sessions per store and
+  items per session. A failed list (authentication, permissions, or API
+  availability) stays a WARN with the count unverified. Offline doctor, and
+  agents with no declared session store, skip the row.
+
 - **Pin Prompt Registry versions in `[experimental.prompts]`; APX loads them
   at startup and stamps traces and eval runs (#1245).** The upstream
   `agentbricks experimental prompts bind` value stays `catalog.schema.name`

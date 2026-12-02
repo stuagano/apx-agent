@@ -33,11 +33,13 @@ def test_agent_prerequisites_read_real_sdk_responses_only(monkeypatch):
     checks = doctor.check_agent_prerequisites(config, online=True, ws=ws, session_store="agent-sessions")
     assert all(check.status is Status.OK for check in checks)
     assert calls == [("GET", "/api/2.0/agents/memory-stores"),
+                     ("GET", "/api/2.0/agents/session-stores"),
                      ("GET", "/api/2.0/agents/memory-stores/agent-memory"),
                      ("GET", "/api/2.0/agents/session-stores/agent-sessions")]
     ws.apps.get_space.assert_called_once_with("agent-space")
     assert checks[1].name == "Memory store capacity" and "0 of 50" in checks[1].detail
-    assert all("write access is not proven" in c.detail for c in checks[2:])
+    assert checks[2].name == "Session stores" and "0 session stores in this workspace" in checks[2].detail
+    assert all("write access is not proven" in c.detail for c in checks[3:])
     ws.reset_mock()
     offline = doctor.check_agent_prerequisites(config, online=False, ws=ws, session_store="agent-sessions")
     assert [c.status for c in offline] == [Status.OK, Status.SKIP, Status.SKIP, Status.SKIP]
@@ -103,8 +105,8 @@ def test_native_provisioning_defers_only_missing_stores(code):
     ws.apps.get_space.side_effect = failure
     checks = doctor.check_agent_prerequisites(config, online=True, ws=ws, provision_stores=True, session_store="new-sessions")
     expected = Status.WARN if code in {"NOT_FOUND", "RESOURCE_DOES_NOT_EXIST"} else Status.FAIL
-    # The capacity count fails on the same error and stays a WARN; it never blocks provisioning.
-    assert [check.status for check in checks] == [Status.OK, Status.WARN, expected, expected, Status.FAIL]
+    # Both store lists fail on the same error and stay WARNs; neither blocks provisioning.
+    assert [check.status for check in checks] == [Status.OK, Status.WARN, Status.WARN, expected, expected, Status.FAIL]
     assert "sensitive-response" not in repr(checks)
     # #1292: any workspace user can list stores, so the hint names auth / preview / API, not admin.
     assert "capacity is unverified" in checks[1].detail
@@ -112,11 +114,16 @@ def test_native_provisioning_defers_only_missing_stores(code):
     assert list_fix is not None
     assert all(word in list_fix for word in ("authentication", "preview", "API"))
     assert "admin" not in list_fix
+    # #1293: the session-store count is informational; a list error warns and never fails.
+    assert checks[2].name == "Session stores" and "count is unverified" in checks[2].detail
+    session_fix = checks[2].fix
+    assert session_fix is not None
+    assert all(word in session_fix for word in ("authentication", "permissions", "API"))
     if expected is Status.WARN:
-        assert all("Agent Bricks" in check.fix and "unverified" in check.detail for check in checks[2:4])
+        assert all("Agent Bricks" in check.fix and "unverified" in check.detail for check in checks[3:5])
     assert all(call.args[0] == "GET" for call in ws.api_client.do.call_args_list)
     strict = doctor.check_agent_prerequisites(config, online=True, ws=ws, session_store="new-sessions")
-    assert all(check.status is Status.FAIL for check in strict[2:])
+    assert all(check.status is Status.FAIL for check in strict[3:])
 
 
 @pytest.mark.parametrize("count,declared_exists,expected", [
@@ -171,6 +178,92 @@ def test_memory_store_capacity_skips_offline_and_without_managed_memory():
         checks = doctor.check_agent_prerequisites(config, online=online, ws=ws)
         assert "Memory store capacity" not in [c.name for c in checks]
     ws.api_client.do.assert_not_called()
+
+
+def _paged_session_stores(ws, count, page_size=10):
+    names = [f"session-stores/store-{i}" for i in range(count)]
+    pages = [names[i:i + page_size] for i in range(0, max(count, 1), page_size)]
+    requests = []
+
+    def read(method, path, query=None, **kwargs):
+        if path == "/api/2.0/agents/session-stores":
+            token = (query or {}).get("page_token")
+            index = int(token) if token else 0
+            requests.append(index)
+            page = {"session_stores": [{"name": n} for n in pages[index]]}
+            if index + 1 < len(pages):
+                page["next_page_token"] = str(index + 1)
+            return page
+        return {"name": path.removeprefix("/api/2.0/agents/"), "display_name": "agent-sessions"}
+
+    ws.api_client.do.side_effect = read
+    return requests, pages
+
+
+def test_session_store_count_reports_paged_total():
+    from apx_agent import AgentConfig
+
+    ws = MagicMock()
+    requests, pages = _paged_session_stores(ws, 25)
+    config = AgentConfig(name="agent", target="durable_agent_server")
+    checks = {c.name: c for c in doctor.check_agent_prerequisites(config, online=True, ws=ws, session_store="agent-sessions")}
+    row = checks["Session stores"]
+    assert requests == list(range(len(pages)))  # every page is counted
+    assert row.status is Status.OK
+    assert "25 session stores in this workspace" in row.detail
+    assert "no service-level session-store limit is published" in row.detail
+    assert "https://docs.databricks.com/aws/en/oltp/projects/manage-projects" in row.detail
+
+
+def test_session_store_count_skips_offline_and_without_declared_session_store():
+    from apx_agent import AgentConfig
+
+    ws = MagicMock()
+    durable = AgentConfig(name="agent", target="durable_agent_server")
+    for online, session_store in [(False, "agent-sessions"), (True, None)]:
+        checks = doctor.check_agent_prerequisites(durable, online=online, ws=ws, session_store=session_store)
+        assert "Session stores" not in [c.name for c in checks]
+    ws.api_client.do.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["permission", "generic"])
+def test_session_store_count_list_error_warns(kind):
+    from apx_agent import AgentConfig
+    from databricks.sdk.errors import DatabricksError
+
+    failure = (DatabricksError("sensitive-response-must-not-leak", error_code="PERMISSION_DENIED")
+               if kind == "permission" else RuntimeError("connection reset"))
+
+    def read(method, path, **kwargs):
+        if path == "/api/2.0/agents/session-stores":
+            raise failure
+        return {"name": path.removeprefix("/api/2.0/agents/"), "display_name": "agent-sessions"}
+
+    ws = MagicMock()
+    ws.api_client.do.side_effect = read
+    config = AgentConfig(name="agent", target="durable_agent_server")
+    checks = {c.name: c for c in doctor.check_agent_prerequisites(config, online=True, ws=ws, session_store="agent-sessions")}
+    row = checks["Session stores"]
+    assert row.status is Status.WARN
+    assert "count is unverified" in row.detail
+    assert row.fix is not None
+    assert all(word in row.fix for word in ("authentication", "permissions", "API"))
+    assert "sensitive-response" not in repr(row)
+
+
+def test_session_store_count_high_count_stays_ok():
+    # No service-level session-store limit is published, so the row never
+    # escalates on the count — even well above the memory-store cap of 50.
+    from apx_agent import AgentConfig
+
+    ws = MagicMock()
+    requests, pages = _paged_session_stores(ws, 120, page_size=60)
+    config = AgentConfig(name="agent", target="durable_agent_server")
+    checks = {c.name: c for c in doctor.check_agent_prerequisites(config, online=True, ws=ws, session_store="agent-sessions")}
+    row = checks["Session stores"]
+    assert requests == list(range(len(pages)))
+    assert row.status is Status.OK
+    assert "120 session stores in this workspace" in row.detail
 
 
 def test_offline_doctor_includes_unverified_agent_features(tmp_path, monkeypatch):

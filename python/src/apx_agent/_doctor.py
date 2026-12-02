@@ -1496,6 +1496,8 @@ def check_agent_prerequisites(
     if managed_memory:
         assert config.memory is not None
         checks.append(_memory_store_capacity(client, config.memory.store_name))
+    if session_store is not None:
+        checks.append(_session_store_count(client))
     for label, resource, name in probes:
         if not name:
             checks.append(Check(label, Status.FAIL, "No store_name is declared", "Declare a managed store_name before deploying."))
@@ -1532,7 +1534,8 @@ def check_agent_prerequisites(
 
 
 # Databricks documents a hard cap of 50 managed memory stores per workspace (#1286).
-# No number is published for session stores, so there is no session-store count.
+# No service-level session-store limit is published, so doctor reports the visible
+# session-store count as information only (#1293); it never warns or fails on the count.
 MEMORY_STORE_CAP = 50
 _MEMORY_STORE_WARN_AT = MEMORY_STORE_CAP - 5  # warn when 5 or fewer slots remain
 MEMORY_STORE_DOCS = "https://docs.databricks.com/aws/en/agents/agent-memory/managed-memory"
@@ -1558,6 +1561,24 @@ def _memory_store_capacity(client: Any, store_name: str | None) -> Check:
         return Check(label, Status.FAIL, f"{detail}; the workspace is at the cap and {store_name!r} cannot be created",
                      MEMORY_STORE_CAP_FIX)
     return Check(label, Status.WARN, f"{detail}; the workspace is near or at the cap", MEMORY_STORE_CAP_FIX)
+
+
+SESSION_STORE_DOCS = "https://docs.databricks.com/aws/en/oltp/projects/manage-projects"
+
+
+def _session_store_count(client: Any) -> Check:
+    """Count workspace session stores (all pages); informational only — no service-level cap is published."""
+    label = "Session stores"
+    try:
+        count = sum(1 for _ in client.session_stores.list())
+    except Exception:
+        return Check(label, Status.WARN, "Could not list workspace session stores; the count is unverified",
+                     "Any workspace user can list session stores; check authentication and permissions, and that "
+                     "the session-store API is available in this workspace.")
+    return Check(label, Status.OK,
+                 f"{count} session stores in this workspace (counts stores visible to the checking identity); "
+                 "no service-level session-store limit is published — sessions per store and items per session "
+                 f"follow Lakebase limits ({SESSION_STORE_DOCS})")
 
 
 def check_agent_image(cwd: Path, config: AgentConfig | None) -> Check | None:

@@ -1141,6 +1141,7 @@ def test_native_deploy_hands_rollout_to_agentbricks(
     reconcile.assert_not_called()
     assert {call.args[1] for call in ws.api_client.do.call_args_list} == {
         "/api/2.0/agents/memory-stores",  # #1289 workspace capacity count
+        "/api/2.0/agents/session-stores",  # #1293 informational session-store count
         "/api/2.0/agents/memory-stores/apx-my-app-memory", "/api/2.0/agents/session-stores/apx-my-app-sessions",
     }
     assert not any(call[:2] in (["bundle", "deploy"], ["bundle", "run"]) for call in calls)
