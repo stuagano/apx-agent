@@ -7,6 +7,12 @@ run as the tenant, and warehouse views can filter rows for that tenant.
 apx-agent does not mint these credentials. The app registers a **provider**, a
 callable that takes a tenant id and returns a token.
 
+> This is the short reference. For the full picture — the request flow, the
+> Unity Catalog setup SQL, provider caching, refusals, and the FAQ — see
+> [tenant-sql-how-it-works.md](tenant-sql-how-it-works.md), and for a runnable
+> version see
+> [`python/examples/tenant-sql-agent/`](../../python/examples/tenant-sql-agent/).
+
 ## Declare it
 
 Declare `tenant_sql=` on the root agent in `agent.py`, like any other agent

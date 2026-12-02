@@ -1,0 +1,57 @@
+[project]
+name = "tenant-sql-agent"
+version = "0.1.0"
+description = "Multi-tenant order Q&A — per-tenant SQL credentials with Unity Catalog row filtering"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # [agentbricks] provides the native DurableAgentServer runtime.
+    # langgraph is a required apx-agent dependency, not an extra.
+    "apx-agent[eval,agentbricks]",
+    "mlflow[databricks]>=3.0.0",
+    "fastapi>=0.119.0",
+    "uvicorn>=0.37.0",
+    "databricks-sdk>=0.81.0",
+    "httpx>=0.27.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.uv.sources]
+apx-agent = { path = "../..", editable = true }
+
+[project.scripts]
+quickstart = "scripts.quickstart:main"
+
+[tool.apx.metadata]
+app-name = "tenant-sql-agent"
+app-slug = "tenant_sql_agent"
+app-entrypoint = "app:app"
+api-prefix = "/api"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# ADK shape: top-level user-facing files ride along as forced-includes.
+# scripts/ is a real package.
+packages = ["scripts"]
+force-include = { "agent.py" = "agent.py", "tokens.py" = "tokens.py", "app.py" = "app.py" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.apx.deploy]
+target = "apps"
+bundle_name = "tenant-sql-agent"
+app_name = "tenant-sql-agent"
+name = "tenant_sql_agent"
+backend = "apps_api"
+entrypoint = "app"
+include = ["app.py", "agent.py", "tokens.py"]

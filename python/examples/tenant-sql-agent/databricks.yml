@@ -1,0 +1,103 @@
+# Databricks Asset Bundle config for tenant-sql-agent (Apps target).
+#
+# Deploys the multi-tenant order Q&A agent as a Databricks App. Requires the
+# fixture schema from fixtures/setup.sql and per-tenant tokens (see README).
+#
+# Deploy:
+#   uv sync
+#   uv run quickstart
+#   apx deploy --target apps          # or: databricks bundle deploy + bundle run
+
+bundle:
+  name: tenant-sql-agent
+
+# Root .gitignore excludes ``**/.build/`` — bundle deploy needs to upload
+# .build/ (the staged source tree referenced by source_code_path).
+sync:
+  include:
+    - .build/**
+
+variables:
+  llm_endpoint_name:
+    description: Foundation model endpoint the agent calls.
+    default: databricks-claude-sonnet-4-6
+  mlflow_experiment_id:
+    description: |
+      MLflow experiment ID for tracing. Populated by scripts/quickstart.py
+      into a local .env file and surfaced here for the app environment.
+    default: ""
+  tenant_sql_warehouse_id:
+    description: SQL warehouse every tenant query runs on (pinned).
+    default: ""
+  tenant_sql_gateway_caller:
+    description: |
+      The only caller allowed to name a tenant (user name or service
+      principal). For a demo this is your own user; in production it is
+      your gateway's identity.
+    default: ""
+  tenant_sql_catalog:
+    description: UC catalog holding the fixture schema.
+    default: main
+  tenant_sql_schema:
+    description: UC schema created by fixtures/setup.sql.
+    default: tenant_demo
+
+artifacts:
+  default:
+    build: |
+      set -e
+      mkdir -p .build
+      # User-authored: top-level agent.py + tokens.py + app.py.
+      cp agent.py .build/ 2>/dev/null || true
+      cp tokens.py .build/ 2>/dev/null || true
+      cp app.py .build/ 2>/dev/null || true
+      cp -r scripts README.md .build/ 2>/dev/null || true
+      cp apx_agent-*.whl .build/ 2>/dev/null || true
+      # pyproject.toml and uv.lock are written by apx deploy (wheel-pinned).
+      # Do NOT copy or re-`uv lock` them here: bundle deploy re-runs this
+      # script AFTER apx's rewrite, and a local lock would undo it.
+
+resources:
+  apps:
+    tenant-sql-agent:
+      name: tenant-sql-agent
+      description: |
+        apx-agent tenant-sql-agent — multi-tenant order Q&A. Every query runs
+        as the requesting tenant's own credentials on a pinned warehouse, and
+        Unity Catalog row filtering decides which rows come back.
+      source_code_path: ./.build
+
+      config:
+        command:
+          - python
+          - -m
+          - app
+        env:
+          - name: APX_APPS_HOST
+            value: agentbricks
+          - name: APX_MODEL
+            value: ${var.llm_endpoint_name}
+          - name: MLFLOW_TRACKING_URI
+            value: databricks
+          - name: MLFLOW_EXPERIMENT_ID
+            value: ${var.mlflow_experiment_id}
+          - name: TENANT_SQL_WAREHOUSE_ID
+            value: ${var.tenant_sql_warehouse_id}
+          - name: TENANT_SQL_GATEWAY_CALLER
+            value: ${var.tenant_sql_gateway_caller}
+          - name: TENANT_SQL_CATALOG
+            value: ${var.tenant_sql_catalog}
+          - name: TENANT_SQL_SCHEMA
+            value: ${var.tenant_sql_schema}
+          # Per-tenant tokens are secrets: set TENANT_SQL_TOKEN_ACME /
+          # TENANT_SQL_TOKEN_GLOBEX as secret-backed app environment
+          # variables, not here. See README "Configuration".
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
