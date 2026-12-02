@@ -197,6 +197,16 @@ def test_config_rejects_incomplete_tenant_mode(bad: dict[str, Any]) -> None:
         _cfg(**bad)
 
 
+@pytest.mark.parametrize("bad", [
+    {"views": ["main.tenant_view"]},
+    {"base_tables": ["main..orders"]},
+    {"views": ["main.s.orders"], "base_tables": ["main.s.orders"]},
+])
+def test_config_rejects_bad_view_and_base_table_names(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        _cfg(**bad)
+
+
 def test_config_requires_pinned_warehouse() -> None:
     with pytest.raises(ValidationError, match="warehouse_id"):
         TenantSqlConfig(provider="m:f", trusted_callers=["a"])  # type: ignore[call-arg]
@@ -804,3 +814,174 @@ def test_doctor_flags_tools_refused_in_tenant_mode() -> None:
     assert bad is not None and bad.status is Status.FAIL and "_user_tool" in bad.detail
     ok = check_tenant_sql(LlmAgent(name="t", tools=[sql_tool(tenant=True)]), config)
     assert ok is not None and ok.status is Status.OK and WAREHOUSE in ok.detail
+
+
+# --- doctor: grants -----------------------------------------------------------
+
+BASE = "main.raw.orders"
+VIEW = "main.tenant.orders_v"
+APP_SP = "app-sp-id"
+TENANTS = "tenant-readers"
+
+
+def _priv(name: str, inherited_from: str | None = None, kind: str = "SCHEMA") -> SimpleNamespace:
+    return SimpleNamespace(
+        privilege=SimpleNamespace(value=name),
+        inherited_from_name=inherited_from,
+        inherited_from_type=SimpleNamespace(value=kind) if inherited_from else None,
+    )
+
+
+def _grants_ws(effective: dict[Any, Any], acl: list[Any] | None = None,
+               sp_id: str | None = APP_SP) -> MagicMock:
+    """A workspace whose effective grants come from ``effective[(name, principal)]``.
+
+    A value that is an exception is raised, as the SDK raises a permissions error."""
+    ws = MagicMock()
+    ws.apps.get.return_value = SimpleNamespace(service_principal_client_id=sp_id)
+
+    def get_effective(securable: str, name: str, *, principal: str) -> SimpleNamespace:
+        assert securable == "TABLE"
+        value = effective[(name, principal)] if (name, principal) in effective else []
+        if isinstance(value, Exception):
+            raise value
+        return SimpleNamespace(privilege_assignments=[SimpleNamespace(principal=principal, privileges=value)])
+
+    ws.grants.get_effective.side_effect = get_effective
+    ws.warehouses.get_permissions.return_value = SimpleNamespace(access_control_list=acl or [])
+    return ws
+
+
+def _acl(group: str, level: str) -> SimpleNamespace:
+    return SimpleNamespace(user_name=None, group_name=group, service_principal_name=None,
+                           all_permissions=[SimpleNamespace(permission_level=SimpleNamespace(value=level))])
+
+
+def _grant_check(ws: MagicMock, **overrides: Any) -> Any:
+    from apx_agent._doctor import _tenant_grant_check
+
+    return _tenant_grant_check("t", _cfg(base_tables=[BASE], views=[VIEW], **overrides), ws)
+
+
+@pytest.mark.parametrize(("who", "privileges", "fragment"), [
+    (APP_SP, [_priv("SELECT")], "SELECT (granted on the table)"),
+    (APP_SP, [_priv("ALL_PRIVILEGES")], "ALL_PRIVILEGES"),
+    (APP_SP, [_priv("SELECT", "main.raw")], "SELECT (granted on schema main.raw)"),
+    (TENANTS, [_priv("SELECT", "main", "CATALOG")], "granted on catalog main"),
+])
+def test_doctor_fails_on_base_table_read_grants(who: str, privileges: list[Any], fragment: str) -> None:
+    from apx_agent._doctor import Status
+
+    ws = _grants_ws({(BASE, who): privileges, (VIEW, TENANTS): [_priv("SELECT")]}, [_acl(TENANTS, "CAN_USE")])
+    check = _grant_check(ws, tenant_principal=TENANTS)
+    assert check.status is Status.FAIL
+    assert f"{who} holds" in check.detail and BASE in check.detail and fragment in check.detail
+    assert "bypasses row-level filtering" in check.detail
+
+
+def test_doctor_passes_when_only_views_are_readable() -> None:
+    from apx_agent._doctor import Status
+
+    ws = _grants_ws({(BASE, APP_SP): [_priv("USE_SCHEMA", "main.raw")], (VIEW, TENANTS): [_priv("SELECT")]},
+                    [_acl(TENANTS, "CAN_USE")])
+    check = _grant_check(ws, tenant_principal=TENANTS)
+    assert check.status is Status.OK, check.detail
+    assert APP_SP in check.detail and TENANTS in check.detail
+    # Both principals were inspected on the base table; only the tenant principal on the view.
+    called = {(c.args[1], c.kwargs["principal"]) for c in ws.grants.get_effective.call_args_list}
+    assert called == {(BASE, APP_SP), (BASE, TENANTS), (VIEW, TENANTS)}
+    ws.warehouses.get_permissions.assert_called_once_with(WAREHOUSE)
+
+
+def test_doctor_warns_when_tenant_principal_lacks_view_or_warehouse_access() -> None:
+    from apx_agent._doctor import Status
+
+    check = _grant_check(_grants_ws({}, [_acl("someone-else", "CAN_USE")]), tenant_principal=TENANTS)
+    assert check.status is Status.WARN
+    assert f"lacks SELECT on view {VIEW}" in check.detail
+    assert f"no CAN USE on warehouse {WAREHOUSE}" in check.detail
+
+
+def test_doctor_accepts_users_group_or_higher_warehouse_levels() -> None:
+    from apx_agent._doctor import Status
+
+    for acl in ([_acl("users", "CAN_USE")], [_acl(TENANTS, "CAN_MANAGE")]):
+        ws = _grants_ws({(VIEW, TENANTS): [_priv("SELECT")]}, acl)
+        assert _grant_check(ws, tenant_principal=TENANTS).status is Status.OK
+    ws = _grants_ws({(VIEW, TENANTS): [_priv("SELECT")]}, [_acl(TENANTS, "CAN_VIEW")])
+    assert _grant_check(ws, tenant_principal=TENANTS).status is Status.WARN
+
+
+def test_doctor_without_tenant_principal_checks_only_the_app_sp() -> None:
+    from apx_agent._doctor import Status
+
+    ws = _grants_ws({})
+    check = _grant_check(ws)
+    assert check.status is Status.OK and APP_SP in check.detail
+    ws.warehouses.get_permissions.assert_not_called()
+    assert {c.args[1] for c in ws.grants.get_effective.call_args_list} == {BASE}
+
+
+def test_doctor_permission_error_listing_grants_is_warn_not_fail() -> None:
+    from databricks.sdk.errors import PermissionDenied
+
+    from apx_agent._doctor import Status
+
+    ws = _grants_ws({(BASE, APP_SP): PermissionDenied("no MANAGE")})
+    ws.warehouses.get_permissions.side_effect = PermissionDenied("no warehouse ACL access")
+    check = _grant_check(ws, tenant_principal=TENANTS)
+    assert check.status is Status.WARN
+    assert f"could not list grants on {BASE}, warehouse {WAREHOUSE} (grants unverified)" in check.detail
+    assert check.fix is not None and "identity running it" in check.fix
+
+
+def test_doctor_over_grant_still_fails_when_other_grants_are_unverified() -> None:
+    from databricks.sdk.errors import PermissionDenied
+
+    from apx_agent._doctor import Status
+
+    ws = _grants_ws({(BASE, APP_SP): [_priv("SELECT")], (BASE, TENANTS): PermissionDenied("x")})
+    assert _grant_check(ws, tenant_principal=TENANTS).status is Status.FAIL
+
+
+def test_doctor_reports_missing_objects_and_undeployed_app() -> None:
+    from databricks.sdk.errors import NotFound
+
+    from apx_agent._doctor import Status
+
+    check = _grant_check(_grants_ws({(BASE, APP_SP): NotFound("no table")}))
+    assert check.status is Status.WARN and f"{BASE} not found" in check.detail
+    skipped = _grant_check(_grants_ws({}, sp_id=None))
+    assert skipped.status is Status.SKIP and "tenant_principal" in skipped.detail
+
+
+def test_doctor_grant_check_is_skipped_offline_or_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apx_agent import _defaults
+    from apx_agent._doctor import Status, check_tenant_sql_grants
+    from apx_agent._models import AgentConfig
+
+    def no_client() -> None:
+        raise AssertionError("no workspace call when offline or unconfigured")
+
+    monkeypatch.setattr(_defaults, "_make_workspace_client", no_client)
+    assert check_tenant_sql_grants(AgentConfig(name="t"), auth_ok=True, online=True) is None
+    bare = check_tenant_sql_grants(AgentConfig(name="t", tenant_sql=_cfg()), auth_ok=True, online=True)
+    assert bare is not None and bare.status is Status.SKIP and "base_tables" in bare.detail
+    declared = AgentConfig(name="t", tenant_sql=_cfg(base_tables=[BASE]))
+    offline = check_tenant_sql_grants(declared, auth_ok=True, online=False)
+    assert offline is not None and offline.status is Status.SKIP and "--online" in offline.detail
+    no_auth = check_tenant_sql_grants(declared, auth_ok=False, online=True)
+    assert no_auth is not None and no_auth.status is Status.SKIP
+
+
+def test_doctor_grant_check_runs_online(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apx_agent import _defaults
+    from apx_agent._doctor import Status, check_tenant_sql_grants
+    from apx_agent._models import AgentConfig
+
+    ws = _grants_ws({(BASE, APP_SP): [_priv("SELECT")]})
+    monkeypatch.setattr(_defaults, "_make_workspace_client", lambda: ws)
+    config = AgentConfig(name="t", tenant_sql=_cfg(base_tables=[BASE]))
+    check = check_tenant_sql_grants(config, auth_ok=True, online=True)
+    assert check is not None and check.status is Status.FAIL
+    ws.apps.get.assert_called_once_with("t")
