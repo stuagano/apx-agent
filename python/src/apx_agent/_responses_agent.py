@@ -194,19 +194,45 @@ def _request_headers() -> dict[str, str]:
         return {}
 
 
-def _scope_session_by_principal(custom_inputs: dict[str, Any]) -> dict[str, Any]:
+def _scope_session_by_principal(
+    custom_inputs: dict[str, Any], tenant_id: str | None = None
+) -> dict[str, Any]:
     """Namespace the client thread_id/session_id by the OBO principal (#491) so
     the checkpoint thread + conversation key can't collide across users. Resolves
     the principal from custom_inputs + the Apps proxy's X-Forwarded-User header,
-    the same sources ``_resolve_ws_and_headers_for_request`` uses."""
+    the same sources ``_resolve_ws_and_headers_for_request`` uses. In tenant
+    mode the tenant id is folded in too."""
     from ._obo import extract_obo_headers, scope_session_key
 
     http_headers = _request_headers()
     principal = extract_obo_headers(
         custom_inputs=custom_inputs, headers=http_headers
     ).get("user_id")
-    scoped = scope_session_key(custom_inputs, principal)
+    scoped = scope_session_key(custom_inputs, principal, tenant_id)
     return scoped if scoped is not None else custom_inputs
+
+
+def _request_tenant_id(agent: Any, custom_inputs: dict[str, Any]) -> str | None:
+    """The request's tenant in tenant mode (else ``None``); refuses when untrusted.
+
+    The upstream caller is read only from the Apps proxy headers
+    (``X-Forwarded-User`` / ``X-Forwarded-Email``), never from ``custom_inputs``.
+    """
+    cfg = getattr(agent, "tenant_sql", None)
+    if cfg is None:
+        return None
+    from ._tenant_sql import resolve_request_tenant_id
+
+    return resolve_request_tenant_id(cfg, _request_headers(), custom_inputs)
+
+
+def _open_request_tenant(agent: Any, tenant_id: str | None, service_ws: Any) -> Any:
+    """The per-request tenant SQL session, on the app's own workspace host."""
+    if tenant_id is None:
+        return None
+    from ._tenant_sql import open_tenant_session
+
+    return open_tenant_session(agent.tenant_sql, tenant_id, host=service_ws.config.host)
 
 
 # ---------------------------------------------------------------------------
@@ -1125,7 +1151,10 @@ def compile_to_responses_agent(
         custom_inputs: dict[str, Any] = dict(request.custom_inputs or {})
         # #491: scope the session/thread key by the OBO principal before it keys
         # the conversation and checkpoint thread (covers both derivations below).
-        custom_inputs = _scope_session_by_principal(custom_inputs)
+        # Tenant mode: resolve the tenant from trusted request context (or
+        # refuse) before it scopes the session key.
+        tenant_id = _request_tenant_id(_agent, custom_inputs)
+        custom_inputs = _scope_session_by_principal(custom_inputs, tenant_id)
         conv = _load_or_create_conversation(_conversation_store, custom_inputs, agent_id=_agent_id)
         conv_id = conv.conversation_id if conv is not None else None
         conv_items = conv.items if conv is not None else []
@@ -1162,6 +1191,7 @@ def compile_to_responses_agent(
                 auth.service_ws,
                 auth.headers,
             )
+            tenant = _open_request_tenant(_agent, tenant_id, service_ws)
 
             # Short-term memory: when a checkpointer is active + a thread key is
             # present, it owns the transcript — send only the new turn (no
@@ -1178,7 +1208,8 @@ def compile_to_responses_agent(
             graph_input = lc_input if cp else lc_history + lc_input
 
             structured_output: dict[str, Any] = {}
-            _use_sdk = _executor_name == "openai-compat"
+            # The openai-compat executor binds no per-tenant client.
+            _use_sdk = _executor_name == "openai-compat" and tenant is None
             if _use_sdk:
                 from ._agents import LlmAgent as _LlmAgent
                 if not isinstance(_agent, _LlmAgent):
@@ -1226,6 +1257,7 @@ def compile_to_responses_agent(
                         service_ws=service_ws,
                         model=effective_model,
                         headers=req_headers,
+                        **({"tenant": tenant} if tenant is not None else {}),
                         **({"checkpointer": cp} if cp else {}),
                     )
                 from ._graph_turn import run_graph_turn
@@ -1320,7 +1352,10 @@ def compile_to_responses_agent(
         custom_inputs: dict[str, Any] = dict(request.custom_inputs or {})
         # #491: scope the session/thread key by the OBO principal before it keys
         # the conversation and checkpoint thread (covers both derivations below).
-        custom_inputs = _scope_session_by_principal(custom_inputs)
+        # Tenant mode: resolve the tenant from trusted request context (or
+        # refuse) before it scopes the session key.
+        tenant_id = _request_tenant_id(_agent, custom_inputs)
+        custom_inputs = _scope_session_by_principal(custom_inputs, tenant_id)
         conv = _load_or_create_conversation(_conversation_store, custom_inputs, agent_id=_agent_id)
         conv_id = conv.conversation_id if conv is not None else None
         conv_items = conv.items if conv is not None else []
@@ -1354,6 +1389,7 @@ def compile_to_responses_agent(
                 auth.service_ws,
                 auth.headers,
             )
+            tenant = _open_request_tenant(_agent, tenant_id, service_ws)
 
             # Short-term memory (see non-streaming): checkpointer active + thread
             # key → send only the new turn, key state by thread_id. The stream's
@@ -1369,7 +1405,8 @@ def compile_to_responses_agent(
             )
             graph_input = lc_input if cp else lc_history + lc_input
 
-            _use_sdk = _executor_name == "openai-compat"
+            # The openai-compat executor binds no per-tenant client.
+            _use_sdk = _executor_name == "openai-compat" and tenant is None
             if _use_sdk:
                 from ._agents import LlmAgent as _LlmAgent
                 if not isinstance(_agent, _LlmAgent):
@@ -1423,6 +1460,7 @@ def compile_to_responses_agent(
                     service_ws=service_ws,
                     model=effective_model,
                     headers=req_headers,
+                    **({"tenant": tenant} if tenant is not None else {}),
                     **({"checkpointer": cp} if cp else {}),
                 )
                 # Session budget (#768): refuse before running if already over.

@@ -351,6 +351,7 @@ def mount_invocations_route(
                             messages,
                             custom_inputs,
                             responses_shape=not messages_present,
+                            trusted_headers=request_headers,
                         )
                     )(None),
                 ),
@@ -362,11 +363,18 @@ def mount_invocations_route(
             name="POST /invocations",
             attributes=span_attributes,
         ):
+            from ._tenant_sql import TenantRefusedError, trusted_request_headers
+
             # Offload the sync agent turn to a worker thread so one slow tool
             # call doesn't freeze the event loop (and every other request).
-            response = await asyncio.to_thread(
-                chat_agent.predict, messages, custom_inputs=custom_inputs or None
-            )
+            # to_thread copies the context, so the trusted headers ride along.
+            try:
+                with trusted_request_headers(request.headers):
+                    response = await asyncio.to_thread(
+                        chat_agent.predict, messages, custom_inputs=custom_inputs or None
+                    )
+            except TenantRefusedError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
             if not messages_present:
                 # The caller spoke Responses — answer in the shape it parses.
                 return _responses_shaped_reply(response)
@@ -421,6 +429,7 @@ def _stream_chunks(
     custom_inputs: dict[str, Any],
     *,
     responses_shape: bool = False,
+    trusted_headers: dict[str, str],
 ):
     """SSE generator — one ``data:`` frame per chunk.
 
@@ -432,15 +441,20 @@ def _stream_chunks(
     :func:`~apx_agent._async_bridge.make_async_stream`) so ``predict_stream``
     never blocks the event loop and the OTel span context stays on one thread.
     """
+    from ._tenant_sql import trusted_request_headers
+
     custom = custom_inputs or None
     try:
-        for chunk in chat_agent.predict_stream(messages, custom_inputs=custom):
-            payload = (
-                json.dumps(_responses_stream_event(chunk))
-                if responses_shape
-                else chunk.model_dump_json()
-            )
-            yield f"data: {payload}\n\n"
+        # The whole generator runs on one worker thread, so the trusted
+        # headers stay set for the full turn (tenant mode reads them).
+        with trusted_request_headers(trusted_headers):
+            for chunk in chat_agent.predict_stream(messages, custom_inputs=custom):
+                payload = (
+                    json.dumps(_responses_stream_event(chunk))
+                    if responses_shape
+                    else chunk.model_dump_json()
+                )
+                yield f"data: {payload}\n\n"
     except Exception as exc:
         logger.exception("Error during /invocations stream")
         # Stay within the data-only SSE contract (see module docstring): emit

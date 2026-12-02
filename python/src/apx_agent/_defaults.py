@@ -108,13 +108,46 @@ HeadersDependency: TypeAlias = Annotated[DatabricksAppsHeaders, Depends(get_data
 # ---------------------------------------------------------------------------
 
 
-def _get_principal(headers: HeadersDependency) -> str | None:
+def _route_tenant_config(request: Request) -> Any:
+    """The served agent's ``TenantSqlConfig`` on a direct ``/tools`` call, else ``None``."""
+    ctx = getattr(request.app.state, "agent_context", None)
+    return getattr(ctx.agent, "tenant_sql", None) if ctx is not None else None
+
+
+def _route_tenant_id(request: Request, cfg: Any) -> str:
+    """The tenant of a direct ``/tools/<name>`` call, or HTTP 403.
+
+    Read only from ``cfg.tenant_header``, from a trusted upstream caller: a
+    tool-route body is tool arguments, which never name the tenant.
+    """
+    from fastapi import HTTPException
+
+    from ._tenant_sql import TenantRefusedError, resolve_request_tenant_id
+
+    if cfg.tenant_header is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Direct tool calls in tenant mode need tenant_sql.tenant_header; refusing.",
+        )
+    try:
+        return resolve_request_tenant_id(cfg, request.headers, None)
+    except TenantRefusedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+def _get_principal(headers: HeadersDependency, request: Request) -> str | None:
     """Return the OBO user identity (X-Forwarded-User) for the current request.
 
     Used by config-built memory tools to resolve the per-request principal.
     Returns ``None`` when running locally without Databricks Apps headers.
+    In tenant mode a direct tool call is keyed by (caller, tenant), or refused.
     """
-    return headers.user_id
+    cfg = _route_tenant_config(request)
+    if cfg is None:
+        return headers.user_id
+    from ._tenant_sql import tenant_principal
+
+    return tenant_principal(headers.user_id, _route_tenant_id(request, cfg))
 
 
 PrincipalDependency: TypeAlias = Annotated[str | None, Depends(_get_principal)]
@@ -277,6 +310,33 @@ def _get_sql_runner(headers: HeadersDependency) -> SqlRunnerFn:
 SqlDependency: TypeAlias = Annotated[SqlRunnerFn, Depends(_get_sql_runner)]
 
 
+def _get_tenant_sql_runner(request: Request) -> SqlRunnerFn:
+    """SQL runner bound to the request tenant's own credentials (tenant mode).
+
+    The compiled agent overrides this with its turn's tenant session. On a
+    direct ``/tools/<name>`` call (and MCP, which dispatches through it), the
+    tenant comes from ``tenant_header`` sent by a trusted caller. Anything
+    unresolved is refused with HTTP 403, never run under any other identity.
+    """
+    from fastapi import HTTPException
+
+    from ._tenant_sql import TenantRefusedError, open_tenant_session
+
+    cfg = _route_tenant_config(request)
+    if cfg is None:
+        raise HTTPException(status_code=403, detail="Per-tenant SQL needs tenant_sql on the agent; refusing.")
+    tenant_id = _route_tenant_id(request, cfg)
+    service_ws = getattr(request.app.state, "workspace_client", None)
+    try:
+        session = open_tenant_session(cfg, tenant_id, host=service_ws.config.host if service_ws else None)
+    except TenantRefusedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return session.run
+
+
+TenantSqlDependency: TypeAlias = Annotated[SqlRunnerFn, Depends(_get_tenant_sql_runner)]
+
+
 # Not a FastAPI Depends — resolved per-call from LangGraph state, not the request
 # cycle. See _compile._make_stateful_langchain_tool and
 # docs/design/keyed-state-tool-access.md.
@@ -326,6 +386,12 @@ class Dependencies:
     Sql: TypeAlias = SqlDependency
     """SQL runner bound to the current user's workspace — excluded from schemas.
     Recommended usage: ``sql: Dependencies.Sql``"""
+
+    TenantSql: TypeAlias = TenantSqlDependency
+    """SQL runner bound to the request tenant's own credentials on the pinned
+    ``tenant_sql`` warehouse — excluded from schemas. Never the user or app
+    client; a request with no resolved tenant is refused.
+    Recommended usage: ``sql: Dependencies.TenantSql``"""
 
     Principal: TypeAlias = PrincipalDependency
     """Per-request OBO user identity from X-Forwarded-User.

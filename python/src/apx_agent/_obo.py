@@ -137,7 +137,9 @@ def apply_obo_to_custom_inputs(
 
 
 def scope_session_key(
-    custom_inputs: "dict[str, Any] | None", principal: str | None
+    custom_inputs: "dict[str, Any] | None",
+    principal: str | None,
+    tenant_id: str | None = None,
 ) -> "dict[str, Any] | None":
     """Namespace the client ``session_id`` / ``thread_id`` by *principal* (#491).
 
@@ -152,7 +154,14 @@ def scope_session_key(
     resumes their own thread, while a different user with the same raw id gets a
     different key. Returns *custom_inputs* unchanged when there is no principal
     (local dev) — nothing to isolate by.
+
+    In tenant mode, *tenant_id* is folded into the namespace, so two tenants
+    behind the same upstream caller and raw session id get different keys.
     """
+    if tenant_id is not None:
+        from ._tenant_sql import tenant_principal  # noqa: PLC0415
+
+        principal = tenant_principal(principal, tenant_id)
     if not custom_inputs or not principal:
         return custom_inputs
     from ._audit import hash_for_audit  # noqa: PLC0415

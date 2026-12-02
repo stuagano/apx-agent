@@ -227,6 +227,7 @@ def run_sql(
     parameters: list[dict[str, str]] | None = None,
     poll_timeout_s: float = _STATEMENT_POLL_TIMEOUT_S,
     poll_interval_s: float = _STATEMENT_POLL_INTERVAL_S,
+    warm_up: bool = True,
 ) -> list[dict[str, Any]]:
     """Execute a SQL statement and return rows as list of dicts.
 
@@ -234,6 +235,7 @@ def run_sql(
     ``get_warehouse_id()``. If the resolved warehouse is stopped, it's started
     + polled to RUNNING first (with a logged status) so the cold-start is
     visible rather than hanging silently in ``execute_statement``.
+    ``warm_up=False`` skips that start, for credentials that may only query.
 
     ``parameters`` accepts Databricks SQL bind parameters, e.g.::
 
@@ -260,7 +262,8 @@ def run_sql(
 
     try:
         wh_id = warehouse_id or get_warehouse_id(ws)
-        _ensure_warehouse_running(ws, wh_id)
+        if warm_up:
+            _ensure_warehouse_running(ws, wh_id)
         params = None
         if parameters:
             params = [

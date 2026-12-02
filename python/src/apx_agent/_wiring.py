@@ -578,6 +578,9 @@ def finalize_agent(
         apply_config_knobs(agent, config)
         apply_config_service_policies(agent, config)
         _apply_remote_leaf_bindings(agent, config.bindings)
+        if config.tenant_sql is not None:
+            # The served handlers read tenant mode off the root agent.
+            agent.tenant_sql = config.tenant_sql
 
     # Attach config-declared memory/example tools after Python tools have been
     # registered, so their names are already in the collision guard.
@@ -824,6 +827,13 @@ async def setup_agent(
 
     logger.info(f"Agent protocol enabled: {config.name} ({len(tools)} tools)")
 
+    tenant_cfg = getattr(agent, "tenant_sql", None)
+    if tenant_cfg is not None:
+        from ._tenant_sql import require_tenant_safe_tools
+
+        # Direct /tools routes bypass compile, so refuse unsupported tools at startup.
+        require_tenant_safe_tools(agent, tenant_cfg)
+
     # Per-tool FastAPI routes (live under {api_prefix}/tools/<name>)
     for router in agent.get_tool_routers():
         app.include_router(router, prefix=config.api_prefix)
@@ -999,12 +1009,13 @@ def _mount_protocol_routes(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=503, detail="MCP server not available"
             )
-        from ._mcp import set_mcp_auth
+        from ._mcp import mcp_tenant_headers, set_mcp_auth
 
         set_mcp_auth(
             request.headers.get("Authorization", ""),
             request.headers.get("X-Forwarded-Access-Token", ""),
             request.headers.get("X-Forwarded-Email", ""),
+            mcp_tenant_headers(request),
         )
         async with mcp_transport.connect_sse(
             request.scope, request.receive, request._send
@@ -1035,12 +1046,13 @@ def _mount_protocol_routes(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=503, detail="MCP server not available"
             )
-        from ._mcp import set_mcp_auth
+        from ._mcp import mcp_tenant_headers, set_mcp_auth
 
         set_mcp_auth(
             request.headers.get("Authorization", ""),
             request.headers.get("X-Forwarded-Access-Token", ""),
             request.headers.get("X-Forwarded-Email", ""),
+            mcp_tenant_headers(request),
         )
         scope = dict(request.scope)
         headers = list(scope.get("headers", []))
