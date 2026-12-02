@@ -12,8 +12,9 @@ Dates are the PyPI `upload_time` (UTC). The GitHub `published_at` is named when
 a release exists. Every release requires Python `>=3.10`.
 
 The apx extra in `python/pyproject.toml` is
-`databricks-agentbricks[langgraph]>=0.9.0,<0.11`. That range installs 0.9.x and
-0.10.x. It does not install 0.11.0, and this page does not change the pin.
+`databricks-agentbricks[langgraph]>=0.9.0,<0.12`. That range installs 0.9.x,
+0.10.x, and 0.11.x. It does not install a future 0.12.0, and this page does not
+change the pin.
 
 PyPI versions, checked 2026-11-23 with `pip index versions databricks-agentbricks`
 and the [PyPI JSON](https://pypi.org/pypi/databricks-agentbricks/json): 0.2.0,

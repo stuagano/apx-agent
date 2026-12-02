@@ -6,6 +6,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Agent Bricks extra now installs 0.11.x.** The `agentbricks` extra and every
+  place that named the range — the durable-doctor fix hint, the readiness sweep,
+  the langgraph migration skill and its example — moved from
+  `>=0.9.0,<0.11` to `>=0.9.0,<0.12`. 0.11.0 adds `agentbricks memory changes
+  list/get` (paged managed-memory write history with content diffs), readiness
+  that distinguishes `unreachable` from `booting` and reports unverified
+  readiness instead of mislabeling connection failures, and `deployments wait`
+  exit 75 for a still-running deploy. The agent.toml top-level schema is
+  unchanged, so generated manifests are unaffected.
+  `docs/running/agentbricks-cli-changelog.md` has the full 0.10.0 and 0.11.0
+  entries.
+
 - **`apx-agent doctor`: the memory-store list-failure hint no longer says to
   rerun as a workspace admin (#1292).** Databricks documents that any workspace
   user can list memory stores, so when the `Memory store capacity` count cannot
