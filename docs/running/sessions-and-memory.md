@@ -302,7 +302,10 @@ agent = Agent(
 [Managed memory](https://docs.databricks.com/aws/en/agents/agent-memory/managed-memory)
 uses the AgentKit SDK and Databricks-managed Lakebase storage. Declare
 `memory: {type: managed, store_name: agent-memory}` and install
-`apx-agent[agentbricks]`. Provision it explicitly with
+`apx-agent[agentbricks]`. Apps API deploy creates or reuses the declared store
+before the app exists and, once the app's service principal exists, grants it
+WRITE on the store — re-deploys re-grant without recreating (#1309). Outside
+deploy, provision explicitly with
 `apx-agent memory provision --store agent-memory --profile <profile>`, then grant
 the serving principal store access. Local execution can bind the same remote store.
 

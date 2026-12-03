@@ -6,6 +6,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Apps API deploy grants the app service principal WRITE on the declared
+  managed memory store (#1309).** The store is still created or reused before
+  the app exists; once `apps.create` has produced the app's service principal,
+  deploy grants it WRITE through the same
+  `provision_managed_memory(..., grant_service_principals=[...])` helper that
+  `apx-agent memory provision --grant-service-principal` uses, mirroring the
+  session-store grant. Re-deploys re-grant without recreating the store, a
+  permission error is never retried as a create, and an app with no service
+  principal fails the deploy with a clear error instead of skipping the grant.
+  Agents with no declared managed memory store are unchanged.
+
 - **`apx-agent doctor` lists memory pipelines through the AgentBricks client
   (#1307).** The `Memory pipeline` check no longer pages a hand-written
   `GET /api/2.0/agents/memory-pipelines`; it lists through
