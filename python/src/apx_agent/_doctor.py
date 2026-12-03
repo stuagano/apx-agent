@@ -1970,11 +1970,13 @@ def check_memory_retention(cwd: Path) -> Check | None:
 
 def _memory_pipeline_pairs(ws: Any) -> set[tuple[str, str]]:
     """Every (session store, memory store) pair a memory pipeline connects, by store name."""
+    from databricks_agentkit._api_client import _AgentBricksApiClient  # noqa: PLC0415
+
+    client = _AgentBricksApiClient(workspace_client=ws)
     pairs: set[tuple[str, str]] = set()
     token = None
     while True:
-        query = {"page_token": token} if token else {}
-        page = ws.api_client.do("GET", "/api/2.0/agents/memory-pipelines", query=query)
+        page = client.list_memory_pipelines(page_token=token)
         for item in page.get("memory_pipelines", []):
             pairs.add((str(item.get("session_store")).rsplit("/", 1)[-1],
                        str(item.get("memory_store")).rsplit("/", 1)[-1]))

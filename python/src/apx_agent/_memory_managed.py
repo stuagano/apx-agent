@@ -14,7 +14,7 @@ import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
 
 from ._memory import Memory, MemoryFilter, MemoryStore, RecallOptions, RecallResult, iso_now, new_memory_id
 
@@ -23,14 +23,6 @@ if TYPE_CHECKING:
     from databricks_agentkit.memory_store import Memory as ManagedMemory
 
 logger = logging.getLogger(__name__)
-
-
-@runtime_checkable
-class ApiCaller(Protocol):
-    """Databricks transport protocol, retained for existing public imports."""
-
-    def do(self, method: str, path: str, *, query: dict[str, Any] | None = None,
-           body: dict[str, Any] | None = None) -> Any: ...
 
 
 def validate_memory_store_name(name: str) -> str:
@@ -211,4 +203,4 @@ def provision_managed_memory(
     return "\n".join(lines)
 
 
-__all__ = ["ApiCaller", "ManagedMemoryStore", "provision_managed_memory"]
+__all__ = ["ManagedMemoryStore", "provision_managed_memory"]
