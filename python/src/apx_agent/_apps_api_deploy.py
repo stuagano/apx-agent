@@ -162,6 +162,8 @@ def _stage(cwd: Path, config: Any, agent: Any, plan: AuthorizationPlan, log: Cal
 
 
 def _ensure_memory_store(workspace: Any, config: Any, log: Callable[[str], None]) -> None:
+    """Create or reuse the declared store before the app exists; runtime_store_env
+    grants the app principal WRITE once _ensure_app has produced it (#1309)."""
     if config.memory is not None and config.memory.type == "managed":
         from ._memory_managed import provision_managed_memory
 
@@ -375,9 +377,11 @@ def _runtime_and_env(
 
     client = _AgentBricksApiClient(profile) if profile else _AgentBricksApiClient(workspace_client=workspace)
     principal = app.service_principal_client_id
+    memory_store = config.memory.store_name if config.memory is not None and config.memory.type == "managed" else None
     runtime = runtime_store_env(
         client, app_name=app_name, space=space,
-        service_principal_id=principal if isinstance(principal, str) else None, session_store=session_store,
+        service_principal_id=principal if isinstance(principal, str) else None,
+        session_store=session_store, memory_store=memory_store,
     )
     env = {
         APX_MODEL_ENV: config.model,
@@ -392,8 +396,9 @@ def _runtime_and_env(
         if pair.name in env:
             raise click.ClickException(f"--env conflicts with declared or generated {pair.name}; existing settings are preserved.")
         env[pair.name] = pair.value
-    if config.memory is not None and config.memory.type == "managed":
-        env[MEMORY_ENV] = config.memory.store_name
+    if memory_store is not None:
+        env[MEMORY_ENV] = memory_store
+        log(f"  memory store {memory_store} granted WRITE to the app principal")
     if session_store is not None:
         env[SESSION_ENV] = session_store
         log(f"  session store {session_store} ensured and granted to the app principal")

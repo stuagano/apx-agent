@@ -212,11 +212,14 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("apx_agent.cli._register_apps_manifest_step", lambda **k: "1")
     monkeypatch.setattr("apx_agent.cli._maybe_write_deploy_state", lambda **k: True)
     monkeypatch.setattr("apx_agent.cli._run_databricks_cmd", lambda args, profile=None: state["calls"].append(tuple(args)) or SimpleNamespace(returncode=0, stdout="", stderr=""))
-    monkeypatch.setattr(
-        "apx_agent._memory_managed.provision_managed_memory",
-        lambda ws, name, **k: state["calls"].append("memory.create" if not state["memory"] else "memory.get")
-        or state.update(memory=True) or f"memory {name}",
-    )
+    def provision_memory(ws: Any, name: str, *, grant_service_principals: Any = (), **kwargs: Any) -> str:
+        state["calls"].append("memory.create" if not state["memory"] else "memory.get")
+        state.update(memory=True)
+        for principal in grant_service_principals:
+            state["calls"].append(("memory.grant", name, principal))
+        return f"memory {name}"
+
+    monkeypatch.setattr("apx_agent._memory_managed.provision_managed_memory", provision_memory)
     monkeypatch.setattr("apx_agent._app_space.validate_space_deployment", lambda *a, **k: state["calls"].append("space-check"))
     return {"project": project, "ws": ws, "state": state}
 
@@ -289,6 +292,9 @@ def test_steps_run_in_order_and_rerun_does_not_recreate(harness: dict[str, Any])
     # #910: a missing session store is created after the app exists, then granted to its principal.
     assert names.index("runtime") < names.index("session.create") < names.index("session.grant") < names.index("sync")
     assert ("session.grant", "proof-sessions", "sp-1") in harness["state"]["calls"]
+    # #1309: the memory store is created before the app, but WRITE is granted to its principal after.
+    assert names.index("apps.create") < names.index("memory.grant") < names.index("sync")
+    assert ("memory.grant", "proof-memory", "sp-1") in harness["state"]["calls"]
     assert names.index("runtime") < names.index("sync") < names.index("apps") < names.index("poll")
     assert names.index("poll") < names.index("readyz") < names.index("smoke")
     assert "apps.update" not in names
@@ -309,6 +315,38 @@ def test_steps_run_in_order_and_rerun_does_not_recreate(harness: dict[str, Any])
     again = [item if isinstance(item, str) else item[0] for item in harness["state"]["calls"]]
     assert "apps.create" not in again and "memory.create" not in again and "session.create" not in again
     assert "session.grant" in again
+    # Re-deploy re-grants the memory store without recreating it, as session.grant already does.
+    assert "memory.grant" in again
+    assert ("memory.grant", "proof-memory", "sp-1") in harness["state"]["calls"]
+
+
+def test_memory_grant_requires_the_app_service_principal(harness: dict[str, Any]) -> None:
+    """#1309: no silent skip — a principal-less app fails the grant, as the session grant does."""
+    harness["state"]["app"] = SimpleNamespace(
+        name="proof", space=None, description="proof", service_principal_client_id=None,
+        compute_status=SimpleNamespace(state="ACTIVE"),
+    )
+    config = AgentConfig(
+        name="proof", target="durable_agent_server",
+        deploy={"backend": "apps_api", "entrypoint": "app"},
+        memory={"type": "managed", "store_name": "proof-memory"},
+    )
+    leaf = LlmAgent(name="leaf")
+    router = KeywordRouter(branches=[("investigate", leaf, ["missing"])], default=leaf)
+    with pytest.raises(click.ClickException, match="Cannot grant memory store 'proof-memory': the app has no service principal"):
+        _deploy(harness, config, router)
+
+
+def test_no_declared_memory_means_no_memory_grant(harness: dict[str, Any]) -> None:
+    config = AgentConfig(
+        name="proof", target="durable_agent_server",
+        deploy={"backend": "apps_api", "entrypoint": "app"},
+        session={"type": "managed", "store_name": "proof-sessions"},
+    )
+    _deploy(harness, config, LlmAgent(name="proof"))
+    calls = harness["state"]["calls"]
+    assert "memory.create" not in calls and "memory.get" not in calls
+    assert not any(isinstance(item, tuple) and item[0] == "memory.grant" for item in calls)
 
 
 @pytest.mark.parametrize("missing", ["app.yaml", "agent.toml", "pyproject.toml"])
@@ -362,6 +400,8 @@ def test_dedicated_update_mask_and_no_liquid_read(harness: dict[str, Any]) -> No
     # Dedicated still creates the runtime store and does not read the raw app payload.
     assert "runtime" in harness["state"]["calls"]
     harness["ws"].api_client.do.assert_not_called()
+    # #1309: the memory grant takes the principal from the SDK app object.
+    assert ("memory.grant", "proof-memory", "sp-1") in harness["state"]["calls"]
 
 
 def test_space_refuses_proxy_bypassing_install_before_mutation(harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

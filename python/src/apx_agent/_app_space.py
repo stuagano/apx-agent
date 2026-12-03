@@ -230,12 +230,14 @@ def validate_space_deployment(
 
 def runtime_store_env(
     client: Any, *, app_name: str, space: str | None, service_principal_id: str | None = None,
-    session_store: str | None = None,
+    session_store: str | None = None, memory_store: str | None = None,
 ) -> dict[str, str]:
     """Bind only a Runtime Store whose app and principal ownership the SDK verifies.
 
     A declared ``session_store`` is created on 404 and granted to the app
     principal, as ``agentbricks deploy`` does for the native CLI path (#910).
+    A declared ``memory_store`` already exists (provisioned before the app);
+    it is granted WRITE here, once the app principal exists (#1309).
 
     ``space`` is the declared App Space, or ``None`` for a dedicated app. A space
     deploy reads the raw REST payload and confirms both membership and ``LIQUID``,
@@ -259,6 +261,8 @@ def runtime_store_env(
     backend = get_or_create_backend(client, app_name, principal)
     if session_store is not None:
         _ensure_session_store(client, session_store, principal)
+    if memory_store is not None:
+        _grant_memory_store(client.workspace_client, memory_store, principal)
     return {
         RUNTIME_STORE_LAKEBASE_BRANCH_ENV: backend.branch,
         RUNTIME_STORE_DATABASE_ENV: backend.database_id,
@@ -284,5 +288,25 @@ def _ensure_session_store(client: Any, name: str, principal: str | None) -> None
     except Exception as exc:
         raise click.ClickException(
             f"Could not ensure session store {name!r}: {exc}. "
+            "A permission error is not retried as a create; grant access and rerun."
+        ) from exc
+
+
+def _grant_memory_store(workspace_client: Any, name: str, principal: str | None) -> None:
+    """Grant the app principal WRITE on its bound memory store once the app exists (#1309).
+
+    The store itself is provisioned before the app; this pass gets it and grants,
+    so a re-deploy re-grants without recreating. A permission error raises, never
+    retries as a create — ``provision_managed_memory`` already holds that contract.
+    """
+    from ._memory_managed import provision_managed_memory
+
+    if not principal:
+        raise click.ClickException(f"Cannot grant memory store {name!r}: the app has no service principal.")
+    try:
+        provision_managed_memory(workspace_client, name, grant_service_principals=[principal])
+    except Exception as exc:
+        raise click.ClickException(
+            f"Could not grant memory store {name!r} to the app service principal: {exc}. "
             "A permission error is not retried as a create; grant access and rerun."
         ) from exc
