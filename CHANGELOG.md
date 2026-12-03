@@ -6,6 +6,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent doctor` lists memory pipelines through the AgentBricks client
+  (#1307).** The `Memory pipeline` check no longer pages a hand-written
+  `GET /api/2.0/agents/memory-pipelines`; it lists through
+  `_AgentBricksApiClient.list_memory_pipelines` from `databricks_agentkit`,
+  built from the doctor workspace client the same way deploy builds it.
+  Pagination and the OK / WARN / SKIP outcomes are unchanged, a missing
+  AgentKit install degrades to the same skip as other AgentKit-backed checks,
+  and the unused `ApiCaller` protocol is removed from the package exports.
+
 - **`apx-agent doctor` reports the workspace session-store count (#1293).** For
   an agent with a declared session store, online doctor lists the workspace's
   session stores (every page) and adds a `Session stores` check that reports
