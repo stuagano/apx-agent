@@ -64,6 +64,7 @@ _ROUTES = [
     "POST /_apx/edit",
     "POST /_apx/edit/preview",
     "POST /_apx/edit/optimize-instructions",
+    "POST /_apx/edit/promote-instructions",
     "GET /_apx/deploy/stream",
     "GET /_apx/setup",
     "GET /_apx/workspace-context",

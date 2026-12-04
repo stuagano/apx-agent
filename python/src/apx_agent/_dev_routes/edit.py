@@ -173,4 +173,64 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             if path.read_text() != source:
                 return JSONResponse({"ok": False, "error": "Agent source changed while optimizing; reload and try again."}, status_code=409)
             result["source"] = _set_agent_instructions(source, result["candidate"], target=node)
+        if node == "agent" and ctx is not None and ctx.agent is not None:
+            from apx_agent._prompt_pins import instruction_pin
+
+            pin = instruction_pin(ctx.agent)
+            if pin is not None:
+                result["pin"] = {"key": pin.key, "name": pin.name, "version": pin.version, "uri": pin.uri}
         return result
+
+    @router.post("/_apx/edit/promote-instructions")
+    async def promote_instructions(request: Request) -> Any:
+        """Register a reviewed optimizer winner as a new version of the bound prompt and open the pin-bump PR.
+
+        The separate, explicit action after the candidate review (#1312): the
+        optimize route only proposes. The pin is re-derived server-side from
+        the prompts applied at startup — the client never names the prompt. A
+        registration or git/gh failure leaves ``agent.toml`` and the working
+        tree unchanged and reports the error.
+        """
+        from fastapi.responses import JSONResponse
+        import asyncio as _asyncio
+
+        ctx: AgentContext | None = request.app.state.agent_context
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=422)
+        node = body.get("node", "agent")
+        if node != "agent":
+            return JSONResponse(
+                {"ok": False, "error": "Only the root agent's instructions can come from a pin."}, status_code=422
+            )
+        candidate = body.get("candidate")
+        if not isinstance(candidate, str) or not candidate.strip():
+            return JSONResponse({"ok": False, "error": "candidate is required"}, status_code=422)
+
+        from apx_agent._prompt_pins import instruction_pin, promote_instruction_pin
+
+        agent = ctx.agent if ctx else None
+        pin = instruction_pin(agent) if agent is not None else None
+        if pin is None:
+            return JSONResponse(
+                {"ok": False, "error": "No version-pinned prompt supplies the instructions; nothing to promote."},
+                status_code=409,
+            )
+
+        path = _find_agent_router_path()
+        if path is None or not path.exists():
+            return JSONResponse({"ok": False, "error": "A running agent with editable source is required"}, status_code=422)
+        source = path.read_text()
+        if path != instruction_source_path or source != instruction_source:
+            return JSONResponse({"ok": False, "error": "Agent source changed since startup. Restart before promoting."}, status_code=409)
+
+        from apx_agent._ui_grounding import resolve_project_root
+
+        root = resolve_project_root()
+        if root is None:
+            return JSONResponse({"ok": False, "error": "No project root (pyproject.toml) found for the pin bump."}, status_code=422)
+        try:
+            url = await _asyncio.to_thread(promote_instruction_pin, root, pin.key, candidate)
+        except Exception as exc:  # noqa: BLE001 — registration/git/gh failure → clear error; tree already restored
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return {"ok": True, "pr": url, "key": pin.key, "name": pin.name}

@@ -6,6 +6,23 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **An accepted optimizer winner becomes a pin-bump pull request for pinned
+  instructions (#1312).** When **Improve instructions** runs on an agent whose
+  instructions come from a version-pinned `[experimental.prompts]` binding
+  (the single plain pin, or the pin whose key is `instructions`), the
+  candidate response names that pin and the editor shows a **Promote**
+  button. Promote is a separate, explicit click after the candidate review:
+  it registers the winning text as a new version of the bound prompt name and
+  opens a pull request that bumps the pin comment — nothing auto-saves,
+  auto-merges, or silently edits the served agent. With no pin, the candidate
+  goes to the editor exactly as before and no registration or pull request
+  happens. A failed registration or `git`/`gh` step reports the error and
+  leaves `agent.toml` and the working tree unchanged: `open_prompt_pin_pr`
+  now restores the original branch, and when the bump was already committed
+  the branch remains and the error names it. Aliases are still never followed
+  or moved, and the transient optimizer bridge prompt is still registered and
+  deleted as before.
+
 - **Apps API deploy grants the app service principal on every bound prompt
   schema; doctor and deploy preflight check it (#1311).** After `apps.create`
   produces the app's service principal, deploy grants it `USE SCHEMA`,

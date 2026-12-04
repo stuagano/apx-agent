@@ -1219,6 +1219,7 @@ def _render_edit_ui(
   <label for="optimize-node">Instructions</label>
   <select id="optimize-node" aria-label="Agent instructions to improve"></select>
   <button id="btn-improve" title="Propose better instructions with AgentKit model_upgrades, scored against your eval set">✨ Improve instructions</button>
+  <button id="btn-promote" style="display:none" title="Register the reviewed candidate as a new version of the pinned prompt and open a pull request that bumps the pin">📌 Promote to pin</button>
   <button id="btn-new-tool">+ New Tool</button>
   <button id="btn-from-data">✨ From data</button>
   <span id="status-msg"></span>
@@ -1374,6 +1375,9 @@ for (const name of {optimize_nodes_js}) {{
 }}
 if (Array.from(optimizeNode.options).some(option => option.value === 'agent')) optimizeNode.value = 'agent';
 document.getElementById('btn-improve').disabled = !optimizeNode.options.length;
+// Set only after a candidate whose instructions come from a version pin is
+// loaded; Promote registers that exact text and opens the pin-bump PR.
+let promoteState = null;
 async function improveInstructions() {{
   const btn = document.getElementById('btn-improve');
   const msg = document.getElementById('status-msg');
@@ -1383,6 +1387,9 @@ async function improveInstructions() {{
   const source = view.state.doc.toString();
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = 'Improving…';
+  promoteState = null;
+  const promoteReset = document.getElementById('btn-promote');
+  if (promoteReset) promoteReset.style.display = 'none';
   msg.textContent = 'Optimizing instructions…'; msg.className = '';
   try {{
     const r = await (window.apxDevFetch||fetch)('/_apx/edit/optimize-instructions', {{
@@ -1401,6 +1408,17 @@ async function improveInstructions() {{
       const b = d.scores ? d.scores.before : null, a = d.scores ? d.scores.after : null;
       msg.textContent = `✓ Candidate for ${{node}} loaded — review & Save` + (a != null ? ` (judge ${{b}} → ${{a}})` : '');
       msg.className = 'ok';
+      const promoteBtn = document.getElementById('btn-promote');
+      if (promoteBtn) {{
+        if (d.pin) {{
+          promoteState = {{ node: d.node, candidate: d.candidate }};
+          promoteBtn.textContent = '📌 Promote to ' + d.pin.name + ' (pin v' + d.pin.version + ' → new)';
+          promoteBtn.style.display = '';
+          msg.textContent += ' — or Promote to bump the pin by pull request';
+        }} else {{
+          promoteBtn.style.display = 'none';
+        }}
+      }}
     }} else {{
       msg.textContent = '✗ ' + d.error; msg.className = 'err';
     }}
@@ -1408,6 +1426,36 @@ async function improveInstructions() {{
   finally {{ btn.disabled = false; btn.textContent = label; }}
 }}
 document.getElementById('btn-improve').addEventListener('click', improveInstructions);
+
+// ── Promote to pin (#1312) ────────────────────────────────────────────────────
+// Explicit human action after reviewing the candidate: registers the winner as
+// a new version of the bound prompt and opens the pin-bump pull request. The
+// served agent changes only when that pull request lands and the app redeploys.
+async function promoteInstructions() {{
+  if (!promoteState) return;
+  const btn = document.getElementById('btn-promote');
+  const msg = document.getElementById('status-msg');
+  btn.disabled = true;
+  msg.textContent = 'Registering the winner and opening the pin-bump pull request…'; msg.className = '';
+  try {{
+    const r = await (window.apxDevFetch||fetch)('/_apx/edit/promote-instructions', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ node: promoteState.node, candidate: promoteState.candidate }}),
+    }});
+    const d = await r.json();
+    if (d.ok) {{
+      msg.textContent = '✓ Opened the pin-bump pull request: ' + d.pr;
+      msg.className = 'ok';
+      promoteState = null;
+      btn.style.display = 'none';
+    }} else {{
+      msg.textContent = '✗ ' + d.error; msg.className = 'err';
+    }}
+  }} catch (e) {{ msg.textContent = '✗ ' + e.message; msg.className = 'err'; }}
+  finally {{ btn.disabled = false; }}
+}}
+document.getElementById('btn-promote').addEventListener('click', promoteInstructions);
 
 // ── Schema preview ──────────────────────────────────────────────────────────
 let previewTimer = null;

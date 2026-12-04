@@ -128,6 +128,11 @@ registers the judge the scorer name refers to. Each trial changes only the
 selected leaf's instructions.
 The candidate appears in the editor for review; **Save** is the only action
 that writes it to the source file. Restart afterward to load the saved code.
+When the root agent's instructions come from a version-pinned Prompt Registry
+binding, a **Promote** button also appears: it registers the reviewed
+candidate as a new version of the bound prompt and opens a pull request that
+bumps the pin (see
+[Promotion is a pull request](../running/prompt-registry.md#promotion-is-a-pull-request)).
 
 The target must be a local leaf declared in the editable source, with nonempty
 literal instructions, and reachable from the running agent. Remote-bound children
