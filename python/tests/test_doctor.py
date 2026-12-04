@@ -940,15 +940,41 @@ class TestCheckDeclaredTools:
         resolve.assert_not_called()
         make_ws.assert_not_called()
 
+    def _genie_full_access(self, ws: MagicMock) -> None:
+        """Fake a readable space whose platform access the doctor identity holds (#1315)."""
+        from types import SimpleNamespace
+
+        ws.genie.get_space.return_value = SimpleNamespace(
+            warehouse_id="wh-1", serialized_space='{"version": 2, "data_sources": {}}'
+        )
+        entry = SimpleNamespace(
+            user_name="me@example.com", group_name=None, service_principal_name=None,
+            all_permissions=[SimpleNamespace(permission_level=SimpleNamespace(value="CAN_RUN"))],
+        )
+        ws.permissions.get.return_value = SimpleNamespace(access_control_list=[entry])
+        ws.warehouses.get_permissions.return_value = SimpleNamespace(
+            access_control_list=[SimpleNamespace(
+                user_name="me@example.com", group_name=None, service_principal_name=None,
+                all_permissions=[SimpleNamespace(permission_level=SimpleNamespace(value="CAN_USE"))],
+            )]
+        )
+        ws.current_user.me.return_value = SimpleNamespace(user_name="me@example.com")
+
     def test_python_factory_resources_are_probed(self, tmp_path):
         self._project(tmp_path, "genie_tool('space-1'), vector_search_tool('cat.sch.idx'), sql_tool(warehouse_id='wh-abc')")
         ws = MagicMock()
+        self._genie_full_access(ws)
         with patch("apx_agent._defaults._make_workspace_client", return_value=ws):
             checks = self._resource_checks(doctor.check_declared_tools(tmp_path, auth_ok=True))
         assert len(checks) == 3
-        assert all(c.status is Status.OK for c in checks)
-        assert all("checking identity" in c.detail for c in checks)
-        ws.genie.get_space.assert_called_once_with(space_id="space-1")
+        others = [c for c in checks if not c.name.startswith("Genie access")]
+        assert all(c.status is Status.OK for c in others)
+        assert all("checking identity" in c.detail for c in others)
+        # The Genie row proves runtime access for the doctor identity and warns about end users.
+        [genie] = [c for c in checks if c.name.startswith("Genie access")]
+        assert genie.status is Status.WARN
+        assert "every end user" in genie.detail
+        ws.genie.get_space.assert_called_once_with("space-1", include_serialized_space=True)
         ws.vector_search_indexes.get_index.assert_called_once_with(index_name="cat.sch.idx")
         ws.warehouses.get.assert_called_once_with(id="wh-abc")
 
@@ -1002,11 +1028,12 @@ class TestCheckDeclaredTools:
     def test_duplicate_resources_are_probed_once(self, tmp_path):
         self._project(tmp_path, "genie_tool('space-1', name='first'), genie_tool('space-1', name='second')")
         ws = MagicMock()
+        self._genie_full_access(ws)
         with patch("apx_agent._defaults._make_workspace_client", return_value=ws):
             checks = self._resource_checks(doctor.check_declared_tools(tmp_path, auth_ok=True))
         assert len(checks) == 1
-        assert checks[0].status is Status.OK
-        ws.genie.get_space.assert_called_once_with(space_id="space-1")
+        assert checks[0].status is Status.WARN  # user-identity row: verified for doctor, warns about end users
+        ws.genie.get_space.assert_called_once_with("space-1", include_serialized_space=True)
 
     def test_genie_agent_volumes_are_probed_and_name_the_preview(self, tmp_path):
         self._project(tmp_path, "genie_agent_tool('space-1', volumes=['main.docs.board'])")
@@ -1030,14 +1057,19 @@ class TestCheckDeclaredTools:
         assert "READ VOLUME" in volume.fix
 
     def test_genie_not_found(self, tmp_path):
+        from types import SimpleNamespace
+
+        from databricks.sdk.errors import NotFound
+
         self._project(tmp_path, "genie_tool('bad-space')")
         ws = MagicMock()
-        ws.genie.get_space.side_effect = RuntimeError("404 not found")
+        ws.current_user.me.return_value = SimpleNamespace(user_name="me@example.com")
+        ws.genie.get_space.side_effect = NotFound("bad-space")
         with patch("apx_agent._defaults._make_workspace_client", return_value=ws):
             checks = self._resource_checks(doctor.check_declared_tools(tmp_path, auth_ok=True))
-        assert checks[0].status is Status.WARN
-        assert "bad-space" in checks[0].fix
-        assert "OBO token cannot leave the app workspace" in checks[0].detail
+        assert checks[0].status is Status.FAIL
+        assert "does not exist" in checks[0].detail
+        assert "bad-space" in checks[0].detail
 
     # One row per host-bound kind (#968): (tool expr, row name, ws getter path, expected call kwargs/args).
     _LAKEBASE = "build_tool(lambda q: q, name='lb', description='d', resources=[ResourceSpec('lakebase_instance', 'lb-x')])"

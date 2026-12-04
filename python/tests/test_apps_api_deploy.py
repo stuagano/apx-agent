@@ -198,6 +198,63 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     ws.api_client.do.return_value = {
         "space": "app-space", "compute_size": "LIQUID", "service_principal_client_id": "sp-1",
     }
+    # #1315: Genie space + warehouse ACLs, granted only when missing.
+    state["genie_acl"] = []
+    state["warehouse_acl"] = []
+    ws.genie.get_space.return_value = SimpleNamespace(
+        warehouse_id="wh-1",
+        serialized_space=json.dumps(
+            {"version": 2, "data_sources": {"tables": [{"identifier": "cat.sch.tbl"}]}}
+        ),
+    )
+
+    def _entries(acls: list[tuple[str, str, str]]) -> list[Any]:
+        return [
+            SimpleNamespace(
+                user_name=name if field == "user_name" else None,
+                group_name=name if field == "group_name" else None,
+                service_principal_name=name if field == "service_principal_name" else None,
+                all_permissions=[SimpleNamespace(permission_level=SimpleNamespace(value=level))],
+            )
+            for field, name, level in acls
+        ]
+
+    def get_genie_permissions(object_type: str, object_id: str) -> Any:
+        state["calls"].append(("genie.permissions.get", object_id))
+        return SimpleNamespace(access_control_list=_entries(state["genie_acl"]))
+
+    def update_genie_permissions(object_type: str, object_id: str, *, access_control_list: Any = None, **kwargs: Any) -> Any:
+        for entry in access_control_list or []:
+            level = entry.permission_level.value
+            field, name = (
+                ("service_principal_name", entry.service_principal_name)
+                if entry.service_principal_name
+                else ("user_name", entry.user_name)
+            )
+            state["genie_acl"].append((field, name, level))
+            state["calls"].append(("genie.grant", object_id, level, name))
+        return SimpleNamespace()
+
+    def get_warehouse_permissions(warehouse_id: str) -> Any:
+        state["calls"].append(("warehouse.permissions.get", warehouse_id))
+        return SimpleNamespace(access_control_list=_entries(state["warehouse_acl"]))
+
+    def update_warehouse_permissions(warehouse_id: str, *, access_control_list: Any = None, **kwargs: Any) -> Any:
+        for entry in access_control_list or []:
+            level = entry.permission_level.value
+            field, name = (
+                ("service_principal_name", entry.service_principal_name)
+                if entry.service_principal_name
+                else ("user_name", entry.user_name)
+            )
+            state["warehouse_acl"].append((field, name, level))
+            state["calls"].append(("warehouse.grant", warehouse_id, level, name))
+        return SimpleNamespace()
+
+    ws.permissions.get.side_effect = get_genie_permissions
+    ws.permissions.update.side_effect = update_genie_permissions
+    ws.warehouses.get_permissions.side_effect = get_warehouse_permissions
+    ws.warehouses.update_permissions.side_effect = update_warehouse_permissions
     bricks = MagicMock()
     bricks.workspace_client = ws
 
@@ -249,13 +306,14 @@ def _deploy(box: dict[str, Any], config: AgentConfig, agent: Any, *, profile: st
     plan = AuthorizationPlan((), (), (), ("sql",), ())
     if not (box["project"] / "agent.toml").exists():  # authored at scaffold; deploy only stages it
         write_agent_toml(box["project"], config, plan, agent)
+    logs = box["state"].setdefault("logs", [])
     deploy_apps_api(
         cwd=box["project"], agent=agent, config=config, plan=plan,
         family_permissions=SimpleNamespace(can_use_groups=(), can_manage_groups=()), workspace=box["ws"],
         profile=profile, bundle_target="dev", app_name="proof", auto_experiment=True, auto_build_wheel=False,
         readyz_gate=True, register_uc=register_uc, uc_name=None, module="agent:agent", no_run=False, vars=(),
         env_pairs=(), secret_env_pairs=(), app_name_override=None, json_output=json_output, extra_version_tags={},
-        poll_timeout_seconds=1, readyz_attempts=1, pin=SimpleNamespace(), log=lambda message: None,
+        poll_timeout_seconds=1, readyz_attempts=1, pin=SimpleNamespace(), log=logs.append,
         smoke_input=smoke_input, registry_tables=registry_tables,
     )
 
@@ -448,6 +506,95 @@ def test_no_prompt_bindings_means_no_schema_grant(harness: dict[str, Any]) -> No
     assert not any(
         isinstance(item, tuple) and item[0] in {"prompt.grant", "grants.get_effective"}
         for item in harness["state"]["calls"]
+    )
+
+
+_GENIE_SPACE = "01ef0123456789abcdef0123456789ab"
+_GENIE_TOOL = (
+    '\n[[tools]]\nid = "pricing"\nauth = "app"\n[tools.source]\nkind = "genie_agent"\n'
+    f'space_id = "{_GENIE_SPACE}"\n'
+)
+
+
+def _deploy_with_genie_binding(box: dict[str, Any], config: AgentConfig, agent: Any, *, tool_toml: str = _GENIE_TOOL) -> None:
+    """Deploy a project whose authored agent.toml binds one Genie Agent tool (#1315)."""
+    from apx_agent._agent_toml import write_agent_toml
+
+    write_agent_toml(box["project"], config, AuthorizationPlan((), (), (), ("sql",), ()), agent)
+    path = box["project"] / "agent.toml"
+    path.write_text(path.read_text() + tool_toml)
+    _deploy(box, config, agent)
+
+
+@pytest.mark.parametrize("space", [None, "app-space"])
+def test_genie_grants_run_after_app_create(harness: dict[str, Any], space: str | None) -> None:
+    """Dedicated apps and App Spaces grant CAN RUN and CAN USE after apps.create (#1315)."""
+    config = _config(**({"space": space} if space is not None else {}))
+    _deploy_with_genie_binding(harness, config, LlmAgent(name="proof"))
+    calls = harness["state"]["calls"]
+    names = [item if isinstance(item, str) else item[0] for item in calls]
+    assert names.index("apps.create") < names.index("genie.grant")
+    assert ("genie.grant", _GENIE_SPACE, "CAN_RUN", "sp-1") in calls
+    assert ("warehouse.grant", "wh-1", "CAN_USE", "sp-1") in calls
+
+
+def test_genie_table_grants_are_printed_never_run(harness: dict[str, Any]) -> None:
+    """Deploy prints the table GRANTs the app principal still needs; it never runs them."""
+    _deploy_with_genie_binding(harness, _config(), LlmAgent(name="proof"))
+    assert any(
+        "GRANT SELECT ON TABLE `cat`.`sch`.`tbl` TO `sp-1`" in line
+        for line in harness["state"]["logs"]
+    )
+    assert not any(
+        isinstance(item, tuple) and item[0] == "prompt.grant" for item in harness["state"]["calls"]
+    )  # grants.update never ran for the table
+
+
+def test_genie_redeploy_regrants_only_what_is_missing(harness: dict[str, Any]) -> None:
+    config = _config()
+    _deploy_with_genie_binding(harness, config, LlmAgent(name="proof"))
+    assert any(isinstance(item, tuple) and item[0] == "genie.grant" for item in harness["state"]["calls"])
+    harness["state"]["calls"].clear()
+    _deploy(harness, config, LlmAgent(name="proof"))
+    calls = harness["state"]["calls"]
+    assert not any(
+        isinstance(item, tuple) and item[0] in {"genie.grant", "warehouse.grant"} for item in calls
+    )
+    # The ACL reads still run, so a re-deploy grants only what is missing.
+    assert ("genie.permissions.get", _GENIE_SPACE) in calls
+    assert ("warehouse.permissions.get", "wh-1") in calls
+
+
+def test_genie_grant_requires_the_app_service_principal(harness: dict[str, Any]) -> None:
+    """No silent skip — a principal-less app fails the grant, as the prompt grant does."""
+    harness["state"]["app"] = SimpleNamespace(
+        name="proof", space=None, description="proof", service_principal_client_id=None,
+        compute_status=SimpleNamespace(state="ACTIVE"),
+    )
+    with pytest.raises(click.ClickException, match="Cannot grant Genie space access: the app has no service principal"):
+        _deploy_with_genie_binding(harness, _config(), LlmAgent(name="proof"))
+
+
+def test_genie_grant_permission_error_fails_the_deploy(harness: dict[str, Any]) -> None:
+    from databricks.sdk.errors import PermissionDenied
+
+    def deny(*args: Any, **kwargs: Any) -> Any:
+        raise PermissionDenied("cannot manage the space")
+
+    harness["ws"].permissions.update.side_effect = deny
+    with pytest.raises(click.ClickException, match="Could not grant the app service principal on Genie space"):
+        _deploy_with_genie_binding(harness, _config(), LlmAgent(name="proof"))
+
+
+def test_user_auth_genie_binding_is_not_granted_to_the_app_principal(harness: dict[str, Any]) -> None:
+    """auth = "user" bindings run as each caller; deploy never grants the app principal for them."""
+    _deploy_with_genie_binding(
+        harness, _config(), LlmAgent(name="proof"),
+        tool_toml=_GENIE_TOOL.replace('auth = "app"', 'auth = "user"'),
+    )
+    calls = harness["state"]["calls"]
+    assert not any(
+        isinstance(item, tuple) and item[0] in {"genie.grant", "warehouse.grant"} for item in calls
     )
 
 

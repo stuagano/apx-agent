@@ -6,6 +6,30 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Doctor proves Genie access for the runtime identity, and Apps API deploy
+  grants the space-run and warehouse-use permissions (#1315).** Online
+  `apx-agent doctor` now checks every statically declared Genie space —
+  `agent.toml` `genie_agent` bindings (referenced or not), the `genie_tool` /
+  `genie_query_tool` / `genie_agent_tool` factories, `DataAgent(genie_space=...)`,
+  and YAML `type: genie` entries — for the identity that will call it:
+  `CAN RUN` on the space, `CAN USE` on its warehouse, `USE CATALOG` /
+  `USE SCHEMA` / `SELECT` on every table in the space definition, and
+  `USE CATALOG` / `USE SCHEMA` / `READ VOLUME` on every Unity Catalog volume
+  attached to the space, including volumes the running tool does not declare
+  yet. A missing privilege FAILs, grants the checking identity cannot list
+  WARN, and offline or unauthenticated runs SKIP. `auth = "app"` bindings are
+  checked against the app service principal; `auth = "user"` bindings and the
+  Python factories are checked against the identity running doctor, with a
+  warning that every end user needs the same access. Apps API deploy
+  (dedicated app and App Space) grants the app principal any missing
+  `CAN RUN` and `CAN USE` for `auth = "app"` bindings after the app exists,
+  re-granting only what is missing on re-deploys; the `agentbricks` path is
+  unchanged. Tables and volumes are never granted automatically: doctor and
+  deploy preflight print the exact `GRANT` statements, an interactive doctor
+  offers `Apply these grants now? [y/N]`, and
+  `apx-agent resources genie-grants --apply` runs the same statements as the
+  invoking user, reporting each statement's outcome.
+
 - **An accepted optimizer winner becomes a pin-bump pull request for pinned
   instructions (#1312).** When **Improve instructions** runs on an agent whose
   instructions come from a version-pinned `[experimental.prompts]` binding

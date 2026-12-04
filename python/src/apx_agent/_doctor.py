@@ -1443,6 +1443,37 @@ def check_agent_prerequisites(
     config: AgentConfig | None, *, online: bool, ws: Any = None, provision_stores: bool = False,
     session_store: str | None = None, project_root: Path | None = None,
 ) -> list[Check]:
+    """Read-only prerequisite rows, plus the Genie access rows deploy preflight needs (#1315).
+
+    The Genie rows run on every backend the way the #1311 prompt-pin and
+    prompt-grant rows do: the same check doctor runs, wired through the
+    existing ``_require_prerequisites(...)`` calls in cli.py. They never
+    prompt and never apply grants, and an agent with no Genie spaces adds no
+    rows, so preflight is unchanged for it.
+    """
+    checks = _agent_prerequisite_checks(
+        config, online=online, ws=ws, provision_stores=provision_stores,
+        session_store=session_store, project_root=project_root,
+    )
+    if project_root is not None:
+        from . import _genie_access  # noqa: PLC0415
+
+        try:
+            checks.extend(_genie_access.check_genie_access(
+                project_root, online=online, auth_ok=online and ws is not None, ws=ws,
+                app_name=config.name if config is not None else None))
+        except Exception as exc:  # reported, not raised: preflight must not break on the Genie check
+            checks.append(Check(
+                "Genie access", Status.WARN,
+                f"could not check Genie access ({type(exc).__name__}: {str(exc)[:120]})",
+            ))
+    return checks
+
+
+def _agent_prerequisite_checks(
+    config: AgentConfig | None, *, online: bool, ws: Any = None, provision_stores: bool = False,
+    session_store: str | None = None, project_root: Path | None = None,
+) -> list[Check]:
     """Read-only checks; native deployment may defer missing stores to its provisioner.
 
     ``session_store`` is the store the agent binds (``project_session_store``), never
@@ -2423,19 +2454,11 @@ def check_declared_tools(cwd: Path, *, auth_ok: bool, online: bool = True) -> li
         typ = spec.kind
 
         if typ == "genie_space":
-            space_id = spec.identifier
-            try:
-                ws.genie.get_space(space_id=space_id)
-                checks.append(Check(f"Genie space ({space_id[:20]})", Status.OK, "readable with the checking identity; runtime access is not proven", None))
-            except Exception as exc:
-                checks.append(Check(
-                    f"Genie space ({space_id[:20]})",
-                    Status.WARN,
-                    _resource_missing_in_workspace("genie_space", space_id, exc),
-                    f"Confirm space_id {space_id!r} exists in this workspace. The forwarded OBO token cannot leave the app workspace.",
-                ))
+            # _genie_access.check_genie_access below proves the runtime identity's
+            # access (space run, warehouse use, table/volume grants), not readability.
+            continue
 
-        elif typ == "vector_search_index":
+        if typ == "vector_search_index":
             index_name = spec.identifier
             try:
                 ws.vector_search_indexes.get_index(index_name=index_name)
@@ -2531,6 +2554,20 @@ def check_declared_tools(cwd: Path, *, auth_ok: bool, online: bool = True) -> li
                 f"Resource ({typ}: {spec.identifier})", Status.SKIP,
                 "Declared by Python agent; doctor has no presence probe for this resource kind.",
             ))
+
+    from . import _genie_access  # noqa: PLC0415
+
+    try:
+        checks.extend(_genie_access.check_genie_access(
+            cwd, online=True, auth_ok=True, ws=ws,
+            user_specs=plan.user_resources, service_specs=plan.service_resources,
+            app_name=cfg.name if cfg is not None else None, agent=agent))
+    except Exception as exc:  # reported, not raised: one bad row must not drop the other resources
+        checks.append(Check(
+            "Genie access", Status.WARN,
+            f"could not check Genie access ({type(exc).__name__}: {str(exc)[:120]})",
+            "Re-run doctor; if this persists, check the agent.toml Genie bindings by hand.",
+        ))
 
     if session_warehouse:
         try:

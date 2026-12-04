@@ -100,6 +100,7 @@ def deploy_apps_api(
     _ensure_memory_store(workspace, config, log)
     app = _ensure_app(workspace, app_name=app_name, space=space, description=config.description or None, log=log)
     _grant_prompt_schemas(workspace, cwd=cwd, app=app, log=log)
+    _grant_genie_access(workspace, cwd=cwd, app=app, log=log)
     _apply_grants(workspace, app_name=app_name, space=space, profile=profile, plan=plan, family_permissions=family_permissions, log=log, resources=resources)
     env = _runtime_and_env(workspace, profile=profile, app_name=app_name, space=space, config=config,
                            session_store=session_store, bundle_target=bundle_target, auto_experiment=auto_experiment,
@@ -237,6 +238,45 @@ def _grant_prompt_schemas(workspace: Any, *, cwd: Path, app: Any, log: Callable[
         ) from exc
     for line in granted:
         log(f"  {line}")
+
+
+def _grant_genie_access(workspace: Any, *, cwd: Path, app: Any, log: Callable[[str], None]) -> None:
+    """Grant the app principal missing CAN_RUN on each auth="app" Genie space and CAN_USE on its warehouse (#1315).
+
+    Same ordering rule as ``_grant_prompt_schemas`` and the memory-store grant:
+    the binding is declared in agent.toml, but the grant runs only after
+    ``_ensure_app`` has produced the app's service principal. Covers the
+    dedicated app and the App Space placement; the ``agentbricks`` path grants
+    upstream and is untouched. Re-deploys re-grant only what is missing and
+    recreate nothing. Tables and volumes are never granted here — the missing
+    table/volume ``GRANT`` statements are printed for the operator to apply.
+    """
+    from . import _genie_access
+
+    bindings = _genie_access.app_genie_bindings(cwd)
+    if not bindings:
+        return
+    principal = app.service_principal_client_id
+    if not isinstance(principal, str) or not principal:
+        raise click.ClickException("Cannot grant Genie space access: the app has no service principal.")
+    for binding in bindings:
+        try:
+            granted = _genie_access.ensure_app_genie_access(workspace, binding.space_id, principal)
+        except Exception as exc:
+            raise click.ClickException(
+                f"Could not grant the app service principal on Genie space {binding.space_id!r}: {exc}. "
+                "A permission error is not skipped; grant access and rerun."
+            ) from exc
+        for line in granted:
+            log(f"  {line}")
+        read = _genie_access.table_grant_statements(workspace, binding.space_id, principal)
+        if read.statements:
+            log(f"  Genie space {binding.space_id}: the app principal still needs table/volume access; "
+                "deploy never grants tables or volumes. Apply:")
+            for statement in read.statements:
+                log(f"    {statement}")
+        elif read.problem is not None:
+            log(f"  Genie space {binding.space_id}: table/volume grants unverified ({read.problem})")
 
 
 def _app_space(existing: Any) -> str | None:

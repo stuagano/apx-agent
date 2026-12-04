@@ -322,6 +322,64 @@ Use the two volume tools for different jobs:
   with `ai_parse_document` and `ai_extract` on your SQL warehouse. Use it when
   you need typed fields, not a cited report.
 
+### Genie access — what the runtime identity needs
+
+`apx-agent doctor --online` proves the access each Genie space needs, per
+space, for the identity that will call it at runtime. It covers every
+statically declared space: `agent.toml` `[[tools]]` bindings with
+`source.kind = "genie_agent"` (referenced with `platform_tools(...)`), the
+`genie_tool` / `genie_query_tool` / `genie_agent_tool` factories,
+`DataAgent(genie_space=...)`, and YAML `type: genie` entries. A space ID that
+cannot be resolved statically (for example an unset `$VAR`) is skipped and
+says so. `genie_one` bindings are inventoried but skipped: Genie One is
+workspace-wide and has no single space, warehouse, or table set to check.
+
+For each space, doctor reads the live space definition and requires, for the
+runtime identity:
+
+- `CAN RUN` on the space;
+- `CAN USE` (or higher) on the space's SQL warehouse;
+- `USE CATALOG` and `USE SCHEMA` on each table's catalog and schema, and
+  `SELECT` on each table (effective privileges — a catalog- or schema-level
+  `SELECT` counts). Metric views declared on the space are listed with the
+  same `SELECT` statements;
+- for **every UC volume attached to the space definition** — even one the
+  tool does not declare yet — `USE CATALOG` and `USE SCHEMA` on its catalog
+  and schema, plus `READ VOLUME` on the volume. Volumes declared only on the
+  tool (`genie_agent_tool(..., volumes=...)`) are checked the same way.
+
+**Which identity is checked.** An `agent.toml` binding with `auth = "app"`
+runs as the App service principal; doctor checks that principal (resolving it
+like the prompt-grant check, and skipping with "deploy the app first" when
+the app or its principal does not exist yet). An `auth = "user"` binding and
+the Python factories run as the calling user; doctor checks the identity
+running doctor and warns that **every end user** who calls the agent needs
+the same access. A missing privilege FAILs; grants the checking identity
+cannot list WARN; offline or unauthenticated runs SKIP.
+
+**What deploy grants.** Apps API deploy (dedicated app and App Space) grants
+the app principal any missing `CAN RUN` on the space and `CAN USE` on its
+warehouse — for `auth = "app"` bindings only, after the app exists, granting
+only what is missing on re-deploys. The `agentbricks` path grants `CAN RUN`
+upstream. **Tables and volumes are never granted automatically, by deploy or
+by any other path.**
+
+**Applying table and volume grants.** When table or volume privileges are
+missing, doctor and deploy preflight print the exact `GRANT` statements for
+the right principal (`USE CATALOG`, `USE SCHEMA`, `SELECT`; `READ VOLUME` for
+volumes). In an interactive terminal doctor then asks
+`Apply these grants now? [y/N]` (default no; never in CI, non-TTY, or with
+`--json`) and runs the statements as the invoking user on yes.
+Non-interactively, the same statements are printed — and optionally run — by:
+
+```bash
+apx-agent resources genie-grants            # dry-run: findings + statements
+apx-agent resources genie-grants --apply    # run the statements as you
+```
+
+Each statement's success or failure is reported individually; a failure on
+one does not hide the others.
+
 ### Code execution — `sandbox_tool`
 
 `sandbox_tool()` lets an agent run Python or shell code in a
