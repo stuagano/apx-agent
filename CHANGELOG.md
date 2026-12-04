@@ -6,6 +6,24 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Apps API deploy grants the app service principal on every bound prompt
+  schema; doctor and deploy preflight check it (#1311).** After `apps.create`
+  produces the app's service principal, deploy grants it `USE SCHEMA`,
+  `EXECUTE`, `CREATE FUNCTION`, and `MANAGE` on the Unity Catalog schema of
+  every `[experimental.prompts]` binding, on the dedicated app and the App
+  Space placement alike. Re-deploys read effective privileges first and
+  re-grant only what is missing, nothing is recreated, an app with no
+  service principal fails the deploy with a clear error instead of skipping
+  the grant, and a permission error on the grant surfaces. The `agentbricks`
+  deploy path is unchanged — upstream grants there. Online `apx-agent
+  doctor` checks the app principal's effective privileges on each bound
+  schema: a missing privilege FAILs, a grants listing the checking identity
+  cannot read WARNs, and offline or unauthenticated runs skip the check.
+  Deploy preflight on every backend (agentbricks, `apps_api` dedicated,
+  `apps_api` App Space) now runs the prompt-pin check and the grant check,
+  so a bad or unreachable pin fails the deploy the way it fails doctor;
+  projects with no `[experimental.prompts]` bindings are unchanged.
+
 - **Apps API deploy grants the app service principal WRITE on the declared
   managed memory store (#1309).** The store is still created or reused before
   the app exists; once `apps.create` has produced the app's service principal,
