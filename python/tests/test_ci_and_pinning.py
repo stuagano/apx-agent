@@ -18,12 +18,13 @@ from apx_agent._meta import (
 )
 
 
-def test_render_github_workflows_has_three_files() -> None:
+def test_render_github_workflows_has_four_files() -> None:
     files = render_github_workflows("demo_agent")
     assert set(files) == {
         "pr-to-main.yml",
         "pr-to-release.yml",
         "release-deploy-prod.yml",
+        "preview-env.yml",
     }
     assert "apx deploy --target apps --bundle-target staging" in files["pr-to-release.yml"]
     assert "apx deploy --target apps --bundle-target prod" in files["release-deploy-prod.yml"]

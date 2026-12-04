@@ -24,6 +24,7 @@ feature/* ──PR──► main ──PR──► release ──push──► p
 - `.github/workflows/pr-to-main.yml`
 - `.github/workflows/pr-to-release.yml`
 - `.github/workflows/release-deploy-prod.yml`
+- `.github/workflows/preview-env.yml` — per-PR preview app (see below)
 
 **GitLab** (`--ci gitlab`):
 
@@ -39,9 +40,9 @@ do not collide with prod.
 
 | Secret | Used by |
 |--------|---------|
-| `DATABRICKS_HOST_STAGING` | PR → release |
-| `DATABRICKS_CLIENT_ID_STAGING` | PR → release |
-| `DATABRICKS_CLIENT_SECRET_STAGING` | PR → release |
+| `DATABRICKS_HOST_STAGING` | PR → release, preview-env |
+| `DATABRICKS_CLIENT_ID_STAGING` | PR → release, preview-env |
+| `DATABRICKS_CLIENT_SECRET_STAGING` | PR → release, preview-env |
 | `DATABRICKS_HOST_PROD` | push → release |
 | `DATABRICKS_CLIENT_ID_PROD` | push → release |
 | `DATABRICKS_CLIENT_SECRET_PROD` | push → release |
@@ -137,8 +138,31 @@ The ledger is **recorded deploy metadata, not proof of the live App's runtime or
 health**. Verify the deployed App with `apx status`, the App URL, and
 `databricks apps logs <name>` before trusting a version claim in CI.
 
+## Preview environments
+
+`preview-env.yml` deploys a throwaway copy of the app for every pull request
+and tears it down when the PR closes:
+
+| Trigger | Job |
+|---------|-----|
+| PR opened / synchronize / reopened | `apx-agent preview up --pr <n> --profile ci --yes`, then comments the preview URL on the PR |
+| PR closed (merged or not) | `apx-agent preview down --pr <n> --profile ci --yes` |
+
+The preview app is named `pr-<n>`, carries an `[apx-preview …]` marker so
+teardown can never delete an app it did not create, and shares the base
+project's managed memory/session stores (no per-PR store is created). The
+workflow writes a `[ci]` CLI profile from the staging secrets
+(`DATABRICKS_HOST_STAGING` / `DATABRICKS_CLIENT_ID_STAGING` /
+`DATABRICKS_CLIENT_SECRET_STAGING`) because `preview up` takes an explicit
+`--profile`; no additional secrets beyond the table above are needed. The
+Agent Bricks (native) deploy path cannot rename apps, so previews require
+`backend = "apps_api"` or a Bundle project — see
+[deploy/preview-environments.md](deploy/preview-environments.md) for naming,
+ownership, and teardown semantics.
+
 ## Related
 
 - [Upgrade apx-agent](upgrade.md) — bump pins safely (mismatch hard-fails deploy)
 - [CI smoke test](reference/ci-smoke-test.md) — framework-repo Apps e2e (not consumer CI)
 - [Deployment](deploy/overview.md) — deploying to Databricks Apps
+- [Preview environments](deploy/preview-environments.md) — per-branch preview apps, locally and from CI

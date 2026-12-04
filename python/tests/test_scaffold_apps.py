@@ -52,6 +52,7 @@ APPS_EXPECTED_FILES: tuple[str, ...] = (
     ".github/workflows/pr-to-main.yml",
     ".github/workflows/pr-to-release.yml",
     ".github/workflows/release-deploy-prod.yml",
+    ".github/workflows/preview-env.yml",
 )
 
 
