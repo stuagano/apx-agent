@@ -178,6 +178,128 @@ jobs:
         run: uv run apx deploy --target apps --bundle-target prod
 """
 
+_GH_PREVIEW_ENV = """\
+name: preview-env
+
+# Per-PR preview app (#1317): `apx-agent preview up` on open/update/reopen,
+# `apx-agent preview down` on close (merged or not). The preview deploys under
+# a derived pr-<n> name and reuses the base project's managed stores — no
+# per-PR memory or session store is created.
+#
+# Requires the staging OAuth service-principal secrets (see docs/deploy-cicd.md):
+#   DATABRICKS_HOST_STAGING / DATABRICKS_CLIENT_ID_STAGING / DATABRICKS_CLIENT_SECRET_STAGING
+# plus the automatic GITHUB_TOKEN for the PR comment.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  up:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        run: uv python install 3.11
+
+      - name: Optional auth for private apx-agent pin
+        env:
+          FRAMEWORK_REPO_TOKEN: ${{ secrets.FRAMEWORK_REPO_TOKEN }}
+        run: |
+          if [ -n "$FRAMEWORK_REPO_TOKEN" ]; then
+            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "git@github.com:"
+            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
+            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+      - name: Install project
+        run: uv sync --group dev
+
+      - name: Write the CI Databricks profile
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID_STAGING }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET_STAGING }}
+        run: |
+          umask 077
+          {
+            echo "[ci]"
+            echo "host = ${DATABRICKS_HOST}"
+            echo "client_id = ${DATABRICKS_CLIENT_ID}"
+            echo "client_secret = ${DATABRICKS_CLIENT_SECRET}"
+          } > ~/.databrickscfg
+
+      - name: Deploy the preview app
+        id: preview
+        run: |
+          url="$(uv run apx-agent preview up --pr "${{ github.event.pull_request.number }}" --profile ci --yes)"
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Comment the preview URL on the PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+        run: |
+          gh pr comment "${{ github.event.pull_request.number }}" --body "Preview app: ${PREVIEW_URL} (torn down when this PR closes)"
+
+  down:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python
+        run: uv python install 3.11
+
+      - name: Optional auth for private apx-agent pin
+        env:
+          FRAMEWORK_REPO_TOKEN: ${{ secrets.FRAMEWORK_REPO_TOKEN }}
+        run: |
+          if [ -n "$FRAMEWORK_REPO_TOKEN" ]; then
+            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "git@github.com:"
+            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
+            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+      - name: Install project
+        run: uv sync --group dev
+
+      - name: Write the CI Databricks profile
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID_STAGING }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET_STAGING }}
+        run: |
+          umask 077
+          {
+            echo "[ci]"
+            echo "host = ${DATABRICKS_HOST}"
+            echo "client_id = ${DATABRICKS_CLIENT_ID}"
+            echo "client_secret = ${DATABRICKS_CLIENT_SECRET}"
+          } > ~/.databrickscfg
+
+      - name: Tear down the preview app
+        run: uv run apx-agent preview down --pr "${{ github.event.pull_request.number }}" --profile ci --yes
+"""
+
 # ---------------------------------------------------------------------------
 # GitLab CI
 # ---------------------------------------------------------------------------
@@ -255,6 +377,7 @@ def render_github_workflows(app_name: str) -> dict[str, str]:
         "pr-to-main.yml": _GH_PR_TO_MAIN,
         "pr-to-release.yml": _GH_PR_TO_RELEASE,
         "release-deploy-prod.yml": _GH_RELEASE_DEPLOY_PROD,
+        "preview-env.yml": _GH_PREVIEW_ENV,
     }
 
 
