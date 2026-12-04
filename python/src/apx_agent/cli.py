@@ -1131,6 +1131,7 @@ def doctor(offline: bool, as_json: bool, durable: bool) -> None:
             if c.fix and c.status in (_doctor_mod.Status.FAIL, _doctor_mod.Status.WARN):
                 click.echo(f"      Fix: {c.fix}")
     click.echo("")
+    _maybe_apply_genie_grants(offline=offline)
     if fails:
         click.echo(
             f"{fails} failed, {warns} warning(s). "
@@ -1138,6 +1139,29 @@ def doctor(offline: bool, as_json: bool, durable: bool) -> None:
         )
         sys.exit(1)
     click.echo(f"All clear ({warns} warning(s)).")
+
+
+def _maybe_apply_genie_grants(*, offline: bool) -> None:
+    """Offer to run the table/volume GRANTs doctor printed (interactive TTY only, #1315).
+
+    The statements run as the invoking user, only on an explicit yes. There is
+    no prompt in CI, on a non-TTY, offline, or under ``--json`` (the JSON
+    branch exits before this runs), and none when nothing is missing.
+    """
+    from . import _genie_access  # noqa: PLC0415
+
+    plan = _genie_access.last_grant_plan()
+    if plan is None or not plan.statements:
+        return
+    if offline or os.environ.get("CI") or not _stdio_is_interactive():
+        return
+    if not click.confirm("Apply these grants now?", default=False):
+        return
+    from ._defaults import _make_workspace_client  # noqa: PLC0415
+
+    for outcome in _genie_access.apply_grant_plan(_make_workspace_client(), plan):
+        click.echo(f"  {outcome.detail}: {outcome.statement}" if outcome.ok
+                   else f"  FAILED: {outcome.statement} — {outcome.detail}")
 
 
 # ---------------------------------------------------------------------------
@@ -17875,6 +17899,50 @@ def resources_genie_sweep(
     for conversation_id in stale:
         click.echo(conversation_id)
     click.echo(f"{verb} {len(stale)} conversation(s) older than {older_than_hours:g}h")
+
+
+@resources.command("genie-grants")
+@click.option("--apply", "do_apply", is_flag=True, default=False,
+              help="Run the printed GRANT statements as the invoking user.")
+@click.option("--profile", default=None, help="Databricks config profile.")
+def resources_genie_grants(do_apply: bool, profile: str | None) -> None:
+    """Print the table/volume GRANTs a Genie-using agent's runtime identity needs.
+
+    Dry-run by default: prints the same findings and statements as
+    `apx-agent doctor --online`. `--apply` runs the statements as the
+    invoking user and reports each statement's result (#1315).
+    """
+    from . import _genie_access  # noqa: PLC0415
+
+    cwd = Path.cwd()
+    if not (cwd / "pyproject.toml").exists():
+        raise click.ClickException("not in an apx project (no pyproject.toml)")
+    ws = _require_sdk(profile)
+    try:
+        _agent, plan, cfg = _genie_access.load_project_plan(cwd, ws)
+    except Exception as exc:
+        raise click.ClickException(f"Could not inspect the agent's Genie resources: {exc}") from exc
+    rows = _genie_access.check_genie_access(
+        cwd, online=True, auth_ok=True, ws=ws,
+        user_specs=plan.user_resources, service_specs=plan.service_resources,
+        app_name=cfg.name if cfg is not None else None, agent=_agent)
+    for row in rows:
+        click.echo(f"{_GLYPH[row.status]} {row.name}: {row.detail}")
+        if row.fix and row.status in (_doctor_mod.Status.FAIL, _doctor_mod.Status.WARN):
+            click.echo(f"    Fix: {row.fix}")
+    grant_plan = _genie_access.last_grant_plan()
+    if grant_plan is None or not grant_plan.statements:
+        click.echo("no missing table or volume grants")
+        return
+    click.echo("missing table/volume grants:")
+    for statement in grant_plan.statements:
+        click.echo(f"  {statement}")
+    if not do_apply:
+        click.echo("dry run: pass --apply to run these statements as the invoking user")
+        return
+    for outcome in _genie_access.apply_grant_plan(ws, grant_plan):
+        click.echo(f"  {outcome.detail}: {outcome.statement}" if outcome.ok
+                   else f"  FAILED: {outcome.statement} — {outcome.detail}")
 
 
 from ._genie_space_as_code import genie_space as _genie_space_group  # noqa: E402

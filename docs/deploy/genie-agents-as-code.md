@@ -105,6 +105,14 @@ To declare the volumes as App resources, also pass them to the tool:
 `genie_agent_tool(space_id, volumes=["catalog.schema.volume", ...])`. See
 [Genie Agent mode](../tools/overview.md#files-in-uc-volumes-public-preview).
 
+The runtime identity needs `READ VOLUME` on every volume attached here (and
+`SELECT` on every table), whether or not the tool declares the volume yet.
+`apx-agent doctor --online` checks every attached volume and table and
+prints the exact `GRANT` statements when something is missing; deploy grants
+only `CAN RUN` on the space and `CAN USE` on its warehouse, never tables or
+volumes. See
+[Genie access](../tools/overview.md#genie-access--what-the-runtime-identity-needs).
+
 ## How push finds the space
 
 1. The ID recorded under `deployments` for the target workspace host, if that
