@@ -44,6 +44,7 @@ def deploy_apps_api(
     env_pairs: tuple[str, ...],
     secret_env_pairs: tuple[str, ...],
     app_name_override: str | None,
+    description_override: str | None = None,
     json_output: bool,
     extra_version_tags: dict[str, str] | None,
     poll_timeout_seconds: int,
@@ -98,7 +99,9 @@ def deploy_apps_api(
         _write_space_requirements(build_dir, log)
         reject_package_bypasses(build_dir, lock=False)
     _ensure_memory_store(workspace, config, log)
-    app = _ensure_app(workspace, app_name=app_name, space=space, description=config.description or None, log=log)
+    app = _ensure_app(workspace, app_name=app_name, space=space,
+                      description=description_override if description_override is not None else config.description or None,
+                      log=log)
     _grant_prompt_schemas(workspace, cwd=cwd, app=app, log=log)
     _grant_genie_access(workspace, cwd=cwd, app=app, log=log)
     _apply_grants(workspace, app_name=app_name, space=space, profile=profile, plan=plan, family_permissions=family_permissions, log=log, resources=resources)

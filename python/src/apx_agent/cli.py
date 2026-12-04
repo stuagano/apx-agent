@@ -10108,6 +10108,7 @@ def _deploy_apps(
     registry_no_grants: bool = False,
     uc_name: str | None = None,
     app_name_override: str | None = None,
+    description_override: str | None = None,
     poll_timeout_seconds: int = 300,
     readyz_attempts: int = 5,
     smoke_input: Path | None = None,
@@ -10143,6 +10144,7 @@ def _deploy_apps(
             json_output=json_output, readyz_gate=readyz_gate,
             register_uc=register_uc, uc_name=uc_name,
             app_name_override=app_name_override,
+            description_override=description_override,
             extra_version_tags=_provenance_version_tags(cwd),
             poll_timeout_seconds=poll_timeout_seconds,
             readyz_attempts=readyz_attempts,
@@ -10243,6 +10245,7 @@ def _deploy_apps_body(
     registry_no_grants: bool = False,
     uc_name: str | None = None,
     app_name_override: str | None = None,
+    description_override: str | None = None,
     extra_version_tags: dict[str, str] | None = None,
     poll_timeout_seconds: int = 300,
     readyz_attempts: int = 5,
@@ -10334,6 +10337,7 @@ def _deploy_apps_body(
             auto_build_wheel=auto_build_wheel, readyz_gate=readyz_gate, register_uc=register_uc,
             uc_name=uc_name, module=module, no_run=no_run, vars=vars, env_pairs=env_pairs,
             secret_env_pairs=secret_env_pairs, app_name_override=app_name_override,
+            description_override=description_override,
             json_output=json_output, extra_version_tags=extra_version_tags,
             poll_timeout_seconds=poll_timeout_seconds, readyz_attempts=readyz_attempts, pin=pin, log=log,
             smoke_input=smoke_input, registry_tables=registry_tables,
@@ -11313,6 +11317,424 @@ def destroy(
         }))
     else:
         click.echo(f"destroyed {app_name} ({bundle_target})")
+
+
+# ---------------------------------------------------------------------------
+# preview — per-branch preview environments (#1317, stage 1)
+# ---------------------------------------------------------------------------
+
+
+@main.group(name="preview", cls=_ApxGroup)
+def preview() -> None:
+    """Per-branch preview apps: deploy a throwaway copy, tear it down."""
+
+
+def _preview_workspace_client(profile: str | None) -> Any:
+    from databricks.sdk import WorkspaceClient
+
+    return WorkspaceClient(profile=profile) if profile else WorkspaceClient()
+
+
+def _preview_branch_or_none(branch: str | None, pr_number: int | None, cwd: Path) -> str | None:
+    from . import _preview as pv
+
+    if branch is not None:
+        return pv.resolve_preview_branch(branch, cwd=cwd)
+    try:
+        return pv.resolve_preview_branch(None, cwd=cwd)
+    except click.ClickException:
+        if pr_number is None:
+            raise
+        return None
+
+
+def _preview_bundle_yml_swap(cwd: Path, bundle_key: str, target: str, names: Any) -> bytes:
+    """Write the throwaway preview target into databricks.yml; return the original bytes."""
+    import yaml
+
+    from . import _preview as pv
+
+    doc = _read_databricks_yml(cwd)
+    targets = doc.setdefault("targets", {})
+    if target in targets:
+        raise click.ClickException(
+            f"databricks.yml already declares a {target!r} target; refusing to clobber it."
+        )
+    targets[target] = {"resources": {"apps": {bundle_key: {
+        "name": names.app_name,
+        "description": pv.preview_marker(names.slug),
+    }}}}
+    yml_path = cwd / "databricks.yml"
+    original = yml_path.read_bytes()
+    yml_path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return original
+
+
+def _preview_bundle_deploy(
+    *, cwd: Path, route: Any, names: Any, profile: str | None,
+    env_pairs: tuple[str, ...], json_output: bool, log: Any,
+) -> str:
+    from . import _preview as pv
+
+    target = pv.preview_target_name(names.slug)
+    original = _preview_bundle_yml_swap(cwd, route.bundle_key, target, names)
+    log(f"# wrote throwaway bundle target {target} (app {names.app_name}); databricks.yml is restored after the deploy")
+    try:
+        return _deploy_apps(
+            module="agent:agent", profile=profile, bundle_target=target,
+            no_run=False, auto_update_yml=False, auto_build_wheel=True,
+            env_pairs=env_pairs, json_output=json_output,
+            app_name_override=names.app_name,
+        )
+    finally:
+        (cwd / "databricks.yml").write_bytes(original)
+        log("# restored databricks.yml (throwaway preview target removed)")
+
+
+def _preview_bundle_destroy(*, cwd: Path, route: Any, names: Any, profile: str | None, log: Any) -> None:
+    from . import _preview as pv
+
+    target = pv.preview_target_name(names.slug)
+    original = _preview_bundle_yml_swap(cwd, route.bundle_key, target, names)
+    try:
+        proc = _run_databricks_cmd(
+            ["bundle", "destroy", "--target", target, "--auto-approve"], profile=profile,
+        )
+        if proc.returncode != 0:
+            raise click.ClickException(
+                f"`databricks bundle destroy` failed (exit {proc.returncode}). Retry teardown; deploy state retained."
+            )
+    finally:
+        (cwd / "databricks.yml").write_bytes(original)
+        log("# restored databricks.yml (throwaway preview target removed)")
+
+
+_PREVIEW_BRANCH_OPT = click.option(
+    "--branch", default=None,
+    help="Branch to preview. Default: $GITHUB_HEAD_REF, else the current git branch.",
+)
+_PREVIEW_PR_OPT = click.option(
+    "--pr", "pr_number", type=int, default=None,
+    help="Pull-request number; the preview app is named pr-<n>.",
+)
+_PREVIEW_PROFILE_OPT = click.option(
+    "--profile", default=None,
+    help="Databricks CLI profile for the preview workspace.",
+)
+_PREVIEW_TARGET_OPT = click.option(
+    "--bundle-target", "--environment", default="dev",
+    help="Deployment environment label for deploy state and tracing (Apps API path).",
+)
+_PREVIEW_JSON_OPT = click.option("--json-output", is_flag=True, help="Emit a JSON summary.")
+_PREVIEW_DRY_RUN_OPT = click.option("--dry-run", is_flag=True, help="Print the plan; change nothing.")
+_PREVIEW_YES_OPT = click.option("--yes", "-y", "assume_yes", is_flag=True, help="Skip interactive confirmation.")
+
+
+@preview.command("up")
+@_PREVIEW_BRANCH_OPT
+@_PREVIEW_PR_OPT
+@_PREVIEW_PROFILE_OPT
+@_PREVIEW_TARGET_OPT
+@click.option(
+    "--env", "env_pairs", multiple=True, metavar="KEY=VALUE",
+    help="Extra runtime env var for the preview app. Repeatable. APX_PREVIEW and "
+         "APX_PREVIEW_BRANCH are reserved and set from the branch.",
+)
+@_PREVIEW_JSON_OPT
+@_PREVIEW_DRY_RUN_OPT
+@_PREVIEW_YES_OPT
+def preview_up(
+    branch: str | None,
+    pr_number: int | None,
+    profile: str | None,
+    bundle_target: str,
+    env_pairs: tuple[str, ...],
+    json_output: bool,
+    dry_run: bool,
+    assume_yes: bool,
+) -> None:
+    """Deploy a throwaway preview copy of this project's app for a branch or PR.
+
+    The preview deploys under a derived name (pr-<n>, or <app>-<branch-slug>)
+    through the same code path as `agents deploy`, marked so `preview down`
+    can tell it apart from an app it did not create. Managed memory and
+    session stores are shared with the base deployment — no per-preview store
+    is created. The Agent Bricks (native) deploy path cannot rename apps and
+    is rejected before any workspace change.
+    """
+    from . import _preview as pv
+
+    cwd = Path.cwd()
+
+    def log(msg: str) -> None:
+        click.echo(msg, err=True)
+
+    with _json_cli_errors(json_output):
+        route = pv.detect_preview_route(cwd)
+        resolved_branch = _preview_branch_or_none(branch, pr_number, cwd)
+        names = pv.derive_preview_names(route.base_app_name, branch=resolved_branch, pr=pr_number)
+        ctx = pv.PreviewContext(
+            base_app_name=route.base_app_name, app_name=names.app_name, slug=names.slug,
+            branch=resolved_branch, pr=pr_number, bundle_target=bundle_target, profile=profile,
+        )
+        provider_env: list[str] = []
+        provider_steps: dict[str, str] = {}
+        for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+            for key, value in provider.env(ctx).items():
+                provider_env.append(f"{key}={value}")
+            provider_steps[f"provider:{provider.name}"] = provider.plan(ctx)
+        full_env = pv.preview_env_pairs(names.slug, (*provider_env, *env_pairs))
+        effective_target = pv.preview_target_name(names.slug) if route.path == "bundle" else bundle_target
+
+        if dry_run:
+            _emit_preview_up_plan(
+                route=route, names=names, branch=resolved_branch, pr_number=pr_number,
+                bundle_target=effective_target, full_env=full_env,
+                provider_steps=provider_steps, json_output=json_output,
+            )
+            return
+
+        from databricks.sdk.errors import NotFound
+
+        if route.path == "apps_api" and not profile:
+            raise click.ClickException(
+                "Apps API preview requires an explicit --profile (same contract as agents deploy)."
+            )
+        ws = _preview_workspace_client(profile)
+        try:
+            existing = ws.apps.get(names.app_name)
+        except NotFound:
+            existing = None
+        except Exception as exc:
+            raise click.ClickException(
+                f"Could not read app {names.app_name!r}: {exc}. Check workspace access and retry."
+            ) from exc
+        if existing is not None and not pv.is_preview_app(existing.description):
+            raise click.ClickException(
+                f"App {names.app_name!r} exists and was not created by `apx-agent preview up` "
+                "(no [apx-preview …] description marker); refusing to overwrite it. "
+                "Pick another branch/--pr, or remove the app by hand if it is stale."
+            )
+        if names.truncated:
+            log(f"# warning: branch slug was truncated to fit the 30-char Apps name limit; "
+                f"a stable hash suffix keeps {names.app_name!r} unique")
+        capacity = pv.store_capacity_warning(ws)
+        if capacity is not None:
+            log(f"# warning: {capacity}")
+        log(f"# preview up: {route.base_app_name} -> {names.app_name} (path {route.path})")
+
+        if route.path == "apps_api":
+            description = pv.preview_marker(names.slug)
+            base_description = route.config.description if route.config is not None else None
+            if isinstance(base_description, str) and base_description.strip():
+                description = f"{description} {base_description.strip()}"
+            _deploy_apps(
+                module="agent:agent", profile=profile, bundle_target=bundle_target,
+                no_run=False, auto_update_yml=False, auto_build_wheel=True,
+                env_pairs=full_env, json_output=json_output,
+                app_name_override=names.app_name, description_override=description,
+            )
+        else:
+            _preview_bundle_deploy(
+                cwd=cwd, route=route, names=names, profile=profile,
+                env_pairs=full_env, json_output=json_output, log=log,
+            )
+        for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+            provider.up(ctx)
+
+
+def _emit_preview_up_plan(
+    *, route: Any, names: Any, branch: str | None, pr_number: int | None,
+    bundle_target: str, full_env: tuple[str, ...], provider_steps: dict[str, str],
+    json_output: bool,
+) -> None:
+    """Print the ``preview up --dry-run`` plan; local files only, no workspace calls."""
+    env_keys = [pair.partition("=")[0] for pair in full_env]
+    steps: dict[str, str] = dict(provider_steps)
+    if route.path == "apps_api":
+        steps.update({
+            "collision": "refuse unless an existing app of this name carries the [apx-preview] marker",
+            "stage": "copy source, agent.toml, app.yaml",
+            "stores": "get-or-create the BASE memory/session stores (no per-preview store)",
+            "app": "get-or-create the app under the preview name with the [apx-preview] marker",
+            "grants": "create-update user_api_scopes,resources (dedicated) or check inherited space policy",
+            "runtime": "get-or-create Runtime Store keyed by the preview app name",
+            "rollout": "databricks sync then apps deploy",
+            "verify": "poll RUNNING, /readyz durable, execution smoke",
+        })
+    else:
+        steps.update({
+            "collision": "refuse unless an existing app of this name carries the [apx-preview] marker",
+            "target": f"write throwaway bundle target {bundle_target} (restored after deploy)",
+            "validate": "databricks bundle validate",
+            "deploy": "databricks bundle deploy",
+            "run": "databricks bundle run",
+            "verify": "poll RUNNING + readyz gate",
+            "restore": "restore databricks.yml byte-for-byte",
+        })
+    state_path = f"/Shared/apx-agent/{names.app_name}/_state/{bundle_target}.json"
+    upload_path = f"/Workspace/Users/<current-user>/apx_deployments/{names.app_name}"
+    payload = {
+        "plan": True, "preview": True, "deployment_path": route.path,
+        "base_app_name": route.base_app_name, "app_name": names.app_name,
+        "slug": names.slug, "branch": branch, "pr": pr_number,
+        "bundle_target": bundle_target, "name_truncated": names.truncated,
+        "state_path": state_path,
+        "env_keys": env_keys, "steps": steps,
+    }
+    if route.path == "apps_api":
+        payload["upload_path"] = upload_path
+    if json_output:
+        click.echo(json.dumps(payload))
+        return
+    click.echo("# DRY RUN — preview plan only; nothing validated, written, or deployed")
+    click.echo(f"path: {route.path}")
+    click.echo(f"base app: {route.base_app_name}")
+    click.echo(f"preview app: {names.app_name}"
+               + ("  (branch slug truncated; hash suffix keeps it unique)" if names.truncated else ""))
+    click.echo(f"branch: {branch or '<unresolved>'}  pr: {pr_number if pr_number is not None else '<none>'}")
+    click.echo(f"state: {state_path}")
+    if route.path == "apps_api":
+        click.echo(f"upload: {upload_path}")
+    else:
+        click.echo(f"bundle target: {bundle_target} (temporary; databricks.yml restored after deploy)")
+    click.echo("env keys: " + ", ".join(env_keys))
+    click.echo("steps:")
+    for step, disposition in steps.items():
+        click.echo(f"  {step}: {disposition}")
+
+
+@preview.command("down")
+@_PREVIEW_BRANCH_OPT
+@_PREVIEW_PR_OPT
+@_PREVIEW_PROFILE_OPT
+@_PREVIEW_TARGET_OPT
+@_PREVIEW_JSON_OPT
+@_PREVIEW_DRY_RUN_OPT
+@_PREVIEW_YES_OPT
+def preview_down(
+    branch: str | None,
+    pr_number: int | None,
+    profile: str | None,
+    bundle_target: str,
+    json_output: bool,
+    dry_run: bool,
+    assume_yes: bool,
+) -> None:
+    """Tear down the preview app for a branch or PR.
+
+    Idempotent: a missing app is a no-op. Only an app carrying the
+    [apx-preview …] description marker is deleted — an app `preview up` did
+    not create is refused. Session and memory stores are preserved.
+    """
+    from . import _preview as pv
+    from ._agentbricks_deploy import cleanup_app_runtime
+
+    cwd = Path.cwd()
+
+    def log(msg: str) -> None:
+        click.echo(msg, err=True)
+
+    with _json_cli_errors(json_output):
+        route = pv.detect_preview_route(cwd)
+        resolved_branch = _preview_branch_or_none(branch, pr_number, cwd)
+        names = pv.derive_preview_names(route.base_app_name, branch=resolved_branch, pr=pr_number)
+        ctx = pv.PreviewContext(
+            base_app_name=route.base_app_name, app_name=names.app_name, slug=names.slug,
+            branch=resolved_branch, pr=pr_number, bundle_target=bundle_target, profile=profile,
+        )
+        effective_target = pv.preview_target_name(names.slug) if route.path == "bundle" else bundle_target
+
+        if dry_run:
+            state_path = f"/Shared/apx-agent/{names.app_name}/_state/{effective_target}.json"
+            steps = {
+                "check": "read the app; missing -> nothing to do (idempotent)",
+                "marker": "refuse to delete an app without the [apx-preview] marker",
+                "runtime": "clean the owned Runtime Store (session/memory stores preserved)",
+                "delete": "delete the app" if route.path == "apps_api"
+                          else f"databricks bundle destroy --target {effective_target} (throwaway target, restored after)",
+                "state": "clear deploy state (best-effort)",
+            }
+            payload = {
+                "plan": True, "preview": True, "action": "down",
+                "deployment_path": route.path, "app_name": names.app_name,
+                "bundle_target": effective_target,
+                "state_path": state_path,
+                "steps": steps,
+            }
+            if json_output:
+                click.echo(json.dumps(payload))
+            else:
+                click.echo("# DRY RUN — preview teardown plan only; nothing changed")
+                click.echo(f"preview app: {names.app_name}")
+                click.echo(f"state: {state_path}")
+                click.echo("steps:")
+                for step, disposition in steps.items():
+                    click.echo(f"  {step}: {disposition}")
+            return
+
+        from databricks.sdk.errors import NotFound
+
+        ws = _preview_workspace_client(profile)
+        try:
+            app = ws.apps.get(names.app_name)
+        except NotFound:
+            app = None
+        except Exception as exc:
+            raise click.ClickException(
+                f"Could not read app {names.app_name!r}: {exc}. Check workspace access and retry."
+            ) from exc
+        if app is None:
+            try:
+                delete_deploy_state(ws, names.app_name, effective_target)
+            except Exception as exc:
+                log(f"# warning: could not clear deploy state ({exc})")
+            log(f"# nothing to do: no preview app {names.app_name}")
+            if json_output:
+                click.echo(json.dumps({
+                    "ok": True, "app_name": names.app_name, "bundle_target": effective_target,
+                    "destroyed": False, "nothing_to_do": True,
+                }))
+            else:
+                click.echo(f"nothing to do: no preview app {names.app_name} ({effective_target})")
+            return
+        if not pv.is_preview_app(app.description):
+            raise click.ClickException(
+                f"App {names.app_name!r} does not carry the [apx-preview …] marker; "
+                "refusing to delete an app `preview up` did not create."
+            )
+        if not assume_yes:
+            click.confirm(
+                f"Delete preview app {names.app_name} and its owned Runtime Store data? "
+                "Session and memory stores are preserved.",
+                abort=True,
+            )
+        native = route.config is not None and route.config.target == "durable_agent_server"
+        app_exists = cleanup_app_runtime(ws, names.app_name, native=native)
+        if route.path == "bundle":
+            if app_exists:
+                _preview_bundle_destroy(cwd=cwd, route=route, names=names, profile=profile, log=log)
+        elif app_exists:
+            try:
+                ws.apps.delete(names.app_name)
+            except Exception as exc:
+                raise click.ClickException(
+                    "App deletion failed after Runtime Store cleanup; retry teardown. Deploy state retained."
+                ) from exc
+        for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+            provider.down(ctx)
+        try:
+            delete_deploy_state(ws, names.app_name, effective_target)
+            log(f"# cleared deploy state: /Shared/apx-agent/{names.app_name}/_state/{effective_target}.json")
+        except Exception as exc:
+            log(f"# warning: could not clear deploy state ({exc})")
+        if json_output:
+            click.echo(json.dumps({
+                "ok": True, "app_name": names.app_name, "bundle_target": effective_target,
+                "destroyed": True, "nothing_to_do": False,
+            }))
+        else:
+            click.echo(f"destroyed preview {names.app_name} ({effective_target})")
 
 
 def _show_deploy_state_status(

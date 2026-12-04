@@ -32,6 +32,10 @@ name Databricks needs in order to discover the App as an MCP server. Details:
 [Deploy through the Agent Bricks CLI](../running/runtime-targets.md#deploy-through-the-agent-bricks-cli)
 and the [Apps API deploy spec](../design/apps-api-deploy.md).
 
+Want a throwaway copy of the app per branch or pull request?
+`apx-agent preview up/down` deploys one under a derived name on the Apps API
+and Bundle paths — see [Preview environments](preview-environments.md).
+
 ## Databricks Apps — Bundle path
 
 The MLflow GenAI Agent Server path. `compile_to_responses_agent` produces a `ResponsesAgent` with `@invoke` / `@stream` decorated functions; `databricks bundle deploy + bundle run` pushes code and restarts the app. No container build. The deploy is a code push.

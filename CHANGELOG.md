@@ -29,6 +29,32 @@ All notable changes to apx-agent. Format loosely follows
   offers `Apply these grants now? [y/N]`, and
   `apx-agent resources genie-grants --apply` runs the same statements as the
   invoking user, reporting each statement's outcome.
+- **Per-branch preview environments, stage 1: `apx-agent preview up/down`
+  deploy and remove a throwaway copy of the app per branch or pull request
+  (#1317).** The preview app is named `pr-<n>` with `--pr`, otherwise
+  `<app[:12]>-<branch-slug>` — lowercase, at most 30 characters, with a
+  stable hash suffix when the slug is truncated so long branches that share
+  a prefix never collide. On the Apps API path (dedicated and App Space)
+  everything keyed off the app name follows the preview name — upload path,
+  deploy state, Runtime Store, tracing experiment — while a plain
+  `agents deploy` still cannot rename an app; on the Bundle path a throwaway
+  `preview-<slug>` target overrides the app name and `databricks.yml` is
+  restored byte-for-byte after the deploy. The Agent Bricks (native) path
+  cannot rename apps and fails before any workspace call with a clear
+  message. Every preview app carries an `[apx-preview branch=<slug>]`
+  description marker: `up` refuses to overwrite and `down` refuses to delete
+  an app without it, and `down` is idempotent. Previews inject
+  `APX_PREVIEW=1` and `APX_PREVIEW_BRANCH=<slug>` plus caller `--env` pairs,
+  and they bind the base project's managed memory/session stores — no
+  per-preview store is created (stage 1 does not isolate data inside the
+  shared stores; the `PREVIEW_RESOURCE_PROVIDERS` seam is where later stages
+  plug in per-branch Lakebase, Genie, and UC copies). `--dry-run` prints the
+  derived name and plan with no workspace calls; `--json-output` covers plan
+  and teardown. Scaffolded projects get a `preview-env.yml` GitHub workflow
+  (up on opened/synchronize/reopened, down on closed, per-PR concurrency,
+  staging service-principal secrets, PR comment with the preview URL), and
+  `preview up` warns when the name was truncated or the workspace is near
+  the managed-memory-store cap. Docs: `docs/deploy/preview-environments.md`.
 
 - **An accepted optimizer winner becomes a pin-bump pull request for pinned
   instructions (#1312).** When **Improve instructions** runs on an agent whose
