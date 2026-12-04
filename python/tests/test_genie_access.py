@@ -529,6 +529,10 @@ _PLAN = GenieGrantPlan(("GRANT SELECT ON TABLE `cat`.`sch`.`tbl` TO `me@example.
 def _doctor_harness(monkeypatch: pytest.MonkeyPatch, applied: list[Any]) -> None:
     from apx_agent import cli
 
+    # Hermetic against the runner env: _maybe_apply_genie_grants never prompts
+    # when CI is set, and CI=true is ambient on GitHub Actions.
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.setattr(cli._doctor_mod, "run_checks", lambda *a, **k: [])
     monkeypatch.setattr("apx_agent._genie_access.last_grant_plan", lambda: _PLAN)
     monkeypatch.setattr(
