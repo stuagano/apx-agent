@@ -463,8 +463,12 @@ def _git(root: Path, *args: str) -> str:
 
 def _git_repo(root: Path) -> None:
     _git(root, "init", "-b", "main")
-    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "agent.toml")
-    _git(root, "-c", "user.email=t", "-c", "user.name=t", "commit", "-m", "init")
+    # Repo-local identity: CI runners have no global user.name/user.email, and
+    # open_prompt_pin_pr's later commit runs without any -c flags.
+    _git(root, "config", "user.name", "t")
+    _git(root, "config", "user.email", "t@t")
+    _git(root, "add", "agent.toml")
+    _git(root, "commit", "-m", "init")
 
 
 def test_open_prompt_pin_pr_gh_failure_restores_the_tree(tmp_path: Path) -> None:
