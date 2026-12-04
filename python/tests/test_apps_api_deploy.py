@@ -154,9 +154,26 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from databricks.sdk.service.workspace import ObjectType
 
     project = _project(tmp_path)
-    state: dict[str, Any] = {"app": None, "memory": False, "session": False, "calls": []}
+    state: dict[str, Any] = {"app": None, "memory": False, "session": False, "calls": [], "held": {}}
     ws = MagicMock()
     ws.workspace.get_status.return_value = SimpleNamespace(object_type=ObjectType.FILE)
+
+    def get_effective(securable: str, name: str, principal: str | None = None, **kwargs: Any) -> Any:
+        state["calls"].append(("grants.get_effective", name, principal))
+        held = state["held"].get(name, set())
+        return SimpleNamespace(privilege_assignments=[
+            SimpleNamespace(privileges=[SimpleNamespace(privilege=SimpleNamespace(value=value)) for value in sorted(held)])
+        ] if held else [])
+
+    def update_grants(securable: str, name: str, *, changes: Any = None, **kwargs: Any) -> Any:
+        for change in changes if changes is not None else []:
+            added = {privilege.value for privilege in change.add} if change.add is not None else set()
+            state["calls"].append(("prompt.grant", name, tuple(sorted(added)), change.principal))
+            state["held"].setdefault(name, set()).update(added)
+        return SimpleNamespace()
+
+    ws.grants.get_effective.side_effect = get_effective
+    ws.grants.update.side_effect = update_grants
 
     def get_app(name: str) -> Any:
         state["calls"].append("apps.get")
@@ -347,6 +364,158 @@ def test_no_declared_memory_means_no_memory_grant(harness: dict[str, Any]) -> No
     calls = harness["state"]["calls"]
     assert "memory.create" not in calls and "memory.get" not in calls
     assert not any(isinstance(item, tuple) and item[0] == "memory.grant" for item in calls)
+
+
+_PROMPT_BINDING = '\n[experimental.prompts]\nwriter = "main.prompts.writer" # prompts:/main.prompts.writer/7\n'
+
+
+def _deploy_with_prompt_binding(box: dict[str, Any], config: AgentConfig, agent: Any) -> None:
+    """Deploy a project whose authored agent.toml binds one pinned prompt (#1311)."""
+    from apx_agent._agent_toml import write_agent_toml
+
+    write_agent_toml(box["project"], config, AuthorizationPlan((), (), (), ("sql",), ()), agent)
+    path = box["project"] / "agent.toml"
+    path.write_text(path.read_text() + _PROMPT_BINDING)
+    _deploy(box, config, agent)
+
+
+@pytest.mark.parametrize("space", [None, "app-space"])
+def test_prompt_schemas_granted_to_the_app_principal_after_app_create(harness: dict[str, Any], space: str | None) -> None:
+    """Dedicated apps and App Spaces grant the four prompt privileges after apps.create."""
+    config = _config(**({"space": space} if space is not None else {}))
+    _deploy_with_prompt_binding(harness, config, LlmAgent(name="proof"))
+    calls = harness["state"]["calls"]
+    names = [item if isinstance(item, str) else item[0] for item in calls]
+    assert names.index("apps.create") < names.index("prompt.grant")
+    grants = [item for item in calls if isinstance(item, tuple) and item[0] == "prompt.grant"]
+    assert grants == [("prompt.grant", "main.prompts", ("CREATE_FUNCTION", "EXECUTE", "MANAGE", "USE_SCHEMA"), "sp-1")]
+
+
+def test_prompt_grant_requires_the_app_service_principal(harness: dict[str, Any]) -> None:
+    """#1311: no silent skip — a principal-less app fails the grant, as the memory grant does."""
+    harness["state"]["app"] = SimpleNamespace(
+        name="proof", space=None, description="proof", service_principal_client_id=None,
+        compute_status=SimpleNamespace(state="ACTIVE"),
+    )
+    config = AgentConfig(
+        name="proof", target="durable_agent_server",
+        deploy={"backend": "apps_api", "entrypoint": "app"},
+    )
+    with pytest.raises(click.ClickException, match="Cannot grant prompt schema access: the app has no service principal"):
+        _deploy_with_prompt_binding(harness, config, LlmAgent(name="proof"))
+
+
+def test_prompt_grant_permission_error_fails_the_deploy(harness: dict[str, Any]) -> None:
+    from databricks.sdk.errors import PermissionDenied
+
+    def deny(securable: str, name: str, *, changes: Any = None, **kwargs: Any) -> Any:
+        raise PermissionDenied("no MANAGE on schema")
+
+    harness["ws"].grants.update.side_effect = deny
+    with pytest.raises(click.ClickException, match="Could not grant the app service principal.*no MANAGE on schema"):
+        _deploy_with_prompt_binding(harness, _config(), LlmAgent(name="proof"))
+
+
+def test_prompt_grant_redeploy_regrants_only_what_is_missing(harness: dict[str, Any]) -> None:
+    config = _config()
+    _deploy_with_prompt_binding(harness, config, LlmAgent(name="proof"))
+    assert any(isinstance(item, tuple) and item[0] == "prompt.grant" for item in harness["state"]["calls"])
+    harness["state"]["calls"].clear()
+    _deploy(harness, config, LlmAgent(name="proof"))
+    calls = harness["state"]["calls"]
+    names = [item if isinstance(item, str) else item[0] for item in calls]
+    assert "apps.create" not in names and "memory.create" not in names
+    assert not any(isinstance(item, tuple) and item[0] == "prompt.grant" for item in calls)
+    # The effective-privileges read still runs so a non-owner re-deploy sends no GRANT.
+    assert ("grants.get_effective", "main.prompts", "sp-1") in calls
+
+
+def test_prompt_grant_adds_only_missing_privileges(harness: dict[str, Any]) -> None:
+    harness["state"]["held"]["main.prompts"] = {"USE_SCHEMA", "EXECUTE"}
+    _deploy_with_prompt_binding(harness, _config(), LlmAgent(name="proof"))
+    grants = [item for item in harness["state"]["calls"] if isinstance(item, tuple) and item[0] == "prompt.grant"]
+    assert grants == [("prompt.grant", "main.prompts", ("CREATE_FUNCTION", "MANAGE"), "sp-1")]
+
+
+def test_prompt_grant_all_privileges_counts_as_held(harness: dict[str, Any]) -> None:
+    harness["state"]["held"]["main.prompts"] = {"ALL_PRIVILEGES"}
+    _deploy_with_prompt_binding(harness, _config(), LlmAgent(name="proof"))
+    assert not any(isinstance(item, tuple) and item[0] == "prompt.grant" for item in harness["state"]["calls"])
+
+
+def test_no_prompt_bindings_means_no_schema_grant(harness: dict[str, Any]) -> None:
+    _deploy(harness, _config(), LlmAgent(name="proof"))
+    assert not any(
+        isinstance(item, tuple) and item[0] in {"prompt.grant", "grants.get_effective"}
+        for item in harness["state"]["calls"]
+    )
+
+
+class _ReachedAppsApiDeploy(Exception):
+    """Raised by the stubbed deploy: the flow got past preflight."""
+
+
+@pytest.mark.parametrize("deploy", [
+    'backend = "apps_api"\nentrypoint = "app"\n',
+    'backend = "apps_api"\nentrypoint = "app"\nspace = "app-space"\n',
+])
+def test_apps_api_deploy_preflight_runs_the_prompt_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deploy: str,
+) -> None:
+    """#1311: dedicated and App Space apps_api preflights wire the pin and grant checks in."""
+    from apx_agent import cli
+
+    root = _doctor_project(tmp_path, "pre", deploy=deploy, bundle=None, agent=LLM.format(name="pre"))
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(cli, "_preflight_databricks_cli", lambda: None)
+    monkeypatch.setattr(cli, "_preflight_apps", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_make_scaffold_workspace_client", lambda profile: MagicMock())
+    monkeypatch.setattr(
+        cli._doctor_mod, "check_agent_prerequisites",
+        lambda config, **kwargs: seen.append(kwargs) or [],
+    )
+    monkeypatch.setattr(cli, "_load_finalized_agent", lambda module: LlmAgent(name="pre"))
+    monkeypatch.setattr("apx_agent._agent_toml.require_agent_toml_ok", lambda *a, **k: None)
+    monkeypatch.setattr("apx_agent._apps_authorization.require_workspace_scope_allowlist", lambda *a, **k: None)
+
+    def stop(**kwargs: Any) -> str:
+        raise _ReachedAppsApiDeploy
+
+    monkeypatch.setattr("apx_agent._apps_api_deploy.deploy_apps_api", stop)
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(main, ["agents", "deploy", "--target", "apps", "--profile", "chosen"])
+    assert isinstance(result.exception, _ReachedAppsApiDeploy), result.output
+    # The session-store probe also calls check_agent_prerequisites; the two
+    # _require_prerequisites passes are the preflight that must see the project.
+    required = [call for call in seen if "session_store" not in call]
+    assert [call.get("online") for call in required] == [False, True]
+    assert [call.get("project_root") for call in required] == [root, root]
+
+
+def test_apps_api_deploy_preflight_fails_on_a_bad_prompt_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1311: a malformed binding fails the apps_api deploy before any workspace mutation."""
+    from apx_agent import cli
+
+    root = _doctor_project(tmp_path, "bad", deploy='backend = "apps_api"\nentrypoint = "app"\n', bundle=None,
+                           agent=LLM.format(name="bad"))
+    (root / "agent.toml").write_text(
+        'schema_version = 1\n\n[agent]\nframework = "langgraph"\nserver = "agentbricks"\n'
+        '\n[experimental.prompts]\nwriter = "prompts:/main.prompts.writer/7"\n')
+    monkeypatch.setattr(cli, "_preflight_databricks_cli", lambda: None)
+    monkeypatch.setattr(cli, "_preflight_apps", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_make_scaffold_workspace_client", lambda profile: MagicMock())
+
+    def stop(**kwargs: Any) -> str:
+        raise AssertionError("deploy must not run past preflight")
+
+    monkeypatch.setattr("apx_agent._apps_api_deploy.deploy_apps_api", stop)
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(main, ["agents", "deploy", "--target", "apps", "--profile", "chosen"])
+    assert result.exit_code != 0
+    assert "Prompt registry (writer)" in result.output
+    assert "schema_of" in result.output
 
 
 @pytest.mark.parametrize("missing", ["app.yaml", "agent.toml", "pyproject.toml"])

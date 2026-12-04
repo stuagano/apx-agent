@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from ctk import Artifact, verify
@@ -16,6 +17,7 @@ from apx_agent._prompt_pins import (
     PromptPinError,
     apply_pinned_prompts,
     bump_prompt_pin,
+    check_prompt_grants,
     check_prompt_pins,
     open_prompt_pin_pr,
     read_prompt_bindings,
@@ -375,3 +377,161 @@ def test_comment_name_must_match_the_binding(tmp_path: Path) -> None:
     binding = read_prompt_bindings(tmp_path)[0]
     assert binding.error is not None
     assert "main.prompts.other" in binding.error
+
+
+# --- App-principal prompt grants (#1311) -------------------------------------
+
+_ALL_HELD = {"main.prompts": {"USE_SCHEMA", "EXECUTE", "CREATE_FUNCTION", "MANAGE"}}
+
+
+def _grants_ws(*, sp: str | None = "sp-1", held: dict | None = None, error: Exception | None = None,
+               app_error: Exception | None = None):
+    """Fake workspace: the app has service principal ``sp``; ``held`` maps schema to privileges."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    ws = MagicMock()
+    if app_error is not None:
+        ws.apps.get.side_effect = app_error
+    else:
+        ws.apps.get.return_value = SimpleNamespace(service_principal_client_id=sp)
+
+    def get_effective(securable: str, name: str, principal: str | None = None, **kwargs: Any):
+        if error is not None:
+            raise error
+        values = (held if held is not None else {}).get(name, set())
+        return SimpleNamespace(privilege_assignments=[
+            SimpleNamespace(privileges=[SimpleNamespace(privilege=SimpleNamespace(value=value)) for value in sorted(values)])
+        ] if values else [])
+
+    ws.grants.get_effective.side_effect = get_effective
+    return ws
+
+
+def test_doctor_prompt_grants_fail_when_the_app_principal_lacks_privileges(tmp_path: Path) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    ws = _grants_ws(held={"main.prompts": {"USE_SCHEMA"}})
+    rows = check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof", ws=ws)
+    assert [row.name for row in rows] == ["Prompt grants (main.prompts)"]
+    row = rows[0]
+    assert row.status is Status.FAIL
+    assert "app SP sp-1 is missing CREATE FUNCTION, EXECUTE, MANAGE on prompt schema main.prompts" in row.detail
+    assert row.fix is not None
+    assert "GRANT CREATE FUNCTION, EXECUTE, MANAGE ON SCHEMA main.prompts TO `sp-1`" in row.fix
+    ws.apps.get.assert_called_once_with("proof")
+
+
+def test_doctor_prompt_grants_ok_when_held_and_all_privileges_counts(tmp_path: Path) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    rows = check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof",
+                               ws=_grants_ws(held=_ALL_HELD))
+    assert rows[0].status is Status.OK
+    assert "holds the prompt privileges on main.prompts" in rows[0].detail
+    everything = check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof",
+                                     ws=_grants_ws(held={"main.prompts": {"ALL_PRIVILEGES"}}))
+    assert everything[0].status is Status.OK
+
+
+def test_doctor_prompt_grants_warn_when_grants_cannot_be_listed(tmp_path: Path) -> None:
+    from databricks.sdk.errors import PermissionDenied
+
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    rows = check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof",
+                               ws=_grants_ws(error=PermissionDenied("needs MANAGE")))
+    assert rows[0].status is Status.WARN
+    assert "could not list" in rows[0].detail
+    api_error = check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof",
+                                    ws=_grants_ws(error=RuntimeError("boom")))
+    assert api_error[0].status is Status.WARN
+
+
+def test_doctor_prompt_grants_skip_offline_and_without_auth(tmp_path: Path) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    ws = _grants_ws()
+    offline = check_prompt_grants(tmp_path, online=False, auth_ok=True, app_name="proof", ws=ws)
+    assert offline[0].status is Status.SKIP and "grants not contacted" in offline[0].detail
+    no_auth = check_prompt_grants(tmp_path, online=True, auth_ok=False, app_name="proof", ws=ws)
+    assert no_auth[0].status is Status.SKIP and "auth is not configured" in no_auth[0].detail
+    ws.apps.get.assert_not_called()
+    ws.grants.get_effective.assert_not_called()
+
+
+def test_doctor_prompt_grants_skip_without_a_service_principal(tmp_path: Path) -> None:
+    from databricks.sdk.errors import NotFound
+
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    no_sp = check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof", ws=_grants_ws(sp=None))
+    assert no_sp[0].status is Status.SKIP and "no service principal yet" in no_sp[0].detail
+    no_app = check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof",
+                                 ws=_grants_ws(app_error=NotFound("gone")))
+    assert no_app[0].status is Status.SKIP and "no service principal yet" in no_app[0].detail
+
+
+def test_doctor_prompt_grants_resolve_the_app_name_from_the_config(tmp_path: Path) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    (tmp_path / "pyproject.toml").write_text('[tool.apx.deploy]\nname = "proof"\n')
+    ws = _grants_ws(held=_ALL_HELD)
+    rows = check_prompt_grants(tmp_path, online=True, auth_ok=True, ws=ws)
+    ws.apps.get.assert_called_once_with("proof")
+    assert rows[0].status is Status.OK
+
+
+def test_doctor_prompt_grants_no_bindings_no_rows(tmp_path: Path) -> None:
+    assert check_prompt_grants(tmp_path, online=True, auth_ok=True, app_name="proof", ws=_grants_ws()) == []
+
+
+def test_run_checks_report_prompt_grants_offline(tmp_path: Path) -> None:
+    from apx_agent._doctor import run_checks
+
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    checks = [check for _, group in run_checks(tmp_path, online=False) for check in group]
+    assert any(
+        check.name == "Prompt grants (main.prompts)" and check.status is Status.SKIP for check in checks
+    )
+
+
+def test_deploy_preflight_runs_the_pin_and_grant_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1311: check_agent_prerequisites with a project root adds both prompt rows (#1245 pins, #1311 grants)."""
+    from apx_agent import AgentConfig
+    from apx_agent._doctor import check_agent_prerequisites
+
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    monkeypatch.setattr("apx_agent._prompt_pins._default_loader", _texts)
+    config = AgentConfig(name="proof", target="durable_agent_server")
+    ws = _grants_ws(held=_ALL_HELD)
+    online = {row.name: row for row in check_agent_prerequisites(config, online=True, ws=ws, project_root=tmp_path)}
+    assert online["Prompt registry (writer)"].status is Status.OK
+    assert online["Prompt grants (main.prompts)"].status is Status.OK
+    offline = {row.name: row for row in check_agent_prerequisites(config, online=False, project_root=tmp_path)}
+    assert offline["Prompt registry (writer)"].status is Status.SKIP
+    assert offline["Prompt grants (main.prompts)"].status is Status.SKIP
+    assert "registry not contacted" in offline["Prompt registry (writer)"].detail
+
+
+def test_deploy_preflight_fails_on_a_bad_or_unreachable_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from apx_agent import AgentConfig
+    from apx_agent._doctor import check_agent_prerequisites
+
+    _write(tmp_path, 'writer = "prompts:/main.prompts.writer/7"\n')
+    config = AgentConfig(name="proof", target="durable_agent_server")
+    rows = check_agent_prerequisites(config, online=False, project_root=tmp_path)
+    bad = next(row for row in rows if row.name == "Prompt registry (writer)")
+    assert bad.status is Status.FAIL and "schema_of" in bad.detail
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+
+    def deny(uri: str) -> _Version:
+        raise PermissionError("PERMISSION_DENIED")
+
+    monkeypatch.setattr("apx_agent._prompt_pins._default_loader", deny)
+    rows = check_agent_prerequisites(config, online=True, ws=_grants_ws(held=_ALL_HELD), project_root=tmp_path)
+    unreachable = next(row for row in rows if row.name == "Prompt registry (writer)")
+    assert unreachable.status is Status.FAIL and "PERMISSION_DENIED" in unreachable.detail
+
+
+def test_deploy_preflight_without_bindings_adds_no_prompt_rows(tmp_path: Path) -> None:
+    from apx_agent import AgentConfig
+    from apx_agent._doctor import check_agent_prerequisites
+
+    config = AgentConfig(name="proof", target="durable_agent_server")
+    names = [row.name for row in check_agent_prerequisites(config, online=True, ws=_grants_ws(), project_root=tmp_path)]
+    assert names == ["AgentKit SDK"]

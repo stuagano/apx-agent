@@ -130,3 +130,22 @@ def test_env_flags_resolve_bindings_during_the_local_agent_load(
         _deploy(_project(tmp_path, required=True), env_pairs=(f"PEER_APP_URL={_PEER}",))
     assert seen["PEER_APP_URL"] == _PEER  # the value the App receives, not the shell's
     assert os.environ["PEER_APP_URL"] == "https://stale.invalid"  # restored afterwards
+
+
+def test_native_deploy_preflight_runs_the_prompt_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1311: the agentbricks preflight wires the pin and grant checks in with the project root."""
+    from apx_agent import cli
+
+    project = _project(tmp_path, required=True)
+    seen: list[dict[str, Any]] = []
+    _stub_deploy(monkeypatch, {})
+    monkeypatch.setattr(
+        cli._doctor_mod, "check_agent_prerequisites",
+        lambda config, **kwargs: seen.append(kwargs) or [],
+    )
+    with pytest.raises(_ReachedStaging):
+        _deploy(project)
+    assert [call.get("online") for call in seen] == [False, True]
+    assert [call.get("project_root") for call in seen] == [project, project]

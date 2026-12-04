@@ -124,13 +124,22 @@ registry version, so nothing records it.
 
 Startup fails when the pin cannot be loaded. The error names the key, the
 URI, and the exception. The loading identity needs `USE SCHEMA`, `EXECUTE`,
-`CREATE FUNCTION`, and `MANAGE` on the prompt schema. `agentbricks deploy`
-grants those on its own path. It does not grant them for `apps_api` or App
-Space. Binding alone grants nothing on those paths.
+`CREATE FUNCTION`, and `MANAGE` on the prompt schema. Every deploy path
+grants those to the app's service principal: `agentbricks deploy` grants
+them upstream, and the Apps API paths (dedicated app and App Space) grant
+them after the app exists and its service principal is known. Re-deploys
+re-grant only missing privileges and recreate nothing; an app with no
+service principal fails the deploy with a clear error instead of skipping
+the grant.
 
 `apx-agent doctor` reports each binding. A missing or unauthorized pin fails
 the check when the workspace is configured. `--offline`, or doctor without
-Databricks auth, records the pin and does not contact the registry.
+Databricks auth, records the pin and does not contact the registry. Online
+doctor also checks the app principal's effective privileges on each bound
+prompt schema: a missing privilege fails the check, and a grants listing the
+checking identity cannot read warns instead. Deploy preflight runs the same
+pin and grant checks on every backend, so a bad or unreachable pin fails the
+deploy the way it fails doctor.
 
 ## Promotion is a pull request
 
@@ -146,9 +155,11 @@ comment, so put the pin comment back after a rebind.
 On the upstream `agentbricks deploy` path, Agent Bricks uses bound prompts to
 grant the app's service principal registry access. The upstream command documents
 `USE SCHEMA`, `EXECUTE`, `CREATE FUNCTION`, and `MANAGE` on the prompt's schema;
-review those grants with your administrator. Do not assume this provisioning
-occurs on APX's `apps_api` or App Space deployment paths: arrange the required
-access separately there. Binding alone grants nothing.
+review those grants with your administrator. APX's `apps_api` deployment paths —
+dedicated app and App Space — grant the same four privileges to the app's
+service principal once the app exists, re-granting only what is missing on a
+re-deploy. Online `apx-agent doctor` verifies the app principal holds them on
+each bound schema and fails when one is missing.
 
 ## Regeneration and deploy preserve bindings
 

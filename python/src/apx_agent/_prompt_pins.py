@@ -12,6 +12,11 @@ writer = "main.prompts.writer" # prompts:/main.prompts.writer/7
 
 Name-only values and ``@alias`` comments are not loaded. APX does not follow a
 live alias, and it does not edit the registry.
+
+Every deploy path grants the app service principal ``USE SCHEMA``, ``EXECUTE``,
+``CREATE FUNCTION``, and ``MANAGE`` on each bound prompt schema: ``agentbricks
+deploy`` grants upstream, and the Apps API paths (dedicated app and App Space)
+grant after the app exists, re-granting only missing privileges.
 """
 
 from __future__ import annotations
@@ -42,8 +47,13 @@ _APPLIED: WeakKeyDictionary[BaseAgent, dict[str, LoadedPrompt]] = WeakKeyDiction
 
 _GRANT_FIX = (
     "Grant USE SCHEMA, EXECUTE, CREATE FUNCTION, and MANAGE on {schema}. "
-    "agentbricks deploy grants these on its own path only; apps_api and App Space do not."
+    "Every deploy path grants these to the app service principal: agentbricks deploy grants "
+    "them upstream; Apps API deploy (dedicated and App Space) grants them after the app exists."
 )
+
+# The four privileges a prompt-loading identity needs on the bound schema,
+# as upstream documents them.
+_PROMPT_PRIVILEGES = frozenset({"USE_SCHEMA", "EXECUTE", "CREATE_FUNCTION", "MANAGE"})
 
 
 class PromptPinError(ValueError):
@@ -248,6 +258,151 @@ def check_prompt_pins(
     return rows
 
 
+def bound_prompt_schemas(project_root: Path) -> list[str]:
+    """The distinct Unity Catalog schema of every ``[experimental.prompts]`` binding, sorted.
+
+    Name-only and alias bindings still name a schema the app principal needs. A
+    malformed manifest or binding raises ``PromptPinError``: never grant on a
+    schema the binding did not name.
+    """
+    bindings = read_prompt_bindings(project_root)
+    _raise_binding_errors(bindings)
+    return sorted({_schema(binding.name) for binding in bindings})
+
+
+def grant_prompt_schemas(ws: Any, schemas: list[str], principal: str) -> list[str]:
+    """Grant ``principal`` the missing prompt privileges on each schema; one log line per grant.
+
+    Effective privileges are read first (inherited grants and ALL_PRIVILEGES
+    count), so a re-deploy re-grants only what is missing and recreates
+    nothing. Read and grant errors propagate: deploy turns them into a clear
+    failure, never a silent skip.
+    """
+    from databricks.sdk.service.catalog import PermissionsChange, Privilege  # noqa: PLC0415
+
+    from ._registry import held_privileges  # noqa: PLC0415
+
+    granted: list[str] = []
+    for schema in schemas:
+        held = held_privileges(ws, "SCHEMA", schema, principal)
+        missing = frozenset() if "ALL_PRIVILEGES" in held else _PROMPT_PRIVILEGES - held
+        if not missing:
+            continue
+        add = [Privilege(name) for name in sorted(missing)]
+        ws.grants.update("SCHEMA", schema, changes=[PermissionsChange(add=add, principal=principal)])
+        shown = ", ".join(name.replace("_", " ") for name in sorted(missing))
+        granted.append(f"granted {shown} on prompt schema {schema} to the app principal")
+    return granted
+
+
+def check_prompt_grants(
+    project_root: Path,
+    *,
+    online: bool,
+    auth_ok: bool,
+    app_name: str | None = None,
+    ws: Any = None,
+) -> list[Check]:
+    """Doctor rows for the APP PRINCIPAL's effective privileges on each bound prompt schema.
+
+    FAIL when a privilege is missing, WARN when the grants cannot be listed
+    (the checking identity lacks permission, or the API errors), and SKIP
+    offline or without auth — the registry and workspace are not contacted.
+    A malformed manifest reports nothing here: ``check_prompt_pins`` fails it.
+    """
+    from ._doctor import Check, Status
+
+    try:
+        schemas = bound_prompt_schemas(project_root)
+    except PromptPinError:
+        return []
+    if not schemas:
+        return []
+    if not online or not auth_ok:
+        why = "grants not contacted" if not online else "Databricks auth is not configured; grants not contacted"
+        return [
+            Check(
+                f"Prompt grants ({schema})",
+                Status.SKIP,
+                f"app principal privileges on {schema} unverified; {why}",
+                "Re-run doctor with workspace auth and without --offline to verify the app principal's grants.",
+            )
+            for schema in schemas
+        ]
+    if app_name is None:
+        app_name = _configured_app_name(project_root)
+    if app_name is None:
+        return [Check("Prompt grants", Status.SKIP, "no agent configuration names the app; grants not checked")]
+    if ws is None:
+        from ._defaults import _make_workspace_client  # noqa: PLC0415
+
+        try:
+            ws = _make_workspace_client()
+        except Exception as exc:
+            return [Check("Prompt grants", Status.SKIP, f"workspace client unavailable ({str(exc)[:120]})")]
+    from databricks.sdk.errors import NotFound  # noqa: PLC0415
+
+    try:
+        sp_id = ws.apps.get(app_name).service_principal_client_id
+    except NotFound:
+        sp_id = None
+    except Exception as exc:
+        return [
+            Check(
+                "Prompt grants",
+                Status.WARN,
+                f"could not read app {app_name!r} ({type(exc).__name__}: {str(exc)[:120]})",
+                "Doctor reads the app as the identity running it; confirm it can read the deployed app.",
+            )
+        ]
+    if not isinstance(sp_id, str) or not sp_id:
+        return [
+            Check("Prompt grants", Status.SKIP, f"{app_name!r} has no service principal yet (deploy the app first)")
+        ]
+    return [_prompt_schema_grant_check(schema, sp_id, ws) for schema in schemas]
+
+
+def _configured_app_name(project_root: Path) -> str | None:
+    """The declared app name, as the other app-principal grant checks resolve it."""
+    from ._inspection import _load_agent_config  # noqa: PLC0415
+
+    try:
+        config = _load_agent_config(pyproject_path=project_root / "pyproject.toml")
+    except (ValueError, OSError):
+        return None  # the agent-configuration check reports the parse failure
+    if config is None:
+        return None
+    return config.name
+
+
+def _prompt_schema_grant_check(schema: str, principal: str, ws: Any) -> Check:
+    from ._doctor import Check, Status
+    from ._registry import held_privileges  # noqa: PLC0415
+
+    label = f"Prompt grants ({schema})"
+    try:
+        held = held_privileges(ws, "SCHEMA", schema, principal)
+    except Exception as exc:
+        return Check(
+            label,
+            Status.WARN,
+            f"could not list the app principal's grants on {schema} ({type(exc).__name__}: {str(exc)[:120]})",
+            "Doctor reads grants as the identity running it; run it as an owner or a principal with "
+            "MANAGE on the schema, or check with SHOW GRANTS.",
+        )
+    missing = sorted(frozenset() if "ALL_PRIVILEGES" in held else _PROMPT_PRIVILEGES - held)
+    if missing:
+        shown = ", ".join(name.replace("_", " ") for name in missing)
+        return Check(
+            label,
+            Status.FAIL,
+            f"app SP {principal} is missing {shown} on prompt schema {schema}",
+            f"Redeploy to grant these (every deploy path grants them), or run:\n    "
+            f"GRANT {shown} ON SCHEMA {schema} TO `{principal}`",
+        )
+    return Check(label, Status.OK, f"app SP {principal} holds the prompt privileges on {schema}", None)
+
+
 def bump_prompt_pin(project_root: Path, key: str, version: int) -> PromptBinding:
     """Replace the pinned version of ``key``. Does not create a binding or contact the registry.
 
@@ -420,7 +575,8 @@ def _load_failure(binding: PromptBinding, exc: BaseException) -> PromptLoadError
     return PromptLoadError(
         f"Cannot load pinned prompt {binding.key} ({binding.uri}): {type(exc).__name__}: {text}. "
         f"The loading identity needs USE SCHEMA, EXECUTE, CREATE FUNCTION, and MANAGE on {_schema(binding.name)}. "
-        "agentbricks deploy grants those on its own path; apps_api and App Space do not."
+        "Every deploy path grants those to the app service principal: agentbricks deploy grants "
+        "them upstream; Apps API deploy (dedicated and App Space) grants them after the app exists."
     )
 
 

@@ -99,6 +99,7 @@ def deploy_apps_api(
         reject_package_bypasses(build_dir, lock=False)
     _ensure_memory_store(workspace, config, log)
     app = _ensure_app(workspace, app_name=app_name, space=space, description=config.description or None, log=log)
+    _grant_prompt_schemas(workspace, cwd=cwd, app=app, log=log)
     _apply_grants(workspace, app_name=app_name, space=space, profile=profile, plan=plan, family_permissions=family_permissions, log=log, resources=resources)
     env = _runtime_and_env(workspace, profile=profile, app_name=app_name, space=space, config=config,
                            session_store=session_store, bundle_target=bundle_target, auto_experiment=auto_experiment,
@@ -206,6 +207,36 @@ def _ensure_app(workspace: Any, *, app_name: str, space: str | None, description
     # Compute ACTIVE is when the service principal exists. Grants and the
     # Runtime Store both need that identity, not the create response.
     return workspace.apps.get(app_name)
+
+
+def _grant_prompt_schemas(workspace: Any, *, cwd: Path, app: Any, log: Callable[[str], None]) -> None:
+    """Grant the app principal on each bound prompt schema once the app exists (#1311).
+
+    Same ordering rule as the session-store and memory-store grants: the binding
+    is declared in the project, but the grant runs only after ``_ensure_app`` has
+    produced the app's service principal. Covers the dedicated app and the App
+    Space placement; the ``agentbricks`` path grants upstream and is untouched.
+    """
+    from ._prompt_pins import PromptPinError, bound_prompt_schemas, grant_prompt_schemas
+
+    try:
+        schemas = bound_prompt_schemas(cwd)
+    except PromptPinError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not schemas:
+        return
+    principal = app.service_principal_client_id
+    if not isinstance(principal, str) or not principal:
+        raise click.ClickException("Cannot grant prompt schema access: the app has no service principal.")
+    try:
+        granted = grant_prompt_schemas(workspace, schemas, principal)
+    except Exception as exc:
+        raise click.ClickException(
+            f"Could not grant the app service principal on the bound prompt schemas ({', '.join(schemas)}): {exc}. "
+            "A permission error is not skipped; grant access and rerun."
+        ) from exc
+    for line in granted:
+        log(f"  {line}")
 
 
 def _app_space(existing: Any) -> str | None:

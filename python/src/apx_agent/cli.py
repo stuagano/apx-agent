@@ -10280,9 +10280,9 @@ def _deploy_apps_body(
             raise click.ClickException(
                 "Apps API deploy could not connect to the selected workspace. Verify the profile and retry."
             ) from exc
-        _require_prerequisites(_doctor_mod.check_agent_prerequisites(effective_config, online=False))
+        _require_prerequisites(_doctor_mod.check_agent_prerequisites(effective_config, online=False, project_root=cwd))
         _require_prerequisites(_doctor_mod.check_agent_prerequisites(
-            effective_config, online=True, ws=workspace, provision_stores=False), log)
+            effective_config, online=True, ws=workspace, provision_stores=False, project_root=cwd), log)
         agent = preloaded_agent if preloaded_agent is not None else _load_finalized_agent(module)
         merged = _merged_config(agent, effective_config)
         if merged != effective_config:
@@ -10423,7 +10423,7 @@ def _deploy_apps_body(
             and effective_config.session is not None):
         effective_config = effective_config.model_copy(update={"session": None})
     if needs_agentkit:
-        local_checks = _doctor_mod.check_agent_prerequisites(effective_config, online=False)
+        local_checks = _doctor_mod.check_agent_prerequisites(effective_config, online=False, project_root=cwd)
         image_check = _doctor_mod.check_agent_image(cwd, effective_config)
         if image_check is not None:
             local_checks.append(image_check)
@@ -10436,7 +10436,7 @@ def _deploy_apps_body(
                 "Verify the profile and connectivity, then rerun doctor."
             ) from exc
         _require_prerequisites(_doctor_mod.check_agent_prerequisites(
-            effective_config, online=True, ws=workspace, provision_stores=native_cli), log)
+            effective_config, online=True, ws=workspace, provision_stores=native_cli, project_root=cwd), log)
     agent = preloaded_agent if preloaded_agent is not None else _load_finalized_agent(module)
     from ._agents import LlmAgent
 

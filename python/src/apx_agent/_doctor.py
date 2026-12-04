@@ -282,9 +282,10 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
     if provenance_check is not None:
         project.append(provenance_check)
     project.extend(check_declared_tools(cwd, auth_ok=auth.status is Status.OK, online=online))
-    from ._prompt_pins import check_prompt_pins
+    from ._prompt_pins import check_prompt_grants, check_prompt_pins
 
     project.extend(check_prompt_pins(cwd, online=online, auth_ok=auth.status is Status.OK))
+    project.extend(check_prompt_grants(cwd, online=online, auth_ok=auth.status is Status.OK))
     sub_agents_check = check_sub_agents(cwd)
     if sub_agents_check is not None:
         project.append(sub_agents_check)
@@ -1440,12 +1441,17 @@ def check_databricks_yml(cwd: Path) -> Check:
 
 def check_agent_prerequisites(
     config: AgentConfig | None, *, online: bool, ws: Any = None, provision_stores: bool = False,
-    session_store: str | None = None,
+    session_store: str | None = None, project_root: Path | None = None,
 ) -> list[Check]:
     """Read-only checks; native deployment may defer missing stores to its provisioner.
 
     ``session_store`` is the store the agent binds (``project_session_store``), never
-    ``config.session``: a composite's config carries an auto-derived name it may not bind."""
+    ``config.session``: a composite's config carries an auto-derived name it may not bind.
+
+    ``project_root`` adds the prompt-pin and prompt-grant rows deploy preflight
+    needs (#1311): a bad or unreachable pin fails the deploy the way it fails
+    doctor. Rows report and skip offline; nothing is contacted without a
+    workspace client."""
     if config is None:
         return []
     durable = config.target == "durable_agent_server"
@@ -1467,6 +1473,12 @@ def check_agent_prerequisites(
     except (ImportError, AttributeError):
         return [Check("AgentKit SDK", Status.FAIL, "Required AgentKit APIs are missing or incompatible", fix_sdk)]
     checks = [Check("AgentKit SDK", Status.OK, "Required local SDK APIs are installed")]
+    if project_root is not None:
+        from ._prompt_pins import check_prompt_grants, check_prompt_pins  # noqa: PLC0415
+
+        auth_ok = online and ws is not None
+        checks.extend(check_prompt_pins(project_root, online=online, auth_ok=auth_ok))
+        checks.extend(check_prompt_grants(project_root, online=online, auth_ok=auth_ok, app_name=config.name, ws=ws))
     probes: list[tuple[str, str, str | None]] = []
     if managed_memory:
         assert config.memory is not None
