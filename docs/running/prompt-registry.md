@@ -147,10 +147,24 @@ Change the comment's version and review that diff. Nothing at runtime edits
 the registry or the file. `open_prompt_pin_pr` in `apx_agent._prompt_pins`
 rewrites an existing pin (it does not create a binding) and runs
 `git checkout -b`, `git add agent.toml`, `git commit`, and `gh pr create`.
-Registering the optimizer's winning text as a new registry version needs a
-workspace; this helper only bumps a version you already have. Re-running
-`agentbricks experimental prompts bind` rewrites the value and drops the
-comment, so put the pin comment back after a rebind.
+Re-running `agentbricks experimental prompts bind` rewrites the value and
+drops the comment, so put the pin comment back after a rebind.
+
+The dev UI's **Improve instructions** flow lands here too. When the optimized
+agent's instructions come from a version pin (the single plain pin, or the
+pin whose key is `instructions`), the candidate response names that pin and
+the editor shows a **Promote** button. Promote is a separate, explicit click
+after you review the candidate: it registers the winning text as a new
+version of the *bound* prompt name (`mlflow.genai.register_prompt` with that
+three-part name and the winner text only), then opens the pin-bump pull
+request with `open_prompt_pin_pr`. Nothing auto-saves or auto-merges; the
+served agent changes only when the pull request lands and the app redeploys.
+With no pin there is no Promote button and nothing is registered — the
+candidate goes to the editor exactly as before. A failed registration or
+`git`/`gh` step reports the error and leaves `agent.toml` and the working
+tree unchanged: the original branch is restored, and when the bump was
+already committed the branch remains and the error names it. Aliases are
+never followed or moved.
 
 On the upstream `agentbricks deploy` path, Agent Bricks uses bound prompts to
 grant the app's service principal registry access. The upstream command documents

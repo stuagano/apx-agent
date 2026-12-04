@@ -462,18 +462,128 @@ def open_prompt_pin_pr(
     ``runner`` receives each command and the project root. The default runner
     uses ``subprocess`` in that directory. Tests pass a runner so nothing is
     pushed. Returns the last command's stdout (the pull request URL from ``gh``).
+
+    A failed ``git`` or ``gh`` step raises ``PromptPinError`` after restoring
+    the original branch and the pre-bump ``agent.toml``. When the bump was
+    already committed the branch stays and the error names it, so the user is
+    never left on a stray branch with a half-made change.
     """
+    path = project_root / "agent.toml"
+    original = path.read_text(encoding="utf-8") if path.is_file() else None
     plan = pin_pull_request(project_root, key, version, base=base)
     run = runner if runner is not None else _run_command
     output = ""
-    for command in plan.commands:
-        output = run(command, project_root)
+    completed = 0
+    command: list[str] = []
+    try:
+        for command in plan.commands:
+            output = run(command, project_root)
+            completed += 1
+    except Exception as exc:
+        state = _restore_after_pr_failure(run, project_root, path, original, plan.branch, completed)
+        tool = command[0] if command else "git"
+        raise PromptPinError(f"Pin bump for {key!r} failed at {tool}: {exc}. {state}") from exc
     return output.strip()
+
+
+def _restore_after_pr_failure(
+    run: Callable[[list[str], Path], str],
+    project_root: Path,
+    path: Path,
+    original: str | None,
+    branch: str,
+    completed: int,
+) -> str:
+    """Undo as much of a failed pin bump as possible; describe the final state.
+
+    ``completed`` counts the successful steps: 0 — branch creation failed, so
+    only the uncommitted bump needs undoing; 1 or 2 — the branch exists but
+    the bump is not committed, so the file is restored, the original branch is
+    checked out (``git checkout -`` returns to the branch the bump started
+    from), and the empty temporary branch is removed; 3 — the bump is
+    committed and only the pull request is missing, so the original branch is
+    restored and the commit stays on the named branch.
+    """
+    root = str(project_root)
+    if completed >= 3:
+        try:
+            run(["git", "-C", root, "checkout", "-"], project_root)
+        except Exception as exc:  # noqa: BLE001 — report the mess, do not hide the original failure
+            return (
+                f"Could not switch back to the branch the bump started from: {exc}. "
+                f"The bump commit is on branch {branch!r}."
+            )
+        return f"agent.toml is unchanged on the original branch; the bump commit stays on branch {branch!r}."
+    problems: list[str] = []
+    if original is not None:
+        try:
+            path.write_text(original, encoding="utf-8")
+        except OSError as exc:
+            problems.append(f"restoring agent.toml failed: {exc}")
+    if completed >= 1:
+        for cleanup in (["git", "-C", root, "checkout", "-"], ["git", "-C", root, "branch", "-d", branch]):
+            try:
+                run(cleanup, project_root)
+            except Exception as exc:  # noqa: BLE001 — keep cleaning up, report every step that failed
+                problems.append(f"git {cleanup[3]} failed: {exc}")
+    if problems:
+        return "Working tree may need manual cleanup: " + "; ".join(problems) + "."
+    if completed >= 1:
+        return "agent.toml is unchanged and the temporary branch was removed."
+    return "agent.toml is unchanged and no branch was created."
 
 
 def _run_command(command: list[str], cwd: Path) -> str:
     completed = subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True)
     return completed.stdout
+
+
+def instruction_pin(agent: BaseAgent) -> LoadedPrompt | None:
+    """The applied pin that supplies ``agent``'s instructions, if one does.
+
+    The same rule ``apply_pinned_prompts`` uses: the single plain pin, or the
+    plain pin whose key is ``instructions``. Reads the prompts applied at
+    startup; the registry is not contacted.
+    """
+    return _choose_instructions(loaded_prompts(agent))
+
+
+def promote_instruction_pin(
+    project_root: Path,
+    key: str,
+    winner: str,
+    *,
+    register: Callable[..., Any] | None = None,
+    runner: Callable[[list[str], Path], str] | None = None,
+) -> str:
+    """Register ``winner`` as a new version of the prompt ``key`` is bound to, then open the pin-bump pull request.
+
+    The explicit promotion step after a human accepts an optimizer candidate.
+    The binding must already be an exact version pin: an ``@alias`` or a
+    name-only binding is refused before the registry is contacted, and no
+    binding is created. The new version's template is the winner text only. A
+    failed registration leaves ``agent.toml`` untouched; a failed ``git`` or
+    ``gh`` step restores the tree (see ``open_prompt_pin_pr``). Returns the
+    pull request URL.
+    """
+    binding = _require_pin(project_root, key)
+    reg = register if register is not None else _default_register
+    registered = reg(name=binding.name, template=winner)
+    try:
+        version = registered.version
+    except AttributeError:
+        version = None
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise PromptPinError(f"register_prompt returned version {version!r} for {binding.name}.")
+    return open_prompt_pin_pr(project_root, key, version, runner=runner)
+
+
+def _default_register(name: str, template: str) -> Any:
+    import mlflow
+    from mlflow.genai import register_prompt
+
+    mlflow.set_registry_uri("databricks-uc")
+    return register_prompt(name=name, template=template)
 
 
 def _require_pin(project_root: Path, key: str) -> PromptBinding:

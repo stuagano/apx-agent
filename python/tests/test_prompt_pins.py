@@ -19,7 +19,9 @@ from apx_agent._prompt_pins import (
     bump_prompt_pin,
     check_prompt_grants,
     check_prompt_pins,
+    instruction_pin,
     open_prompt_pin_pr,
+    promote_instruction_pin,
     read_prompt_bindings,
 )
 from apx_agent._resolved_versions import clear_resolved
@@ -370,6 +372,154 @@ def test_open_prompt_pin_pr_bumps_before_gh(tmp_path: Path) -> None:
     assert seen[3][0] == "gh"
     assert any("prompts:/main.prompts.writer/8" in part for part in seen[3])
     assert any("prompts:/main.prompts.writer/7" in part for part in seen[3])
+
+
+def test_instruction_pin_follows_the_startup_rule(tmp_path: Path) -> None:
+    """The pin the optimizer promotes is the one ``apply_pinned_prompts`` chose as instructions."""
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    agent = LlmAgent(instructions="local")
+    apply_pinned_prompts(agent, tmp_path, loader=_texts)
+    pin = instruction_pin(agent)
+    assert pin is not None
+    assert (pin.key, pin.name, pin.version) == ("writer", "main.prompts.writer", 7)
+
+    _write(
+        tmp_path,
+        'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n'
+        'instructions = "main.prompts.system" # prompts:/main.prompts.system/3\n',
+    )
+    agent = LlmAgent(instructions="local")
+    apply_pinned_prompts(agent, tmp_path, loader=_texts)
+    pin = instruction_pin(agent)
+    assert pin is not None and pin.key == "instructions"
+
+    _write(tmp_path, 'note = "main.prompts.note" # prompts:/main.prompts.note/2\n')
+    agent = LlmAgent(instructions="local")
+    apply_pinned_prompts(agent, tmp_path, loader=lambda uri: _Version("Hello {{ name }}", 2))
+    assert instruction_pin(agent) is None  # a template never supplies instructions
+
+    agent = LlmAgent(instructions="local")
+    assert instruction_pin(agent) is None  # nothing applied
+
+
+def test_promote_registers_the_winner_and_opens_the_pr(tmp_path: Path) -> None:
+    path = _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    registered: list[tuple[str, str]] = []
+
+    def register(name: str, template: str) -> _Version:
+        registered.append((name, template))
+        return _Version(template, 8)
+
+    seen: list[list[str]] = []
+
+    def runner(command: list[str], cwd: Path) -> str:
+        assert cwd == tmp_path
+        assert "prompts:/main.prompts.writer/8" in (cwd / "agent.toml").read_text(encoding="utf-8")
+        seen.append(command)
+        if command[0] == "gh":
+            return "https://example.invalid/pull/8\n"
+        return ""
+
+    url = promote_instruction_pin(tmp_path, "writer", "WINNER TEXT", register=register, runner=runner)
+    assert url == "https://example.invalid/pull/8"
+    assert registered == [("main.prompts.writer", "WINNER TEXT")]  # the bound name, the winner text only
+    assert seen[-1][0] == "gh"
+    verify(Artifact(str(path), min_bytes=80, must_contain="prompts:/main.prompts.writer/8"))
+
+
+def test_promote_registration_failure_leaves_the_manifest(tmp_path: Path) -> None:
+    path = _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    original = path.read_text(encoding="utf-8")
+
+    def register(name: str, template: str) -> _Version:
+        raise RuntimeError("registry down")
+
+    def runner(command: list[str], cwd: Path) -> str:
+        raise AssertionError("git/gh must not run when registration failed")
+
+    with pytest.raises(RuntimeError, match="registry down"):
+        promote_instruction_pin(tmp_path, "writer", "WINNER TEXT", register=register, runner=runner)
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_promote_refuses_an_alias_binding(tmp_path: Path) -> None:
+    path = _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer@production\n')
+    original = path.read_text(encoding="utf-8")
+
+    def register(name: str, template: str) -> _Version:
+        raise AssertionError("an alias must never reach the registry")
+
+    def runner(command: list[str], cwd: Path) -> str:
+        raise AssertionError("an alias must never reach git/gh")
+
+    with pytest.raises(PromptPinError, match="does not follow aliases"):
+        promote_instruction_pin(tmp_path, "writer", "WINNER TEXT", register=register, runner=runner)
+    assert path.read_text(encoding="utf-8") == original
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+def _git_repo(root: Path) -> None:
+    _git(root, "init", "-b", "main")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "agent.toml")
+    _git(root, "-c", "user.email=t", "-c", "user.name=t", "commit", "-m", "init")
+
+
+def test_open_prompt_pin_pr_gh_failure_restores_the_tree(tmp_path: Path) -> None:
+    """#1312: a failed ``gh pr create`` after the commit leaves the original branch and manifest."""
+    path = _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    original = path.read_text(encoding="utf-8")
+    _git_repo(tmp_path)
+
+    def runner(command: list[str], cwd: Path) -> str:
+        if command[0] == "gh":
+            raise RuntimeError("gh not authenticated")
+        return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+    with pytest.raises(PromptPinError, match="pin-writer-v8") as raised:
+        open_prompt_pin_pr(tmp_path, "writer", 8, runner=runner)
+    assert "gh not authenticated" in str(raised.value)
+    assert _git(tmp_path, "branch", "--show-current").strip() == "main"
+    assert path.read_text(encoding="utf-8") == original
+    # The commit is not lost: the branch remains and the error named it.
+    assert "pin-writer-v8" in _git(tmp_path, "branch", "--list")
+    assert "prompts:/main.prompts.writer/8" in _git(tmp_path, "show", "pin-writer-v8:agent.toml")
+
+
+def test_open_prompt_pin_pr_branch_conflict_restores_the_manifest(tmp_path: Path) -> None:
+    """A failed ``git checkout -b`` (branch exists) undoes the uncommitted bump; no git restore runs."""
+    path = _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    original = path.read_text(encoding="utf-8")
+    _git_repo(tmp_path)
+    _git(tmp_path, "branch", "pin-writer-v8")
+    with pytest.raises(PromptPinError, match="no branch was created"):
+        open_prompt_pin_pr(tmp_path, "writer", 8)
+    assert _git(tmp_path, "branch", "--show-current").strip() == "main"
+    assert path.read_text(encoding="utf-8") == original
+    assert "prompts:/main.prompts.writer/8" not in _git(tmp_path, "show", "main:agent.toml")
+
+
+def test_open_prompt_pin_pr_commit_failure_removes_the_temporary_branch(tmp_path: Path) -> None:
+    """Between branch and commit the restore rewrites the file, switches back, and drops the branch."""
+    path = _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    original = path.read_text(encoding="utf-8")
+    seen: list[list[str]] = []
+
+    def runner(command: list[str], cwd: Path) -> str:
+        seen.append(command)
+        if command[0] == "git" and "commit" in command:
+            raise RuntimeError("nothing staged")
+        return ""
+
+    with pytest.raises(PromptPinError, match="temporary branch was removed"):
+        open_prompt_pin_pr(tmp_path, "writer", 8, runner=runner)
+    assert path.read_text(encoding="utf-8") == original
+    assert seen[3:] == [
+        ["git", "-C", str(tmp_path), "checkout", "-"],
+        ["git", "-C", str(tmp_path), "branch", "-d", "pin-writer-v8"],
+    ]
 
 
 def test_comment_name_must_match_the_binding(tmp_path: Path) -> None:
