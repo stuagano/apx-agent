@@ -164,6 +164,11 @@ scored evaluation.
 - `eval dataset add` and `eval run catalog.schema.table`: keep cases in a
   [Unity Catalog eval dataset](../running/eval-datasets.md), built from files
   and labeled traces.
+- Genie agents: `apx.genie.*` trace attributes on every Genie call, real
+  turns harvested into a dataset with `eval dataset add --from-traces
+  --genie`, four Genie scorers via `eval run --genie-scorers`, and
+  `eval genie-space` to score a space with no agent in the loop —
+  [Genie traces and evals](genie.md).
 - [Full CLI reference](../get-started/cli.md).
 
 ## MLflow experiments
