@@ -12457,6 +12457,372 @@ def supervisor_add(
     )
 
 
+# ---------------------------------------------------------------------------
+# handoff — plan / generate / compare a supervisor built from Genie spaces
+# ---------------------------------------------------------------------------
+
+
+@main.group(cls=_ApxGroup)
+def handoff() -> None:
+    """Hand orchestration to a Databricks supervisor built from Genie spaces."""
+
+
+def _handoff_plan_from_project(
+    ws: Any, *, name: str | None, description: str | None, instructions: str | None,
+) -> "tuple[_handoff.HandoffPlan, Any]":
+    """(plan, project config): the plan plus the project's loaded config.
+
+    The config carries the project's declared name/description, which
+    ``--keep-agent`` needs; it is whatever ``load_project_plan`` resolved.
+    """
+    from . import _genie_access, _handoff
+
+    cwd = Path.cwd()
+    if not (cwd / "pyproject.toml").exists():
+        raise click.ClickException("not in an apx project (no pyproject.toml)")
+    try:
+        agent, plan, cfg = _genie_access.load_project_plan(cwd, ws)
+    except Exception as exc:
+        raise click.ClickException(f"Could not inspect the agent's Genie resources: {exc}") from exc
+    effective_name = name
+    if effective_name is None and cfg is not None and getattr(cfg, "name", None):
+        effective_name = f"{cfg.name} supervisor"
+    built = _handoff.build_handoff_plan(
+        cwd, ws=ws, agent=agent,
+        user_specs=plan.user_resources, service_specs=plan.service_resources,
+        name=effective_name, description=description, instructions=instructions,
+    )
+    return built, cfg
+
+
+def _echo_handoff_plan(plan: "_handoff.HandoffPlan") -> None:
+    """Print the supervisor and tools generate would create, plus findings."""
+    click.echo("\nSupervisor (dry run — nothing is created)")
+    click.echo(f"  name        : {plan.supervisor_name}")
+    click.echo(f"  description : {plan.supervisor_description}")
+    click.echo("  instructions:")
+    for line in plan.supervisor_instructions.splitlines():
+        click.echo(f"    {line}")
+    if plan.tools:
+        click.echo("\ngenie_space tools generate would create:")
+        for tool in plan.tools:
+            proposed = "  (PROPOSED — the space has no description)" if tool.proposed else ""
+            title = tool.title if tool.title is not None else "(title unreadable)"
+            click.echo(f"  {tool.tool_id}")
+            click.echo(f"    space      : {tool.space_id}  {title}")
+            click.echo(f"    description: {tool.description}{proposed}")
+            click.echo(f"    origin     : {tool.origin}")
+    else:
+        click.echo("\nNo Genie spaces resolve to genie_space tools.")
+    for summary in plan.spaces:
+        if summary.error is not None:
+            click.echo(f"  ! {summary.binding.space_id} ({summary.binding.origin}): unreadable — {summary.error}")
+    for origin in plan.genie_one:
+        click.echo(f"  Genie One ({origin}): workspace-wide — not hand-off-able as a space tool")
+    for item in plan.unresolved:
+        click.echo(f"  Unresolved: {item}")
+    if plan.findings:
+        who = plan.principal if plan.principal is not None else "the invoking user (unresolved)"
+        click.echo(f"\nAccess findings for {who}:")
+        glyphs = {"ok": "✓", "warn": "!", "fail": "✗", "unknown": "?"}
+        for finding in plan.findings:
+            click.echo(f"  {glyphs.get(finding.status, '?')} {finding.space_id}: {finding.detail}")
+
+
+@handoff.command("plan")
+@click.option("--name", default=None, help="Supervisor display name. Defaults to '<agent> supervisor'.")
+@click.option("--description", default=None, help="Supervisor description.")
+@click.option("--instructions", default=None,
+              help="Routing instructions. Defaults to instructions built from the spaces and their descriptions.")
+@click.option("--profile", default=None, help="Databricks config profile.")
+def handoff_plan_cmd(name: str | None, description: str | None, instructions: str | None,
+                     profile: str | None) -> None:
+    """Show the supervisor the declared Genie spaces would make. Creates nothing.
+
+    Lists every statically declared Genie space (agent.toml, factories,
+    DataAgent, YAML) with its title and description, flags spaces with an
+    empty description (a proposed description is shown, marked as proposed),
+    lists unresolved space IDs and Genie One bindings, and prints the
+    invoking user's access findings for each space.
+    """
+    ws = _require_sdk(profile)
+    plan, _project_cfg = _handoff_plan_from_project(
+        ws, name=name, description=description, instructions=instructions,
+    )
+    _echo_handoff_plan(plan)
+
+
+@handoff.command("generate")
+@click.option("--create", is_flag=True,
+              help="Actually create the supervisor and its tools. Without it, this is a dry run like plan.")
+@click.option("--keep-agent", is_flag=True,
+              help="Also add the current agent as one more sub-agent (through publish_to_supervisor), "
+                   "so non-Genie capabilities stay reachable.")
+@click.option("--name", default=None, help="Supervisor display name. Defaults to '<agent> supervisor'.")
+@click.option("--description", default=None, help="Supervisor description.")
+@click.option("--instructions", default=None,
+              help="Routing instructions. Defaults to instructions built from the spaces and their descriptions.")
+@click.option("--profile", default=None, help="Databricks config profile.")
+def handoff_generate_cmd(create: bool, keep_agent: bool, name: str | None,
+                         description: str | None, instructions: str | None, profile: str | None) -> None:
+    """Create the supervisor and one genie_space tool per declared space.
+
+    Without --create this prints the same dry run as `handoff plan`. With
+    --create it creates the supervisor (or reuses supervisor_id from
+    [tool.apx.deploy]) and syncs the tools: missing tools are created,
+    changed descriptions are updated, nothing is deleted, so re-runs are
+    idempotent. Writes nothing to agent.toml.
+    """
+    from . import _handoff
+
+    ws = _require_sdk(profile)
+    plan, project_cfg = _handoff_plan_from_project(
+        ws, name=name, description=description, instructions=instructions,
+    )
+    if not create:
+        _echo_handoff_plan(plan)
+        click.echo("\nDry run: pass --create to create the supervisor and its tools.")
+        return
+    cfg = _read_apx_agent_config()
+    existing_id = cfg.get("supervisor_id")
+    try:
+        result = _handoff.generate_handoff(plan, ws=ws, supervisor_id=existing_id)
+    except ImportError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except _handoff.HandoffError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if result.supervisor_created:
+        click.echo(click.style(f"\nSupervisor created: {result.supervisor_id}", fg="green"))
+        saved = _save_to_pyproject("supervisor_id", result.supervisor_id)
+        if saved:
+            click.echo("Saved to pyproject.toml ([tool.apx.deploy] supervisor_id).")
+        else:
+            click.echo("Add it to pyproject.toml so re-runs reuse it:")
+            click.echo("\n  [tool.apx.deploy]")
+            click.echo(f'  supervisor_id = "{result.supervisor_id}"')
+    else:
+        click.echo(f"\nReusing supervisor {result.supervisor_id} from [tool.apx.deploy].")
+    glyphs = {"created": "+", "updated": "~", "unchanged": "=", "conflict": "!"}
+    for outcome in result.outcomes:
+        click.echo(f"  {glyphs[outcome.action]} {outcome.action}: {outcome.tool.tool_id} "
+                   f"(space {outcome.tool.space_id})")
+        if outcome.detail is not None:
+            click.echo(f"    {outcome.detail}")
+    if keep_agent:
+        agent_name = getattr(project_cfg, "name", None) if project_cfg is not None else None
+        if not agent_name:
+            raise click.ClickException(
+                "--keep-agent needs the project to declare a deploy name "
+                "(name in [tool.apx.deploy] or on the agent)."
+            )
+        from ._publish import _slug
+
+        click.echo(f"\nKeeping the current agent reachable: adding '{agent_name}' as a sub-agent.")
+        _do_supervisor_add(
+            ws=ws, supervisor_id=result.supervisor_id, endpoint=None, app=agent_name,
+            description=getattr(project_cfg, "description", None),
+            display_name=agent_name, tool_id=_slug(agent_name),
+        )
+
+
+def _compare_tally_cell(tally: "_handoff_compare.ScorerTally | None") -> str:
+    if tally is None or (tally.assessed == 0 and tally.informational == 0):
+        note = f" ({tally.not_assessed} not assessed)" if tally is not None and tally.not_assessed else ""
+        return f"not assessed{note}"
+    cell = f"{tally.passed}/{tally.assessed} passed"
+    extras = []
+    if tally.not_assessed:
+        extras.append(f"{tally.not_assessed} not assessed")
+    if tally.informational:
+        extras.append(f"{tally.informational} informational")
+    if extras:
+        cell += f" ({'; '.join(extras)})"
+    return cell
+
+
+def _compare_outcomes_cell(counts: dict[str, int]) -> str:
+    known = "/".join(str(counts.get(key, 0)) for key in ("answered", "clarification", "error"))
+    unknown = counts.get("unknown", 0)
+    suffix = f" (+{unknown} unknown)" if unknown else ""
+    return f"{known}{suffix}"
+
+
+def _compare_evidence_cell(sql: str | None, columns: tuple[str, ...], row_count: int | None,
+                           outcome: str | None) -> str:
+    sql_text = sql if sql is not None else "(no SQL recorded)"
+    if columns:
+        shape = f"[{', '.join(columns)}] × {row_count if row_count is not None else '?'}"
+    else:
+        shape = "(no result shape)"
+    outcome_text = outcome if outcome is not None else "unknown"
+    return f"sql={sql_text} shape={shape} outcome={outcome_text}"
+
+
+def _echo_compare_report(report: "_handoff_compare.CompareReport") -> None:
+    """The table report, modelled on `eval sweep`."""
+    scorer_names = [summary.name for summary in report.scorers]
+    click.echo(f"Dataset: {report.dataset} ({report.case_count} records)\n")
+    click.echo(" | ".join(["Target", "Identity", *scorer_names, "p50 ms", "p95 ms", "Outcomes"]))
+    for summary in (report.current, report.supervisor):
+        cells = [summary.role, summary.identity]
+        cells.extend(_compare_tally_cell(summary.scorers.get(name)) for name in scorer_names)
+        cells.append(str(summary.latency_p50_ms) if summary.latency_p50_ms is not None else "n/a")
+        cells.append(str(summary.latency_p95_ms) if summary.latency_p95_ms is not None else "n/a")
+        cells.append(_compare_outcomes_cell(summary.outcome_counts))
+        click.echo(" | ".join(cells))
+    click.echo("\nSummary")
+    for summary in report.scorers:
+        click.echo(f"  {summary.name}: {summary.verdict}")
+    if report.regressions:
+        click.echo(f"\nRegressions (current passed, supervisor failed): {len(report.regressions)}")
+        for regression in report.regressions:
+            click.echo(f"  - {regression.question}")
+            click.echo(f"      scorers   : {', '.join(regression.scorers)}")
+            click.echo(f"      current   : {_compare_evidence_cell(regression.current_sql, regression.current_columns, regression.current_row_count, regression.current_outcome)}")
+            click.echo(f"      supervisor: {_compare_evidence_cell(regression.supervisor_sql, regression.supervisor_columns, regression.supervisor_row_count, regression.supervisor_outcome)}")
+    else:
+        click.echo("\nRegressions (current passed, supervisor failed): none")
+    if report.small_sample:
+        from ._handoff_compare import MIN_CONCLUSIVE_SAMPLE
+
+        click.echo(
+            f"\nSmall sample — fewer than {MIN_CONCLUSIVE_SAMPLE} assessed rows for one or more "
+            "scorers; treat the rates as directional, not a conclusion."
+        )
+
+
+@handoff.command("compare")
+@click.argument("dataset")
+@click.option("--supervisor", "supervisor_id", default=None,
+              help="Supervisor Agent ID. Reads supervisor_id in [tool.apx.deploy] if set.")
+@click.option("--current-url", default=None,
+              help="Base URL of the deployed current agent (its /invocations endpoint). "
+                   "Mutually exclusive with --current-callable.")
+@click.option("--current-callable", default=None,
+              help="pkg.module:fn — a Python callable taking the question and returning text or a "
+                   "mapping. Any framework, no adapter. Mutually exclusive with --current-url.")
+@click.option("--token", default=None,
+              help="Databricks bearer token for --current-url. Falls back to $DATABRICKS_TOKEN then "
+                   "`databricks auth token --profile $DATABRICKS_CONFIG_PROFILE`.")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace client and "
+                                              "the token-resolution fallback.")
+@click.option("--experiment", default=None,
+              help="Log both runs to this MLflow experiment, tagged apx.handoff.role=current|supervisor "
+                   "with the dataset version recorded. Falls back to experiment in [tool.apx].")
+@click.option("--judge-model", default=None,
+              help="LLM judge override for the default scorers (e.g. 'databricks').")
+@click.option("--genie-scorers/--no-genie-scorers", default=True,
+              help="Include the Genie scorer bundle (default on).")
+@click.option("--default-scorers/--no-default-scorers", default=True,
+              help="Include the default judge scorers (default on).")
+@click.option("--max-turns", type=int, default=None, help="Score at most this many dataset records.")
+@click.option("--format", "fmt", type=click.Choice(["table", "json"]), default="table", show_default=True)
+def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: str | None,
+                        current_callable: str | None, token: str | None, profile: str | None,
+                        experiment: str | None, judge_model: str | None,
+                        genie_scorers: bool, default_scorers: bool, max_turns: int | None,
+                        fmt: str) -> None:
+    """Score DATASET against the current agent and a supervisor, side by side.
+
+    DATASET is a local eval file or a catalog.schema.table Unity Catalog eval
+    dataset (for example Genie turns harvested with
+    `eval dataset add --from-traces --genie`). Both targets answer the same
+    records with independent conversations; the report shows per-scorer pass
+    rates, latency, outcome classes, not-assessed counts, and regressions.
+    Evidence a target does not carry is reported as not assessed, never as a
+    pass or a fail.
+    """
+    from dataclasses import asdict
+
+    from . import _handoff_compare
+    from ._eval import _default_scorers
+    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
+
+    if (current_url is None) == (current_callable is None):
+        raise click.UsageError("Pass exactly one of --current-url or --current-callable.")
+    cfg = _read_apx_agent_config()
+    supervisor_id = supervisor_id or cfg.get("supervisor_id")
+    if not supervisor_id:
+        raise click.UsageError(
+            "--supervisor is required (or set supervisor_id in [tool.apx.deploy]). "
+            "Create one with `apx-agent handoff generate --create`."
+        )
+
+    path = Path(dataset)
+    data: Any
+    managed: Any = None
+    if path.exists():
+        data = eval_rows_from_file(path)
+    elif is_dataset_name(dataset):
+        try:
+            managed = get_eval_dataset(dataset)
+        except EvalDatasetError as e:
+            raise click.ClickException(str(e)) from e
+        data = managed
+    else:
+        raise click.BadParameter(
+            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
+            param_hint="DATASET",
+        )
+    if max_turns is not None:
+        data = data[:max_turns] if isinstance(data, list) else data.to_df().head(max_turns)
+    case_count = len(data) if isinstance(data, list) else 0
+
+    ws = _require_sdk(profile)
+    try:
+        invocation = _handoff_compare.resolve_supervisor_invocation(ws, supervisor_id)
+        if current_url is not None:
+            current_predict = _handoff_compare.url_predict_fn(current_url, token=token, profile=profile)
+            current_identity = (
+                "the token resolved for --current-url "
+                "(--token / $DATABRICKS_TOKEN / databricks auth token)"
+            )
+            current_label = current_url
+        else:
+            assert current_callable is not None
+            current_predict = _handoff_compare.callable_predict_fn(current_callable)
+            current_identity = "the local process"
+            current_label = current_callable
+    except _handoff_compare.HandoffCompareError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except RuntimeError as exc:  # token resolution failure
+        raise click.ClickException(str(exc)) from exc
+
+    scorers: list[Any] = []
+    if genie_scorers:
+        from ._genie_scorers import genie_scorers as _genie_bundle
+
+        scorers.extend(_genie_bundle(workspace_client=ws))
+    if default_scorers:
+        scorers.extend(_default_scorers(judge_model))
+    if not scorers:
+        raise click.UsageError("--no-genie-scorers and --no-default-scorers leave nothing to score with.")
+
+    effective_experiment = experiment or cfg.get("experiment")
+    current = _handoff_compare.CompareTarget(
+        role="current", label=current_label, identity=current_identity, predict=current_predict,
+    )
+    supervisor = _handoff_compare.CompareTarget(
+        role="supervisor",
+        label=invocation.display_name or supervisor_id,
+        identity=_handoff_compare.calling_user_identity(ws),
+        predict=_handoff_compare.supervisor_predict_fn(ws, invocation.endpoint_name),
+    )
+    dataset_uri = dataset if managed is None else managed.dataset_id
+    try:
+        report = _handoff_compare.run_handoff_compare(
+            data=data, dataset=dataset, dataset_uri=dataset_uri, case_count=case_count,
+            current=current, supervisor=supervisor, scorers=scorers,
+            experiment=effective_experiment,
+        )
+    except _handoff_compare.HandoffCompareError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if fmt == "json":
+        click.echo(json.dumps(asdict(report), indent=2, allow_nan=False))
+    else:
+        _echo_compare_report(report)
+
+
 @agents.command("create-supervisor")
 @click.option("--name", required=True, help="Display name for the supervisor (e.g. 'Acme AI Assistant').")
 @click.option("--description", default="", help="Short description shown in the Databricks UI.")

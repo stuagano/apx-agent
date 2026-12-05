@@ -212,6 +212,75 @@ def publish_to_supervisor(
     )
 
 
+_GENIE_SPACE_TOOL_MISSING = (
+    "The installed databricks-sdk's supervisoragents surface has no "
+    "GenieSpace type, so Genie spaces can't be supervisor tools with it. "
+    "Upgrade with:\n"
+    "    pip install --upgrade databricks-sdk"
+)
+
+
+def publish_genie_space_to_supervisor(
+    *,
+    supervisor_agent_id: str,
+    space_id: str,
+    description: str,
+    tool_id: str | None = None,
+    ws: "WorkspaceClient | None" = None,
+    extra_tool_kwargs: dict[str, Any] | None = None,
+) -> Any:
+    """Register a Genie space as a Supervisor ``genie_space`` tool.
+
+    The sibling of :func:`publish_to_supervisor` for spaces: the supervisor
+    routes matching questions straight to the space, with no agent in
+    between. ``apx-agent handoff generate`` calls this once per declared
+    space; ``apx-agent handoff plan`` shows what it would register.
+
+    Args:
+        supervisor_agent_id: ID of the existing Supervisor Agent.
+        space_id: The Genie space ID the tool wraps.
+        description: How the supervisor's LLM should think about when to
+            route to this space — it drives routing accuracy. Use the
+            space's own description; a space without one routes poorly.
+        tool_id: Stable identifier within the supervisor. Pass a stable
+            value so re-runs stay idempotent; defaults to a slug derived
+            from the space ID.
+        ws: Optional ``WorkspaceClient``. Default-constructed when omitted.
+        extra_tool_kwargs: Escape hatch for additional fields on the
+            ``Tool`` dataclass, as on :func:`publish_to_supervisor`.
+
+    Returns:
+        The created Tool record (SDK response object).
+    """
+    sdk = _load_supervisor_sdk()
+    Tool = sdk.Tool  # noqa: N806
+    GenieSpace = getattr(sdk, "GenieSpace", None)  # noqa: N806
+    if GenieSpace is None:
+        raise ImportError(_GENIE_SPACE_TOOL_MISSING)
+
+    ws = _ensure_ws(ws)
+
+    final_tool_id = tool_id or _slug(f"genie_{space_id}")
+    tool_kwargs: dict[str, Any] = {
+        "tool_type": "genie_space",
+        "genie_space": GenieSpace(id=space_id),
+        "description": description,
+    }
+    if extra_tool_kwargs:
+        tool_kwargs.update(extra_tool_kwargs)
+    tool = Tool(**tool_kwargs)
+
+    logger.info(
+        "Publishing Genie space %s as Supervisor tool %s (tool_id=%s)",
+        space_id, supervisor_agent_id, final_tool_id,
+    )
+    return ws.supervisor_agents.create_tool(  # pyright: ignore[reportAttributeAccessIssue]
+        parent=f"supervisor-agents/{supervisor_agent_id}",
+        tool=tool,
+        tool_id=final_tool_id,
+    )
+
+
 # ---------------------------------------------------------------------------
 # UC Delta agent registry
 # ---------------------------------------------------------------------------
