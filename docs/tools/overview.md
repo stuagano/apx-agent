@@ -213,6 +213,14 @@ stale = sweep_genie_conversations(ws, "space-abc", older_than_s=86400)          
 deleted = sweep_genie_conversations(ws, "space-abc", older_than_s=86400, dry_run=False)
 ```
 
+### The same spaces as supervisor tools
+
+The Genie spaces these tools declare can also become `genie_space` tools
+on a Databricks supervisor — `apx-agent handoff plan` shows what that
+would look like, `handoff generate --create` builds it, and
+`handoff compare` measures it against the current agent on the same
+evals. See [Hand off to a Databricks supervisor](../multi-agent/handoff.md).
+
 ### Genie Agent mode — `genie_agent_tool`
 
 `genie_agent_tool(space_id)` sends the prompt to the Genie Agent in

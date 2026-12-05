@@ -169,6 +169,10 @@ scored evaluation.
   --genie`, four Genie scorers via `eval run --genie-scorers`, and
   `eval genie-space` to score a space with no agent in the loop —
   [Genie traces and evals](genie.md).
+- `handoff compare`: score one dataset against the current agent (URL or
+  Python callable, any framework) and a Databricks supervisor side by
+  side, with not-assessed handling and regressions —
+  [Hand off to a Databricks supervisor](../multi-agent/handoff.md).
 - [Full CLI reference](../get-started/cli.md).
 
 ## MLflow experiments

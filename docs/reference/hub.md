@@ -50,3 +50,18 @@ Two caveats, both from [the A2A trust model](../design/a2a-trust-model.md): an a
 `extra_tool_kwargs={...}` is the escape hatch for additional `Tool` fields if the preview SDK surface evolves before this helper is updated.
 
 The Supervisor SDK (`databricks.sdk.service.supervisoragents`) is preview and may not be in older SDK versions. The helper raises a friendly `ImportError` pointing at the upgrade path when it's missing.
+
+## Publish a Genie space as a supervisor tool
+
+`publish_genie_space_to_supervisor` is the sibling for Genie spaces: it registers one space as a `genie_space` tool, so the supervisor routes matching questions straight to the space with no agent in between. The `apx-agent handoff plan | generate | compare` loop builds a whole supervisor from the Genie spaces an agent declares and measures it against the current agent on the same evals — see [Hand off to a Databricks supervisor](../multi-agent/handoff.md).
+
+```python
+from apx_agent import publish_genie_space_to_supervisor
+
+publish_genie_space_to_supervisor(
+    supervisor_agent_id=supervisor.id,
+    space_id="<genie-space-id>",
+    description="Answers questions about sales orders and revenue.",
+    tool_id="genie_sales",  # stable slug — re-runs stay idempotent
+)
+```
