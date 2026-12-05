@@ -15,6 +15,12 @@ the current workspace host under ``deployments``, else a unique title match.
 Promotion is the same file pushed with a different ``--profile`` (and
 ``--warehouse``): each workspace host records its own space ID.
 
+Preview environments (#1319) copy a declared space under a title carrying the
+``[preview <slug>]`` marker. ``delete_space`` (and ``resources genie-space
+delete``) exists for those copies only: it deletes by id, refuses any space
+whose title lacks the marker, and tolerates an already-deleted copy. Main's
+space is never deleted.
+
 Rules: https://docs.databricks.com/aws/en/genie-agents/conversation-api
 """
 
@@ -530,6 +536,91 @@ def push(ws: Any, config: GenieSpaceConfig, *, warehouse_id: str | None = None,
     return result
 
 
+def push_to_recorded(ws: Any, config: GenieSpaceConfig, *, dry_run: bool = False) -> GenieSpacePlan:
+    """Update main's recorded space in place (``preview promote``). Never creates or deletes.
+
+    The target is the space id recorded for this workspace host under
+    ``deployments`` — never a title match, so a promote can never land on an
+    unrelated space. A missing recorded id or a recorded space that is gone
+    fails with a clear message. The file (and its ``deployments``) is untouched.
+    """
+    errors = validate_config(config)
+    if errors:
+        raise GenieSpaceConfigError("invalid Genie Agent config:\n  " + "\n  ".join(errors))
+    host = workspace_host(ws)
+    recorded = config.deployments.get(host)
+    if not recorded:
+        raise GenieSpaceConfigError(
+            f"no space id recorded for {host} under deployments; push the file to this "
+            "workspace first (promote updates the recorded space in place and never creates one)"
+        )
+    from databricks.sdk.errors import NotFound
+
+    try:
+        live = ws.genie.get_space(recorded, include_serialized_space=True)
+    except NotFound:
+        raise GenieSpaceConfigError(
+            f"recorded space {recorded} no longer exists on {host}; "
+            "re-push the file so a fresh id is recorded, then promote again"
+        ) from None
+    desired = _document(config.title, config.description, config.warehouse_id, config.serialized_space)
+    diff = _diff(_document(live.title, live.description, live.warehouse_id, _live_space_dict(live)), desired)
+    result = GenieSpacePlan("update" if diff else "noop", recorded, "recorded id", diff)
+    if dry_run or result.action == "noop":
+        return result
+    ws.genie.update_space(
+        recorded, title=config.title, description=config.description,
+        warehouse_id=config.warehouse_id, serialized_space=json.dumps(config.serialized_space),
+    )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Preview copies: marker and delete (#1319)
+# ---------------------------------------------------------------------------
+
+PREVIEW_TITLE_MARK = "[preview "
+"""The marker every preview copy carries in its title: ``<title> [preview <slug>]``."""
+
+
+def preview_copy_title(title: str, slug: str) -> str:
+    """The title of the preview copy of *title* for one preview slug."""
+    return f"{title} [preview {slug}]"
+
+
+def is_preview_copy_title(title: Any) -> bool:
+    """True when *title* carries the preview-copy marker."""
+    return isinstance(title, str) and PREVIEW_TITLE_MARK in title and title.rstrip().endswith("]")
+
+
+def delete_space(ws: Any, space_id: str) -> bool:
+    """Trash a preview copy by id. Returns False when it is already gone.
+
+    Refuses any space whose title does not carry the preview marker — main's
+    space (or anyone else's) is never deleted through this path. A copy that
+    disappears between the check and the delete is tolerated, so repeats are
+    idempotent.
+    """
+    from databricks.sdk.errors import NotFound
+
+    try:
+        space = ws.genie.get_space(space_id)
+    except NotFound:
+        return False
+    title = getattr(space, "title", None)
+    if not is_preview_copy_title(title):
+        raise GenieSpaceConfigError(
+            f"refusing to delete Genie space {space_id} titled {title!r}: only preview "
+            f"copies (a title carrying the {PREVIEW_TITLE_MARK}<slug>] marker) can be "
+            "deleted; main's space is never deleted"
+        )
+    try:
+        ws.genie.trash_space(space_id)
+    except NotFound:
+        return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # CLI: apx-agent resources genie-space ...
 # ---------------------------------------------------------------------------
@@ -626,3 +717,20 @@ def push_cmd(file: Path, profile: str | None, warehouse_id: str | None, dry_run:
     elif result.space_id and config.deployments.get(host) != result.space_id:
         record_deployment(file, host, result.space_id)
         click.echo(f"recorded {result.space_id} for {host} in {file}")
+
+
+@genie_space.command("delete")
+@click.argument("space_id")
+@_PROFILE
+def delete_cmd(space_id: str, profile: str | None) -> None:
+    """Trash a preview copy by id. Refuses any title without the [preview] marker.
+
+    ``preview down`` calls this for the copies it created; it exists as a
+    command so a leftover copy can be removed by hand. An already-deleted
+    copy is tolerated (idempotent). Main's space is never deleted.
+    """
+    try:
+        deleted = delete_space(_client(profile), space_id)
+    except GenieSpaceConfigError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"deleted {space_id}" if deleted else f"{space_id} is already gone")

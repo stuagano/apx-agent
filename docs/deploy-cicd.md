@@ -146,19 +146,24 @@ and tears it down when the PR closes:
 | Trigger | Job |
 |---------|-----|
 | PR opened / synchronize / reopened | `apx-agent preview up --pr <n> --profile ci --yes`, then comments the preview URL on the PR |
-| PR closed (merged or not) | `apx-agent preview down --pr <n> --profile ci --yes` |
+| PR closed + merged | `apx-agent preview promote --pr <n> --profile ci`, then `apx-agent preview down --pr <n> --profile ci --yes` |
+| PR closed without a merge | `apx-agent preview down --pr <n> --profile ci --yes` only |
 
 The preview app is named `pr-<n>`, carries an `[apx-preview …]` marker so
 teardown can never delete an app it did not create, and shares the base
-project's managed memory/session stores (no per-PR store is created). The
-workflow writes a `[ci]` CLI profile from the staging secrets
-(`DATABRICKS_HOST_STAGING` / `DATABRICKS_CLIENT_ID_STAGING` /
-`DATABRICKS_CLIENT_SECRET_STAGING`) because `preview up` takes an explicit
-`--profile`; no additional secrets beyond the table above are needed. The
+project's managed memory/session stores (no per-PR store is created).
+Promote pushes each declared Genie space-as-code file to main's recorded
+space and opens a pin-bump PR for changed pinned instructions — it never
+merges anything and never promotes preview data. The workflow writes a `[ci]`
+CLI profile from the staging secrets (`DATABRICKS_HOST_STAGING` /
+`DATABRICKS_CLIENT_ID_STAGING` / `DATABRICKS_CLIENT_SECRET_STAGING`) because
+`preview up` takes an explicit `--profile`; no additional secrets beyond the
+table above are needed (the workflow's `contents: write` permission lets
+promote push the pin-bump branch with the automatic `GITHUB_TOKEN`). The
 Agent Bricks (native) deploy path cannot rename apps, so previews require
 `backend = "apps_api"` or a Bundle project — see
 [deploy/preview-environments.md](deploy/preview-environments.md) for naming,
-ownership, and teardown semantics.
+ownership, Genie copies, promote, and teardown semantics.
 
 ## Related
 

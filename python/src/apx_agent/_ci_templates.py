@@ -182,13 +182,17 @@ _GH_PREVIEW_ENV = """\
 name: preview-env
 
 # Per-PR preview app (#1317): `apx-agent preview up` on open/update/reopen,
-# `apx-agent preview down` on close (merged or not). The preview deploys under
-# a derived pr-<n> name and reuses the base project's managed stores — no
+# `apx-agent preview down` on close. A merged PR first runs
+# `apx-agent preview promote` (#1319): the branch's Genie space definitions are
+# pushed to main's recorded spaces and a pin-bump PR is opened for changed
+# pinned instructions — then the preview is torn down either way. A PR closed
+# without merging runs `preview down` only. The preview deploys under a
+# derived pr-<n> name and reuses the base project's managed stores — no
 # per-PR memory or session store is created.
 #
 # Requires the staging OAuth service-principal secrets (see docs/deploy-cicd.md):
 #   DATABRICKS_HOST_STAGING / DATABRICKS_CLIENT_ID_STAGING / DATABRICKS_CLIENT_SECRET_STAGING
-# plus the automatic GITHUB_TOKEN for the PR comment.
+# plus the automatic GITHUB_TOKEN for the PR comment and the pin-bump PR.
 
 on:
   pull_request:
@@ -199,7 +203,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write        # promote pushes the pin-bump PR branch (merged PRs only)
   pull-requests: write
 
 jobs:
@@ -296,7 +300,17 @@ jobs:
             echo "client_secret = ${DATABRICKS_CLIENT_SECRET}"
           } > ~/.databrickscfg
 
+      - name: Promote Genie spaces and prompt pins (merged PRs only)
+        if: github.event.pull_request.merged == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          uv run apx-agent preview promote --pr "${{ github.event.pull_request.number }}" --profile ci
+
       - name: Tear down the preview app
+        if: always()
         run: uv run apx-agent preview down --pr "${{ github.event.pull_request.number }}" --profile ci --yes
 """
 

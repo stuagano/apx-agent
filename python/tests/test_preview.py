@@ -675,7 +675,8 @@ def test_preview_env_template_renders_valid_yaml_with_the_right_triggers() -> No
     assert doc["jobs"]["up"]["if"] == "github.event.action != 'closed'"
     assert doc["jobs"]["down"]["if"] == "github.event.action == 'closed'"
     assert "preview-${{ github.event.pull_request.number }}" == doc["concurrency"]["group"]
-    assert doc["permissions"] == {"contents": "read", "pull-requests": "write"}
+    # contents: write so `preview promote` can push the pin-bump PR branch (merged PRs only)
+    assert doc["permissions"] == {"contents": "write", "pull-requests": "write"}
 
 
 def test_preview_env_template_runs_up_and_down_and_comments_the_url() -> None:
@@ -685,6 +686,27 @@ def test_preview_env_template_runs_up_and_down_and_comments_the_url() -> None:
     assert "apx-agent preview up --pr" in body
     assert "apx-agent preview down --pr" in body
     assert "gh pr comment" in body
+
+
+def test_preview_env_template_promotes_only_when_merged() -> None:
+    """#1319: merged PRs run promote-then-down; closed-unmerged run down only."""
+    from apx_agent._ci_templates import render_github_workflows
+
+    def runs(step: dict[str, Any], needle: str) -> bool:
+        run = step.get("run")
+        return isinstance(run, str) and needle in run
+
+    doc = yaml.safe_load(render_github_workflows("demo_agent")["preview-env.yml"])
+    down_steps = doc["jobs"]["down"]["steps"]
+    promote = [step for step in down_steps if runs(step, "preview promote")]
+    tear_down = [step for step in down_steps if runs(step, "preview down")]
+    assert len(promote) == 1 and len(tear_down) == 1
+    assert promote[0]["if"] == "github.event.pull_request.merged == true"
+    assert down_steps.index(promote[0]) < down_steps.index(tear_down[0])
+    assert tear_down[0]["if"] == "always()"  # teardown runs even when promote fails
+    # the up job is untouched: open/synchronize/reopened still only `preview up`
+    up_steps = doc["jobs"]["up"]["steps"]
+    assert not any(runs(step, "promote") for step in up_steps)
 
 
 def test_preview_env_template_uses_only_documented_secrets() -> None:

@@ -167,6 +167,55 @@ def test_loaded_version_must_match_the_pin(tmp_path: Path) -> None:
         apply_pinned_prompts(LlmAgent(instructions="local"), tmp_path, loader=lambda uri: _Version("x", 8))
 
 
+# ---------------------------------------------------------------------------
+# APX_PROMPT_PINS: the preview-only re-pin (#1319)
+# ---------------------------------------------------------------------------
+
+
+def test_env_override_repins_the_preview_to_a_new_numbered_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    monkeypatch.setenv("APX_PROMPT_PINS", '{"writer": "prompts:/main.prompts.writer/9"}')
+    agent = LlmAgent(instructions="local")
+    loaded = apply_pinned_prompts(agent, tmp_path, loader=_texts)
+    assert loaded[0].uri == "prompts:/main.prompts.writer/9"
+    assert loaded[0].version == 9
+    assert agent._instructions == "text for prompts:/main.prompts.writer/9"
+    # the committed file keeps its pin — only this deploy was re-pinned
+    assert "prompts:/main.prompts.writer/7" in (tmp_path / "agent.toml").read_text()
+
+
+def test_env_override_never_follows_an_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    monkeypatch.setenv("APX_PROMPT_PINS", '{"writer": "prompts:/main.prompts.writer@production"}')
+    with pytest.raises(PromptPinError, match="never an alias"):
+        apply_pinned_prompts(LlmAgent(instructions="local"), tmp_path, loader=_texts)
+
+
+def test_env_override_cannot_repoint_at_a_different_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    monkeypatch.setenv("APX_PROMPT_PINS", '{"writer": "prompts:/main.prompts.other/2"}')
+    with pytest.raises(PromptPinError, match="only changes the version"):
+        apply_pinned_prompts(LlmAgent(instructions="local"), tmp_path, loader=_texts)
+
+
+def test_env_override_rejects_an_unknown_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    monkeypatch.setenv("APX_PROMPT_PINS", '{"nope": "prompts:/main.prompts.writer/9"}')
+    with pytest.raises(PromptPinError, match="no version-pinned binding"):
+        apply_pinned_prompts(LlmAgent(instructions="local"), tmp_path, loader=_texts)
+
+
+def test_env_override_rejects_malformed_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n')
+    monkeypatch.setenv("APX_PROMPT_PINS", "{not json")
+    with pytest.raises(PromptPinError, match="not valid JSON"):
+        apply_pinned_prompts(LlmAgent(instructions="local"), tmp_path, loader=_texts)
+
+
 def test_compile_agent_loads_the_pin_before_the_server_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -11576,6 +11576,7 @@ def preview_up(
     workspace change.
     """
     from . import _preview as pv
+    from . import _preview_genie as pgenie
     from . import _preview_lakebase as lb
 
     cwd = Path.cwd()
@@ -11646,22 +11647,25 @@ def preview_up(
                 prepared_env.append(f"{key}={value}")
         full_env = pv.preview_env_pairs(names.slug, (*provider_env, *prepared_env, *env_pairs))
 
-        if route.path == "apps_api":
-            description = pv.preview_marker(names.slug)
-            base_description = route.config.description if route.config is not None else None
-            if isinstance(base_description, str) and base_description.strip():
-                description = f"{description} {base_description.strip()}"
-            _deploy_apps(
-                module="agent:agent", profile=profile, bundle_target=bundle_target,
-                no_run=False, auto_update_yml=False, auto_build_wheel=True,
-                env_pairs=full_env, json_output=json_output,
-                app_name_override=names.app_name, description_override=description,
-            )
-        else:
-            _preview_bundle_deploy(
-                cwd=cwd, route=route, names=names, profile=profile,
-                env_pairs=full_env, json_output=json_output, log=log,
-            )
+        # Genie copies: agent.toml genie_agent bindings are repointed at the
+        # copies for the deploy only; the file is restored byte-for-byte after.
+        with pgenie.staged_space_bindings(cwd, pgenie.overrides_from_env_pairs(full_env)):
+            if route.path == "apps_api":
+                description = pv.preview_marker(names.slug)
+                base_description = route.config.description if route.config is not None else None
+                if isinstance(base_description, str) and base_description.strip():
+                    description = f"{description} {base_description.strip()}"
+                _deploy_apps(
+                    module="agent:agent", profile=profile, bundle_target=bundle_target,
+                    no_run=False, auto_update_yml=False, auto_build_wheel=True,
+                    env_pairs=full_env, json_output=json_output,
+                    app_name_override=names.app_name, description_override=description,
+                )
+            else:
+                _preview_bundle_deploy(
+                    cwd=cwd, route=route, names=names, profile=profile,
+                    env_pairs=full_env, json_output=json_output, log=log,
+                )
         for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
             provider.up(ctx, ws)
 
@@ -11867,6 +11871,43 @@ def preview_down(
             }))
         else:
             click.echo(f"destroyed preview {names.app_name} ({effective_target})")
+
+
+@preview.command("promote")
+@_PREVIEW_PR_OPT
+@_PREVIEW_PROFILE_OPT
+@_PREVIEW_DRY_RUN_OPT
+def preview_promote(pr_number: int | None, profile: str | None, dry_run: bool) -> None:
+    """Promote the branch's Genie space definitions and pinned instructions to main.
+
+    Runs on merge — the preview-env.yml workflow calls it for merged PRs,
+    before `preview down`. Each declared space-as-code file ([tool.apx.preview]
+    genie_spaces) is pushed to main's recorded space in place: never created,
+    never deleted, and a missing recorded id fails clearly. Changed pinned
+    instructions are registered as a new numbered version of the bound prompt
+    and a pin-bump pull request is opened (never merged) through the
+    prompt-pin flow. A PR closed without merging is a no-op. Preview data —
+    rows, conversations, memories, Lakebase branches, UC clones — is never
+    promoted.
+    """
+    from . import _preview_genie as pgenie
+
+    cwd = Path.cwd()
+    if dry_run:
+        pgenie.echo_promote_plan(cwd, pr_number)
+        return
+    if pr_number is not None and not pgenie.pr_is_merged(pr_number, cwd):
+        click.echo(f"PR #{pr_number} was closed without merging; nothing to promote.")
+        return
+    ws = _preview_workspace_client(profile)
+    promoted = pgenie.promote_spaces(cwd, ws)
+    url = pgenie.promote_instruction(cwd)
+    if url is not None:
+        click.echo(f"pin-bump PR: {url}")
+    if not promoted and url is None:
+        click.echo(
+            "nothing to promote: no declared Genie space files and the pinned instructions are current"
+        )
 
 
 def _show_deploy_state_status(

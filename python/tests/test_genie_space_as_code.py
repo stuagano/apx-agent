@@ -410,3 +410,99 @@ def test_cli_pull_plan_push_records_ids_per_workspace(tmp_path: Path, monkeypatc
     loaded = gs.load_config(path)
     assert loaded.deployments == {HOST: "s1", PROD: "new-space"}
     assert loaded.warehouse_id == "wh-dev"  # the override is not written back
+
+
+# --- preview copies: marker, delete, push_to_recorded (#1319) ---------------
+
+
+def test_preview_copy_title_marker_roundtrip() -> None:
+    copy_title = gs.preview_copy_title("Sales", "feature-x")
+    assert copy_title == "Sales [preview feature-x]"
+    assert gs.is_preview_copy_title(copy_title)
+    assert not gs.is_preview_copy_title("Sales")
+    assert not gs.is_preview_copy_title("Sales [preview feature-x")  # unterminated
+    assert not gs.is_preview_copy_title(None)
+
+
+def test_delete_trashes_a_preview_copy() -> None:
+    copy = _live("c1", _space(), title="Sales [preview feature-x]")
+    ws = _ws({"c1": copy})
+    assert gs.delete_space(ws, "c1") is True
+    ws.genie.trash_space.assert_called_once_with("c1")
+
+
+def test_delete_refuses_a_non_preview_title() -> None:
+    ws = _ws({"s1": _live("s1", _space())})  # main's space, title "Sales"
+    with pytest.raises(gs.GenieSpaceConfigError, match="refusing to delete"):
+        gs.delete_space(ws, "s1")
+    ws.genie.trash_space.assert_not_called()
+
+
+def test_delete_tolerates_not_found() -> None:
+    ws = _ws({})
+    assert gs.delete_space(ws, "gone") is False
+    ws.genie.trash_space.assert_not_called()
+
+
+def test_delete_tolerates_a_race_with_another_teardown() -> None:
+    copy = _live("c1", _space(), title="Sales [preview feature-x]")
+    ws = _ws({"c1": copy})
+    ws.genie.trash_space.side_effect = NotFound("already trashed")
+    assert gs.delete_space(ws, "c1") is False
+
+
+def test_push_to_recorded_updates_in_place() -> None:
+    changed = _space()
+    changed["config"]["sample_questions"][0]["question"] = ["Biggest customers?"]
+    ws = _ws({"s1": _live("s1", _space())})
+    result = gs.push_to_recorded(ws, _config(serialized_space=changed, deployments={HOST: "s1"}))
+    assert (result.action, result.space_id, result.matched_by) == ("update", "s1", "recorded id")
+    args, kwargs = ws.genie.update_space.call_args
+    assert args == ("s1",) and json.loads(kwargs["serialized_space"]) == changed
+    ws.genie.create_space.assert_not_called()  # promote never creates
+    ws.genie.trash_space.assert_not_called()  # and never deletes
+    ws.genie.list_spaces.assert_not_called()  # and never falls back to a title match
+
+
+def test_push_to_recorded_noop_and_dry_run_make_no_writes() -> None:
+    ws = _ws({"s1": _live("s1", _space())})
+    assert gs.push_to_recorded(ws, _config(deployments={HOST: "s1"})).action == "noop"
+    changed = _space()
+    changed["config"]["sample_questions"][0]["question"] = ["Biggest customers?"]
+    dry = _ws({"s1": _live("s1", _space())})
+    assert gs.push_to_recorded(dry, _config(serialized_space=changed, deployments={HOST: "s1"}), dry_run=True).action == "update"
+    for client in (ws, dry):
+        client.genie.update_space.assert_not_called()
+
+
+def test_push_to_recorded_fails_clearly_without_a_recorded_id() -> None:
+    ws = _ws({})
+    with pytest.raises(gs.GenieSpaceConfigError, match="no space id recorded for"):
+        gs.push_to_recorded(ws, _config())
+    ws.genie.list_spaces.assert_not_called()
+    ws.genie.create_space.assert_not_called()
+
+
+def test_push_to_recorded_fails_clearly_when_the_recorded_space_is_gone() -> None:
+    ws = _ws({})
+    with pytest.raises(gs.GenieSpaceConfigError, match="no longer exists"):
+        gs.push_to_recorded(ws, _config(deployments={HOST: "gone"}))
+    ws.genie.list_spaces.assert_not_called()
+
+
+def test_cli_delete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    copy = _live("c1", _space(), title="Sales [preview feature-x]")
+    ws = _ws({"c1": copy, "s1": _live("s1", _space())})
+    monkeypatch.setattr(gs, "_client", lambda profile: ws)
+    runner = CliRunner()
+
+    result = runner.invoke(main, ["resources", "genie-space", "delete", "s1"])
+    assert result.exit_code != 0
+    assert "refusing to delete" in result.output
+    ws.genie.trash_space.assert_not_called()  # main's space is never deleted
+
+    result = runner.invoke(main, ["resources", "genie-space", "delete", "c1"])
+    assert result.exit_code == 0 and "deleted c1" in result.output
+
+    result = runner.invoke(main, ["resources", "genie-space", "delete", "gone"])
+    assert result.exit_code == 0 and "already gone" in result.output

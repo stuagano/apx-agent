@@ -13,6 +13,13 @@ writer = "main.prompts.writer" # prompts:/main.prompts.writer/7
 Name-only values and ``@alias`` comments are not loaded. APX does not follow a
 live alias, and it does not edit the registry.
 
+Preview environments (#1319) can re-pin a deploy without touching the
+committed file: when the ``APX_PROMPT_PINS`` env var holds a JSON object
+mapping a binding key to an exact ``prompts:/catalog.schema.name/<version>``
+URI (set only by ``preview up`` on the preview app), that version is loaded
+instead of the committed pin. The override is still an exact numbered version
+of the same prompt — never an alias, never a different name.
+
 Every deploy path grants the app service principal ``USE SCHEMA``, ``EXECUTE``,
 ``CREATE FUNCTION``, and ``MANAGE`` on each bound prompt schema: ``agentbricks
 deploy`` grants upstream, and the Apps API paths (dedicated app and App Space)
@@ -21,6 +28,8 @@ grant after the app exists, re-granting only missing privileges.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -211,11 +220,71 @@ def load_prompt_uri(
     return _load_one(binding, loader if loader is not None else _default_loader)
 
 
+APX_PROMPT_PINS_ENV = "APX_PROMPT_PINS"
+"""Preview-only re-pin: JSON ``{<binding key>: "prompts:/catalog.schema.name/<version>"}``."""
+
+
+def _env_pin_overrides() -> dict[str, tuple[str, str, int]]:
+    """The ``APX_PROMPT_PINS`` re-pin map: key → (name, uri, version); ``{}`` when unset.
+
+    Every entry must be an exact ``prompts:/catalog.schema.name/<version>`` URI —
+    an alias or a malformed value is a ``PromptPinError``, never silently ignored.
+    """
+    raw = os.environ.get(APX_PROMPT_PINS_ENV)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise PromptPinError(f"{APX_PROMPT_PINS_ENV} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise PromptPinError(f"{APX_PROMPT_PINS_ENV} must be a JSON object of key to prompts:/ URI.")
+    overrides: dict[str, tuple[str, str, int]] = {}
+    for key, uri in data.items():
+        if not isinstance(key, str) or not isinstance(uri, str):
+            raise PromptPinError(f"{APX_PROMPT_PINS_ENV} keys and URIs must be strings.")
+        name = _suggest_name(uri)
+        if name is None:
+            raise PromptPinError(
+                f"{APX_PROMPT_PINS_ENV} entry {key}: {uri!r} is not an exact "
+                "prompts:/catalog.schema.name/<version> URI. APX pins numbered versions only, never an alias."
+            )
+        overrides[key] = (name, uri, int(uri.rsplit("/", 1)[1]))
+    return overrides
+
+
+def _with_env_override(binding: PromptBinding, overrides: dict[str, tuple[str, str, int]]) -> PromptBinding:
+    """Re-pin *binding* to the preview-registered version, same prompt name only."""
+    entry = overrides.get(binding.key)
+    if entry is None:
+        return binding
+    name, uri, version = entry
+    if name != binding.name:
+        raise PromptPinError(
+            f"{APX_PROMPT_PINS_ENV} entry {binding.key}: the override names {name} but the binding "
+            f"is {binding.name}; a preview re-pin only changes the version of the bound prompt."
+        )
+    return PromptBinding(key=binding.key, name=binding.name, uri=uri, version=version)
+
+
 def _pins(project_root: Path) -> list[PromptBinding]:
-    """Version-pinned bindings in key order. Name-only and alias bindings are dropped."""
+    """Version-pinned bindings in key order. Name-only and alias bindings are dropped.
+
+    The ``APX_PROMPT_PINS`` preview re-pin (exact versions of the same prompt,
+    never aliases) replaces the committed pin where set; an unknown key is an
+    error, not a silent skip.
+    """
     bindings = read_prompt_bindings(project_root)
     _raise_binding_errors(bindings)
     pins = [binding for binding in bindings if binding.uri is not None and binding.version is not None]
+    overrides = _env_pin_overrides()
+    unknown = set(overrides) - {binding.key for binding in pins}
+    if unknown:
+        raise PromptPinError(
+            f"{APX_PROMPT_PINS_ENV} names {sorted(unknown)} but no version-pinned binding has that key."
+        )
+    if overrides:
+        pins = [_with_env_override(binding, overrides) for binding in pins]
     return sorted(pins, key=lambda binding: binding.key)
 
 
