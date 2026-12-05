@@ -267,6 +267,11 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
     lakebase_check = check_lakebase_deprecated(cwd)
     if lakebase_check is not None:
         project.append(lakebase_check)
+    preview_lakebase_check = check_preview_lakebase(
+        cwd, auth_ok=auth.status is Status.OK, online=online,
+    )
+    if preview_lakebase_check is not None:
+        project.append(preview_lakebase_check)
     abac_check = check_abac_compute_floor(cwd, auth_ok=auth.status is Status.OK)
     if abac_check is not None:
         project.append(abac_check)
@@ -2092,6 +2097,69 @@ def check_lakebase_deprecated(cwd: Path) -> Check | None:
         return None
     return Check("Lakebase stores", Status.WARN,
                  f"{' and '.join(kinds)} type='lakebase' is deprecated", LAKEBASE_DEPRECATION)
+
+
+def check_preview_lakebase(cwd: Path, *, auth_ok: bool, online: bool) -> Check | None:
+    """Preview data-branch readiness for projects that declare Lakebase data (#1318).
+
+    Offline: WARN when the installed SDK has no postgres API (branches can't be
+    created) or when stores are declared without a named project. Online: probe
+    that the identity can read each declared Lakebase project — `preview up`
+    creates and `preview down` deletes branches as this identity, so a read
+    failure there fails the preview.
+    """
+    label = "Preview Lakebase branches"
+    import click  # noqa: PLC0415
+
+    from ._preview_lakebase import resolve_lakebase_targets  # noqa: PLC0415
+
+    try:
+        targets = resolve_lakebase_targets(cwd)
+    except (click.ClickException, ValueError, OSError):
+        return None  # a malformed [tool.apx] surface is reported by the config checks
+    if not targets.projects and not targets.stores_declared:
+        return None
+    from databricks.sdk import WorkspaceClient  # noqa: PLC0415
+
+    if not hasattr(WorkspaceClient, "postgres"):
+        return Check(
+            label, Status.WARN,
+            "the installed databricks-sdk has no postgres API; preview data branches are unavailable",
+            "Upgrade databricks-sdk in the project environment.",
+        )
+    if not targets.projects:
+        return Check(
+            label, Status.WARN,
+            "Lakebase stores declared but no Lakebase project named; previews get no data branch",
+            "Declare lakebase_instance resources or [tool.apx.preview] lakebase_projects.",
+        )
+    if not (online and auth_ok):
+        return Check(
+            label, Status.SKIP,
+            f"{len(targets.projects)} declared project(s) — skipped (offline or auth unavailable)", None,
+        )
+    try:
+        from ._defaults import _make_workspace_client  # noqa: PLC0415
+
+        ws = _make_workspace_client()
+        for project in targets.projects:
+            ws.postgres.get_project(name=f"projects/{project}")
+    except Exception as exc:  # any API failure means the preview would fail the same way
+        short = str(exc)[:120]
+        return Check(
+            label, Status.WARN,
+            f"identity cannot read the declared Lakebase project(s) ({short}); "
+            "preview up creates and preview down deletes branches as this identity",
+            "Grant the identity read access to the Lakebase project plus "
+            "branch create/delete, then rerun doctor.",
+        )
+    projects = ", ".join(targets.projects)
+    return Check(
+        label, Status.OK,
+        f"identity can read Lakebase project(s) {projects}; preview up/down "
+        "creates and deletes data branches as this identity",
+        None,
+    )
 
 
 def check_abac_compute_floor(cwd: Path, *, auth_ok: bool) -> Check | None:

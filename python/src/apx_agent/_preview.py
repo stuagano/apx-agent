@@ -234,26 +234,48 @@ class PreviewContext:
     pr: int | None
     bundle_target: str
     profile: str | None
+    cwd: Path
+    """The project directory — providers read local declarations from here."""
+    branch_ttl_seconds: int
+    """Resolved Lakebase data-branch TTL (``--branch-ttl`` > ``[tool.apx.preview]`` > default)."""
 
 
 class PreviewResourceProvider(Protocol):
     """Extension seam for stages 2-4: one isolated resource copy per preview.
 
     Providers run in list order. ``env`` contributes runtime env pairs to the
-    preview app, ``plan`` contributes one line to the ``--dry-run`` plan, and
-    ``up`` / ``down`` run after the app deploy / before the app teardown.
+    preview app and ``plan`` one line to the ``up --dry-run`` plan — both must
+    stay side-effect free, so ``--dry-run`` makes no workspace calls.
+    ``down_plan`` contributes one line to the ``down --dry-run`` plan.
+    ``prepare`` runs after the workspace client exists but before the app
+    rolls out: it creates what the app must start bound to and returns any
+    env pairs that depend on the created resource. ``up`` runs after the app
+    deploy and ``down`` after (or without) the app teardown; both receive the
+    workspace client.
     """
 
-    name: str
+    @property
+    def name(self) -> str: ...
 
     def env(self, ctx: PreviewContext) -> dict[str, str]: ...
 
     def plan(self, ctx: PreviewContext) -> str: ...
 
-    def up(self, ctx: PreviewContext) -> None: ...
+    def down_plan(self, ctx: PreviewContext) -> str: ...
 
-    def down(self, ctx: PreviewContext) -> None: ...
+    def prepare(self, ctx: PreviewContext, ws: Any) -> dict[str, str]: ...
+
+    def up(self, ctx: PreviewContext, ws: Any) -> None: ...
+
+    def down(self, ctx: PreviewContext, ws: Any) -> None: ...
 
 
-# Ordered registry; stages 2-4 append their providers here.
-PREVIEW_RESOURCE_PROVIDERS: list[PreviewResourceProvider] = []
+def _default_providers() -> list[PreviewResourceProvider]:
+    """The built-in providers, in run order; stages 3-4 append theirs here."""
+    from ._preview_lakebase import LAKEBASE_BRANCH_PROVIDER  # noqa: PLC0415
+
+    return [LAKEBASE_BRANCH_PROVIDER]
+
+
+# Ordered registry; stages 2-4 plug their providers in here.
+PREVIEW_RESOURCE_PROVIDERS: list[PreviewResourceProvider] = _default_providers()

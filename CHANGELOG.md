@@ -94,6 +94,33 @@ All notable changes to apx-agent. Format loosely follows
   offers `Apply these grants now? [y/N]`, and
   `apx-agent resources genie-grants --apply` runs the same statements as the
   invoking user, reporting each statement's outcome.
+- **Preview environments, stage 2: declared Lakebase data gets one
+  copy-on-write branch per preview, with a TTL (#1318).** When the project
+  declares Lakebase data — a `lakebase_instance` resource on a tool (read
+  statically from `agent.py`, never imported), `memory=` / `session=` stores
+  of `type = "lakebase"`, or an explicit `[tool.apx.preview]
+  lakebase_projects` list — `apx-agent preview up` creates a
+  `preview-<slug>` branch of each declared project's default branch *before*
+  the app rolls out, so the preview app starts already bound to it. The
+  branch id follows the app-name rules (at most 63 characters, lowercase
+  letters, digits and hyphens, stable hash suffix when truncated). Branches
+  expire: the TTL defaults to 24h, `[tool.apx.preview] branch_ttl` sets the
+  project default, `--branch-ttl` wins per run, and anything over the 30-day
+  platform maximum is rejected with the limit named. Re-running `preview up`
+  reuses the existing branch — never a second one — and refreshes its TTL.
+  Stores whose host is an env reference (`host = "${LAKEBASE_HOST}"`) are
+  rebound to the branch's read-write endpoint host through the preview env
+  injection; literal hosts are called out and keep pointing at the base
+  Lakebase. `preview down` deletes the branch, tolerates an already-deleted
+  one, still runs when the preview app is already gone (the stage-1 early
+  return no longer skips providers), and refuses a default or protected
+  branch; both `--dry-run` plans list the branch create/delete steps with no
+  postgres or other workspace calls. Projects with no declared Lakebase data
+  are untouched — no postgres API calls at all. `apx-agent doctor` gains a
+  check that warns when the installed SDK has no `postgres` API and, online,
+  probes that the identity can read each declared project. Docs:
+  `docs/deploy/preview-environments.md`, `docs/running/lakebase-recipe.md`.
+
 - **Per-branch preview environments, stage 1: `apx-agent preview up/down`
   deploy and remove a throwaway copy of the app per branch or pull request
   (#1317).** The preview app is named `pr-<n>` with `--pr`, otherwise
