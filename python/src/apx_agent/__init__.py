@@ -108,6 +108,9 @@ from .genie import (
 # Genie trace tagging — the BYO helper for direct Genie clients (#1323)
 from .genie_trace import GenieTurn, genie_span, tag_genie_message
 
+# Genie scorers for mlflow.genai.evaluate (#1323)
+from ._genie_scorers import genie_scorers
+
 # Databricks Sandbox tool factory
 from .sandbox import sandbox_tool
 
@@ -551,6 +554,7 @@ __all__ = [
     "GenieTurn",
     "genie_span",
     "tag_genie_message",
+    "genie_scorers",
     "sandbox_tool",
     "unity_gateway_mcp",
     "unity_gateway_mcp_url",
