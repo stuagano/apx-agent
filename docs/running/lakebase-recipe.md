@@ -273,6 +273,10 @@ A few notes:
 
 The same shape works for `LakebaseExampleStore` — swap principal for `agent_id` and use `ExampleFilter`.
 
+## Preview data branches
+
+When this recipe's stores back an agent that uses [preview environments](../deploy/preview-environments.md#lakebase-data-branches), each preview gets its own copy-on-write branch of the Lakebase project instead of sharing the base data: `apx-agent preview up` creates a `preview-<slug>` branch from the project's default branch (TTL `--branch-ttl`, default 24h, 30-day platform maximum) before the app rolls out, and `preview down` deletes it. Stores that read their host from an env reference (`host = "${LAKEBASE_HOST}"`, as everywhere in this recipe) are rebound to the branch's read-write endpoint host automatically; a literal host string keeps pointing at the base instance. Name the project with a `lakebase_instance` resource on a tool or `[tool.apx.preview] lakebase_projects` in `pyproject.toml`. The identity running the commands needs to read the project and create/delete branches in it — `apx-agent doctor` checks both.
+
 ## Cross-references
 
 - Python store source: [`python/src/apx_agent/_conversation_lakebase.py`](../../python/src/apx_agent/_conversation_lakebase.py), [`_memory_lakebase.py`](../../python/src/apx_agent/_memory_lakebase.py), [`_example_lakebase.py`](../../python/src/apx_agent/_example_lakebase.py)

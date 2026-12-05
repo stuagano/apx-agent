@@ -11529,6 +11529,11 @@ _PREVIEW_TARGET_OPT = click.option(
     help="Deployment environment label for deploy state and tracing (Apps API path).",
 )
 _PREVIEW_JSON_OPT = click.option("--json-output", is_flag=True, help="Emit a JSON summary.")
+_PREVIEW_BRANCH_TTL_OPT = click.option(
+    "--branch-ttl", default=None, metavar="DURATION",
+    help="Lakebase data-branch TTL (e.g. 36h, 2d; max 30d). Default: "
+         "[tool.apx.preview] branch_ttl, else 24h.",
+)
 _PREVIEW_DRY_RUN_OPT = click.option("--dry-run", is_flag=True, help="Print the plan; change nothing.")
 _PREVIEW_YES_OPT = click.option("--yes", "-y", "assume_yes", is_flag=True, help="Skip interactive confirmation.")
 
@@ -11543,6 +11548,7 @@ _PREVIEW_YES_OPT = click.option("--yes", "-y", "assume_yes", is_flag=True, help=
     help="Extra runtime env var for the preview app. Repeatable. APX_PREVIEW and "
          "APX_PREVIEW_BRANCH are reserved and set from the branch.",
 )
+@_PREVIEW_BRANCH_TTL_OPT
 @_PREVIEW_JSON_OPT
 @_PREVIEW_DRY_RUN_OPT
 @_PREVIEW_YES_OPT
@@ -11552,6 +11558,7 @@ def preview_up(
     profile: str | None,
     bundle_target: str,
     env_pairs: tuple[str, ...],
+    branch_ttl: str | None,
     json_output: bool,
     dry_run: bool,
     assume_yes: bool,
@@ -11562,10 +11569,14 @@ def preview_up(
     through the same code path as `agents deploy`, marked so `preview down`
     can tell it apart from an app it did not create. Managed memory and
     session stores are shared with the base deployment — no per-preview store
-    is created. The Agent Bricks (native) deploy path cannot rename apps and
-    is rejected before any workspace change.
+    is created. A project that declares Lakebase data gets one copy-on-write
+    data branch per preview (--branch-ttl, default 24h, max 30d), created
+    before the rollout so the app starts already bound to it. The Agent
+    Bricks (native) deploy path cannot rename apps and is rejected before any
+    workspace change.
     """
     from . import _preview as pv
+    from . import _preview_lakebase as lb
 
     cwd = Path.cwd()
 
@@ -11579,6 +11590,7 @@ def preview_up(
         ctx = pv.PreviewContext(
             base_app_name=route.base_app_name, app_name=names.app_name, slug=names.slug,
             branch=resolved_branch, pr=pr_number, bundle_target=bundle_target, profile=profile,
+            cwd=cwd, branch_ttl_seconds=lb.resolve_branch_ttl(branch_ttl, cwd),
         )
         provider_env: list[str] = []
         provider_steps: dict[str, str] = {}
@@ -11586,13 +11598,13 @@ def preview_up(
             for key, value in provider.env(ctx).items():
                 provider_env.append(f"{key}={value}")
             provider_steps[f"provider:{provider.name}"] = provider.plan(ctx)
-        full_env = pv.preview_env_pairs(names.slug, (*provider_env, *env_pairs))
+        static_env = pv.preview_env_pairs(names.slug, (*provider_env, *env_pairs))
         effective_target = pv.preview_target_name(names.slug) if route.path == "bundle" else bundle_target
 
         if dry_run:
             _emit_preview_up_plan(
                 route=route, names=names, branch=resolved_branch, pr_number=pr_number,
-                bundle_target=effective_target, full_env=full_env,
+                bundle_target=effective_target, full_env=static_env,
                 provider_steps=provider_steps, json_output=json_output,
             )
             return
@@ -11626,6 +11638,14 @@ def preview_up(
             log(f"# warning: {capacity}")
         log(f"# preview up: {route.base_app_name} -> {names.app_name} (path {route.path})")
 
+        # Providers create what the app must start bound to (e.g. the Lakebase
+        # data branch) before the rollout; their dependent env joins the deploy.
+        prepared_env: list[str] = []
+        for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+            for key, value in provider.prepare(ctx, ws).items():
+                prepared_env.append(f"{key}={value}")
+        full_env = pv.preview_env_pairs(names.slug, (*provider_env, *prepared_env, *env_pairs))
+
         if route.path == "apps_api":
             description = pv.preview_marker(names.slug)
             base_description = route.config.description if route.config is not None else None
@@ -11643,7 +11663,7 @@ def preview_up(
                 env_pairs=full_env, json_output=json_output, log=log,
             )
         for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
-            provider.up(ctx)
+            provider.up(ctx, ws)
 
 
 def _emit_preview_up_plan(
@@ -11726,11 +11746,13 @@ def preview_down(
 ) -> None:
     """Tear down the preview app for a branch or PR.
 
-    Idempotent: a missing app is a no-op. Only an app carrying the
+    Idempotent: a missing app is a no-op (provider resources such as the
+    Lakebase data branch are still torn down). Only an app carrying the
     [apx-preview …] description marker is deleted — an app `preview up` did
     not create is refused. Session and memory stores are preserved.
     """
     from . import _preview as pv
+    from . import _preview_lakebase as lb
     from ._agentbricks_deploy import cleanup_app_runtime
 
     cwd = Path.cwd()
@@ -11745,6 +11767,7 @@ def preview_down(
         ctx = pv.PreviewContext(
             base_app_name=route.base_app_name, app_name=names.app_name, slug=names.slug,
             branch=resolved_branch, pr=pr_number, bundle_target=bundle_target, profile=profile,
+            cwd=cwd, branch_ttl_seconds=lb.resolve_branch_ttl(None, cwd),
         )
         effective_target = pv.preview_target_name(names.slug) if route.path == "bundle" else bundle_target
 
@@ -11758,6 +11781,8 @@ def preview_down(
                           else f"databricks bundle destroy --target {effective_target} (throwaway target, restored after)",
                 "state": "clear deploy state (best-effort)",
             }
+            for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+                steps[f"provider:{provider.name}"] = provider.down_plan(ctx)
             payload = {
                 "plan": True, "preview": True, "action": "down",
                 "deployment_path": route.path, "app_name": names.app_name,
@@ -11792,6 +11817,10 @@ def preview_down(
                 delete_deploy_state(ws, names.app_name, effective_target)
             except Exception as exc:
                 log(f"# warning: could not clear deploy state ({exc})")
+            # The app may be gone while provider-owned resources (e.g. the
+            # Lakebase data branch) remain — tear those down too.
+            for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+                provider.down(ctx, ws)
             log(f"# nothing to do: no preview app {names.app_name}")
             if json_output:
                 click.echo(json.dumps({
@@ -11825,7 +11854,7 @@ def preview_down(
                     "App deletion failed after Runtime Store cleanup; retry teardown. Deploy state retained."
                 ) from exc
         for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
-            provider.down(ctx)
+            provider.down(ctx, ws)
         try:
             delete_deploy_state(ws, names.app_name, effective_target)
             log(f"# cleared deploy state: /Shared/apx-agent/{names.app_name}/_state/{effective_target}.json")

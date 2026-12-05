@@ -101,15 +101,76 @@ stores.
 Stage 1 does not isolate preview data inside those stores: managed memory
 namespaces are a config-level setting (not injectable per deploy), and the
 session store keys by conversation id with no prefix seam, so a preview
-shares memory and session scope with the base deployment. Treat previews as
-trusted test copies of the same agent, not as data-isolated sandboxes.
-Per-branch data isolation arrives with the later preview stages (Lakebase
-branches, Genie space copies, UC clones), which plug into the ordered
-`PREVIEW_RESOURCE_PROVIDERS` seam in `apx_agent._preview`.
+shares memory and session scope with the base deployment. Data declared in
+Lakebase *is* isolated per preview — see the next section. Further isolation
+(Genie space copies, UC clones) arrives with the later preview stages, which
+plug into the ordered `PREVIEW_RESOURCE_PROVIDERS` seam in
+`apx_agent._preview`.
 
 `preview up` warns during preflight when the derived name was truncated and —
 best-effort — when the workspace is near the managed-memory-store cap
 (doctor's existing capacity check covers the same ground for normal deploys).
+
+## Lakebase data branches
+
+A project that declares Lakebase data gets one **copy-on-write data branch**
+per preview, so the preview can write freely without touching the base
+deployment's data. The declaration forms are:
+
+- `lakebase_instance` resource specs on tools in `agent.py`
+  (`ResourceSpec("lakebase_instance", "<project>")`) — read statically, never
+  imported;
+- `memory=` / `session=` stores of `type = "lakebase"` on the agent (the
+  conversation store derives from `session=`);
+- an explicit `[tool.apx.preview] lakebase_projects = ["<project>", ...]`
+  list, which also names the project when the store declarations can't.
+
+With none of these present, `preview up` skips Lakebase silently (an
+informational plan/log line) and makes no postgres API calls. With Lakebase
+stores declared but no project named, the plan says so and points at
+`lakebase_projects` — apx never guesses a project.
+
+**Lifecycle.** `preview up` creates the branch *before* the app rolls out, so
+the app starts already bound to it. The branch id derives from the preview
+slug (`preview-<slug>`, at most 63 characters, lowercase letters, digits and
+hyphens, with the same stable-hash truncation rule as the app name), and the
+source is the project's default branch. Re-running `preview up` for the same
+branch reuses the existing data branch — never a second one — and refreshes
+its TTL. `preview down` deletes the branch: it tolerates an already-deleted
+branch, still runs when the preview app is already gone, and refuses to touch
+a default or protected branch. The TTL is only a backstop for forgotten
+previews.
+
+**TTL.** Branches expire. The default is **24h** (suited to CI); override per
+run with `--branch-ttl 36h` or per project:
+
+```toml
+[tool.apx.preview]
+branch_ttl = "36h"                # --branch-ttl wins when both are set
+lakebase_projects = ["orders-db"]
+```
+
+The Lakebase platform caps a branch TTL at **30 days**; anything longer
+(`--branch-ttl 31d`) is rejected up front with the limit named.
+
+**Binding.** Declared stores that read their host from an env reference
+(`host = "${LAKEBASE_HOST}"`) are re-pointed at the branch: `preview up`
+injects the branch's read-write endpoint host into that env var through the
+same env path as `APX_PREVIEW` (ahead of caller `--env` pairs). A store with a
+literal host string cannot be rebound — the plan and the run log call it out,
+and it keeps pointing at the base Lakebase.
+
+**Dry run.** `preview up --dry-run` prints the planned branch id, the source
+(the project's default branch), the TTL, and the env vars it will bind —
+still with no postgres or other workspace calls. `preview down --dry-run`
+lists the branch delete step.
+
+**Permissions.** The identity running `preview up` / `preview down` (your CLI
+profile locally, the CI service principal in the workflow) must be able to
+read the Lakebase project and to create and delete branches in it, and the
+preview app's service principal keeps its usual Lakebase access. `apx-agent
+doctor` reports this: it warns when the installed SDK has no `postgres` API
+and, when online, probes that the identity can read each declared project.
 
 ## CI: the preview-env.yml workflow
 
@@ -136,8 +197,9 @@ and set the secrets.
 
 ## Out of scope (later stages)
 
-- Lakebase copy-on-write data branches, Genie space copies and promotion on
-  merge, and Unity Catalog schema clones.
-- Promoting anything on merge.
-- Automatic cleanup of stale previews beyond `preview down` (a sweep command
-  can follow).
+- Genie space copies and promotion on merge, and Unity Catalog schema clones.
+- Promoting anything on merge — preview data is never promoted.
+- Migrating data between Lakebase branches; a preview branch starts as a
+  copy-on-write fork of the default branch and is deleted, never merged back.
+- Automatic cleanup of stale previews beyond `preview down` and the branch
+  TTL (a sweep command can follow).
