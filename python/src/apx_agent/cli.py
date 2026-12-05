@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, cast
 import click
 
 if TYPE_CHECKING:
+    from . import _handoff, _handoff_compare
     from ._apps_authorization import (
         AppDependency,
         AppFamilyPermissions,
