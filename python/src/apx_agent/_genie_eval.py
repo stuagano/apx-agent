@@ -119,7 +119,7 @@ def evaluate_genie_space(
         return _turn_payload(ws, space_id, text)
 
     eval_scorers = scorers if scorers is not None else _genie_scorers(ws, explain=explain)
-    return mlflow.genai.evaluate(data=rows, predict_fn=predict, scorers=eval_scorers)
+    return mlflow.genai.evaluate(data=rows, predict_fn=predict, scorers=eval_scorers)  # type: ignore[attr-defined]
 
 
 def _genie_scorers(ws: Any, *, explain: bool) -> list[Any]:
