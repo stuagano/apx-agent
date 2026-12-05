@@ -2,10 +2,14 @@
 
 A project that declares Genie spaces as code (``[tool.apx.preview]
 genie_spaces = ["genie/sales.yml", ...]``) gets one copy per declared file for
-each preview, titled ``<title> [preview <slug>]`` and carrying the same
-``serialized_space`` — main's tables, until stage 4 clones them. The committed
-file and its ``deployments`` are never touched, and re-running ``preview up``
-reuses the copy found by that exact title.
+each preview, titled ``<title> [preview <slug>]`` and carrying the file's
+``serialized_space``. When the UC clone provider cloned the declared tables
+(``preview up --clone-tables``, stage 4), the copy's data sources — tables and
+metric views — are rewritten to the clones before the copy is created, and a
+reused copy is updated in place when its sources differ from the clone map;
+tables that were skipped or failed to clone keep main's identifier. The
+committed file and its ``deployments`` are never touched, and re-running
+``preview up`` reuses the copy found by that exact title.
 
 The preview app is bound to the copies, never to main:
 
@@ -37,6 +41,7 @@ and never touches preview data.
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -121,13 +126,87 @@ class _CopyOutcome:
     created: bool
 
 
-def _resolve_copies(ctx: PreviewContext, ws: Any, *, create: bool) -> list[_CopyOutcome]:
+def rewrite_data_sources(serialized_space: dict[str, Any], table_map: dict[str, str]) -> dict[str, Any]:
+    """Deep-copy *serialized_space* with ``data_sources`` identifiers remapped to the clones.
+
+    ``tables`` and ``metric_views`` identifiers found in *table_map* (main →
+    clone) are replaced; every other field — instructions, join specs,
+    volumes — is kept. An identifier missing from the map (a table that was
+    skipped or failed to clone) keeps main's name.
+    """
+    rewritten = copy.deepcopy(serialized_space)
+    if not table_map:
+        return rewritten
+    sources = rewritten.get("data_sources")
+    if not isinstance(sources, dict):
+        return rewritten
+    for kind in ("tables", "metric_views"):
+        items = sources.get(kind)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            identifier = item.get("identifier")
+            if isinstance(identifier, str) and identifier in table_map:
+                item["identifier"] = table_map[identifier]
+    return rewritten
+
+
+def _refresh_copy_sources(ws: Any, copy_id: str, table_map: dict[str, str]) -> None:
+    """Update a reused copy in place when its data sources differ from the clone map.
+
+    Only the copy is ever updated — main's recorded space never is. Rewriting
+    the copy's own document through the map is a fixed point: once every
+    mapped identifier points at its clone, later runs make no update.
+    """
+    live = ws.genie.get_space(copy_id, include_serialized_space=True)
+    current: Any = None
+    if live.serialized_space:
+        try:
+            current = json.loads(live.serialized_space)
+        except ValueError:
+            current = None
+    if not isinstance(current, dict):
+        click.echo(
+            f"# genie: copy {copy_id} returned no readable serialized_space; "
+            "its data sources stay as they are",
+            err=True,
+        )
+        return
+    rewritten = rewrite_data_sources(current, table_map)
+    if rewritten == current:
+        return
+    ws.genie.update_space(
+        copy_id,
+        title=live.title,
+        description=live.description,
+        warehouse_id=live.warehouse_id,
+        serialized_space=json.dumps(rewritten),
+    )
+    click.echo(
+        f"# genie: updated copy {copy_id} in place — its data sources now read the preview's UC clones",
+        err=True,
+    )
+
+
+def _resolve_copies(
+    ctx: PreviewContext,
+    ws: Any,
+    *,
+    create: bool,
+    table_map: dict[str, str] | None = None,
+) -> list[_CopyOutcome]:
     """Find (or, in ``prepare``, create) the preview copy of each declared file.
 
     Reuse is keyed on the exact preview title, so a re-run never creates a
-    second copy and main's recorded space is never updated. The copy keeps the
-    file's ``serialized_space`` — main's data sources until stage 4.
+    second copy and main's recorded space is never updated. *table_map* is the
+    UC clone provider's main→clone map (stage 4): a created copy's data
+    sources are rewritten through it, and a reused copy is updated in place
+    when its sources differ — both in ``prepare`` only (``create=True``);
+    ``up`` reads the copies without touching them.
     """
+    remap = table_map if table_map is not None else {}
     outcomes: list[_CopyOutcome] = []
     host = workspace_host(ws)
     for path in resolve_genie_space_files(ctx.cwd):
@@ -137,10 +216,12 @@ def _resolve_copies(ctx: PreviewContext, ws: Any, *, create: bool) -> list[_Copy
         if existing:
             copy_id, created = existing[0], False
             click.echo(f"# genie: reusing copy {copy_id} ({copy_title!r})", err=True)
+            if create and remap:
+                _refresh_copy_sources(ws, copy_id, remap)
         elif create:
             created_space = ws.genie.create_space(
                 warehouse_id=config.warehouse_id,
-                serialized_space=json.dumps(config.serialized_space),
+                serialized_space=json.dumps(rewrite_data_sources(config.serialized_space, remap)),
                 title=copy_title,
                 description=config.description,
                 parent_path=config.parent_path,
@@ -445,8 +526,10 @@ class GenieCopyProvider:
                 config = _load_declared(path)
                 parts.append(
                     f"get-or-create copy {preview_copy_title(config.title, ctx.slug)!r} of {config.title!r} "
-                    "(same serialized_space — main's tables until stage 4; the file and its deployments "
-                    "stay unchanged; the copy is reused on re-up)"
+                    "(the file's serialized_space, with data sources rewritten to the preview's UC "
+                    "clones when --clone-tables cloned them — main's tables otherwise; the file and "
+                    "its deployments stay unchanged; the copy is reused on re-up and its sources "
+                    "updated in place when the clone map changed)"
                 )
             parts.append(
                 f"bind {GENIE_SPACE_OVERRIDES_ENV}=<main id → copy id> for the genie factories, and stage "
@@ -478,11 +561,17 @@ class GenieCopyProvider:
         """Create/reuse the copies and register the prompt pin; return the bind env.
 
         Runs after the workspace client exists — never during ``--dry-run`` —
-        so the preview app starts already bound to the copies.
+        so the preview app starts already bound to the copies. The UC clone
+        provider runs earlier in provider order, so its main→clone map is read
+        from ``ctx.handoff`` here and the copies' data sources are rewritten
+        to the clones (a reused copy is updated in place when they differ).
         """
+        from ._preview import UC_TABLE_MAP_HANDOFF_KEY  # noqa: PLC0415
+
         env: dict[str, str] = {}
         if resolve_genie_space_files(ctx.cwd):
-            overrides = _overrides(_resolve_copies(ctx, ws, create=True))
+            table_map = ctx.handoff.get(UC_TABLE_MAP_HANDOFF_KEY)
+            overrides = _overrides(_resolve_copies(ctx, ws, create=True, table_map=table_map))
             if overrides:
                 env[GENIE_SPACE_OVERRIDES_ENV] = json.dumps(overrides, sort_keys=True)
         env.update(prepare_prompt_override(ctx.cwd))

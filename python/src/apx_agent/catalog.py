@@ -5,8 +5,10 @@ so that ``UserClientDependency`` is resolved eagerly and ``get_type_hints()`` in
 _inspection.py sees the real Annotated[...] type, not a string.
 """
 
+import json
 import logging
 import math
+import os
 import re
 from typing import Any
 
@@ -16,6 +18,37 @@ from ._errors import ToolError
 from ._sql import run_sql, sql_str_literal
 
 logger = logging.getLogger(__name__)
+
+UC_TABLE_OVERRIDES_ENV = "APX_UC_TABLE_OVERRIDES"
+"""Preview rebind map (#1320): JSON ``{<main table>: <clone table>}``; preview apps only."""
+
+
+def apply_table_override(identifier: str) -> str:
+    """Rebind a table identifier to its preview clone when running inside a preview app.
+
+    ``preview up --clone-tables`` injects ``APX_UC_TABLE_OVERRIDES`` into the
+    preview app's env; a tool that builds SQL from a hard-coded three-level
+    name calls this so the preview reads the clone instead of main::
+
+        from apx_agent.catalog import apply_table_override
+
+        def top_orders(ws: Dependencies.Workspace) -> list[dict]:
+            return run_sql(ws, f"SELECT * FROM {apply_table_override('main.sales.orders')} LIMIT 10")
+
+    Outside a preview the var is unset and the identifier passes through. A
+    malformed map changes nothing — this never raises.
+    """
+    raw = os.environ.get(UC_TABLE_OVERRIDES_ENV)
+    if not raw:
+        return identifier
+    try:
+        mapping = json.loads(raw)
+    except ValueError:
+        return identifier
+    if not isinstance(mapping, dict):
+        return identifier
+    override = mapping.get(identifier)
+    return override if isinstance(override, str) and override else identifier
 
 # A plain finite decimal literal: optional sign, digits, optional fraction and
 # exponent. Deliberately excludes ``nan``/``inf`` and Python underscore/hex forms

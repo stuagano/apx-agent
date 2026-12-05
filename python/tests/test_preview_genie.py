@@ -207,9 +207,9 @@ def _no_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_provider_is_registered_after_lakebase() -> None:
+def test_provider_registry_order_prepares_uc_before_genie() -> None:
     names = [provider.name for provider in pv.PREVIEW_RESOURCE_PROVIDERS]
-    assert names == ["lakebase-branch", "genie-spaces"]
+    assert names == ["lakebase-branch", "uc-clones", "genie-spaces"]
 
 
 def test_resolve_files_reads_the_preview_table(tmp_path: Path) -> None:
@@ -241,7 +241,9 @@ def test_plan_covers_copies_bind_grants_and_prompts(tmp_path: Path) -> None:
     _project(tmp_path, prompt_pin=True)
     plan = _PROVIDER.plan(_ctx(tmp_path))
     assert "Sales [preview feature-x]" in plan
-    assert "main's tables until stage 4" in plan
+    assert "rewritten to the preview's UC clones when --clone-tables cloned them" in plan
+    assert "main's tables otherwise" in plan
+    assert "updated in place when the clone map changed" in plan
     assert "deployments" in plan  # the file and its deployments stay unchanged
     assert "reused on re-up" in plan
     assert GENIE_SPACE_OVERRIDES_ENV in plan
@@ -278,7 +280,7 @@ def test_prepare_creates_one_copy_and_returns_the_bind_env(tmp_path: Path) -> No
     create = ws.genie.create_space.call_args.kwargs
     assert create["title"] == "Sales [preview feature-x]"
     assert create["warehouse_id"] == "wh-1"
-    assert json.loads(create["serialized_space"]) == _space()  # main's tables until stage 4
+    assert json.loads(create["serialized_space"]) == _space()  # no clone map: main's identifiers stay
     assert json.loads(env[GENIE_SPACE_OVERRIDES_ENV]) == {MAIN_ID: COPY_ID}
     ws.genie.update_space.assert_not_called()  # main's recorded space is never updated
     assert (tmp_path / "genie" / "sales.yml").read_bytes() == before  # committed YAML unchanged
