@@ -6,6 +6,35 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Genie calls are tagged in traces, and real Genie turns can be harvested
+  into eval datasets and scored with Genie scorers (#1323).** Every Genie
+  Conversation API call — the `genie_tool` / `genie_query_tool` /
+  `genie_agent_tool` factories, `genie_one_tool`, and `agent.toml`
+  `genie_agent` bindings — now stamps the documented `apx.genie.*` attributes
+  on the calling span (space, conversation and message IDs, mode, status,
+  outcome class, generated SQL, statement ID, result shape, latency, error)
+  and the `apx.genie.space_ids` / `apx.genie.turns` tags on the trace, so a
+  metadata-only `search_traces` finds Genie turns. Row values are never
+  recorded; string literals in generated SQL are masked by default
+  (`APX_GENIE_SQL_TRACE=full|redacted|off`); tagging never raises into a
+  request and is a no-op without MLflow. The public `apx_agent.genie_trace`
+  module (`genie_span` + `tag_genie_message`) tags direct Genie calls in any
+  framework — LangGraph, an OpenAI-style function tool, plain Python —
+  without wrapping any client. `apx-agent eval dataset add NAME --from-traces
+  --genie` harvests real turns (selected by the trace tags, or by Genie span
+  names for older traces, narrowed with `--space-id` / `--filter`) into an
+  eval dataset: one record per turn with the question, masked SQL, result
+  shape, outcome class, and mapped human feedback; records dedupe on the
+  normalized question plus space ID so re-runs are idempotent; questions are
+  scrubbed of obvious personal data (`--no-scrub` opts out) and the command
+  prints a seen/deduped/scrubbed/skipped summary. A `genie_scorers()` bundle
+  adds four plain `mlflow.genai` scorers — SQL executes (with an opt-in
+  EXPLAIN re-check), result matches, declared tables only (via the space
+  reader), and outcome class — run against an agent with `apx-agent eval run
+  --genie-scorers`, or against a space directly with `apx-agent eval
+  genie-space SPACE_ID DATASET`, which asks each question as the invoking
+  user and surfaces the Genie access findings when the caller cannot run the
+  space. Docs: `docs/evaluate/genie.md`.
 - **Doctor proves Genie access for the runtime identity, and Apps API deploy
   grants the space-run and warehouse-use permissions (#1315).** Online
   `apx-agent doctor` now checks every statically declared Genie space —

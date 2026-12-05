@@ -6470,6 +6470,12 @@ def _record_scored_dataset(result: Any, evalset: str, dataset: Any) -> None:
          "'databricks:/databricks-claude-sonnet-4-6') to use a Databricks/Anthropic "
          "judge instead. Only used for in-process eval.",
 )
+@click.option(
+    "--genie-scorers", is_flag=True,
+    help="Score with the Genie scorer bundle (SQL executes, result matches, declared "
+         "tables only, outcome class) instead of the default judge scorers. Reads the "
+         "turn from the run trace's apx.genie.* attributes; --judge-model is ignored.",
+)
 def eval_cmd(
     evalset: str,
     fixtures: bool,
@@ -6482,6 +6488,7 @@ def eval_cmd(
     user_token: str | None,
     experiment: str | None,
     judge_model: str | None,
+    genie_scorers: bool,
 ) -> None:
     """Evaluate your agent against EVALSET.
 
@@ -6498,6 +6505,7 @@ def eval_cmd(
             "--endpoint-url": endpoint_url, "--experiment": experiment,
             "--judge-model": judge_model, "--user-token": user_token,
             "--token": token, "--profile": profile,
+            "--genie-scorers": genie_scorers or None,
         }
         offenders = [flag for flag, value in live_options.items() if value is not None]
         if click.get_current_context().get_parameter_source("stream") == click.core.ParameterSource.COMMANDLINE:
@@ -6561,6 +6569,12 @@ def eval_cmd(
             config = _with_agent_settings(config, project.parent)
     effective_experiment = experiment or config.get("experiment")
 
+    scorers = None
+    if genie_scorers:
+        from ._genie_scorers import genie_scorers as _genie_bundle
+
+        scorers = _genie_bundle()
+
     if endpoint_url:
         from apx_agent import eval_against_endpoint
 
@@ -6571,6 +6585,7 @@ def eval_cmd(
                 token=token,
                 profile=profile,
                 stream=stream,
+                scorers=scorers,
                 experiment=effective_experiment,
             )
         except RuntimeError as e:
@@ -6614,6 +6629,7 @@ def eval_cmd(
         agent,
         model=effective_model,
         evalset=data,
+        scorers=scorers,
         judge_model=judge_model,
         user_token=user_token,
         experiment=effective_experiment,
@@ -6758,17 +6774,26 @@ def eval_dataset_group() -> None:
 @click.option("--max-results", type=int, default=None, help="Most traces to read for --from-traces.")
 @click.option("--labeled", is_flag=True, help="With --from-traces, keep only traces with a human (SME) assessment.")
 @click.option(
+    "--genie", "genie", is_flag=True,
+    help="With --from-traces, harvest Genie turns (one record per turn: question, space, masked SQL, "
+         "result shape, outcome, feedback) instead of whole traces.",
+)
+@click.option("--space-id", default=None, help="With --genie, keep only turns from this Genie space.")
+@click.option("--scrub/--no-scrub", default=True, help="With --genie, scrub emails, phone numbers and long digit runs from questions (default on).")
+@click.option(
     "--experiment", default=None,
     help="MLflow experiment name/path or id. The dataset is created in it and --from-traces reads it. "
          "Falls back to experiment in [tool.apx].",
 )
 def eval_dataset_add_cmd(name: str, evalsets: tuple[str, ...], from_traces: bool, filter_string: str | None,
-                         max_results: int | None, labeled: bool, experiment: str | None) -> None:
+                         max_results: int | None, labeled: bool, genie: bool, space_id: str | None,
+                         scrub: bool, experiment: str | None) -> None:
     """Create or update eval dataset NAME (catalog.schema.table) from EVALSETS and traces.
 
     EVALSETS are JSON/JSONL eval files in the `eval run` format. Records with
     the same inputs merge into one; the dataset is created when it does not
-    exist.
+    exist. With --from-traces --genie, Genie turns are harvested from the
+    experiment's traces (see docs/running/eval-datasets.md).
     """
     from ._eval_datasets import (
         EvalDatasetError,
@@ -6781,6 +6806,12 @@ def eval_dataset_add_cmd(name: str, evalsets: tuple[str, ...], from_traces: bool
 
     if not is_dataset_name(name):
         raise click.BadParameter(f"{name} is not a catalog.schema.table name.", param_hint="NAME")
+    if genie and not from_traces:
+        raise click.UsageError("--genie needs --from-traces.")
+    if (space_id or not scrub) and not genie:
+        raise click.UsageError("--space-id and --no-scrub need --genie.")
+    if genie and labeled:
+        raise click.UsageError("--genie already maps human feedback; --labeled only applies to whole-trace harvest.")
     if not evalsets and not from_traces:
         raise click.UsageError("Pass at least one EVALSET file or --from-traces.")
     if (filter_string or max_results or labeled) and not from_traces:
@@ -6798,7 +6829,25 @@ def eval_dataset_add_cmd(name: str, evalsets: tuple[str, ...], from_traces: bool
             rows = eval_rows_from_file(Path(evalset))
             add_eval_records(name, rows, experiment_id=experiment_id)
             click.echo(f"Merged {len(rows)} records from {evalset} into {name}.")
-        if from_traces:
+        if from_traces and genie:
+            from ._genie_harvest import genie_turns_for_dataset
+
+            harvest = genie_turns_for_dataset(
+                str(experiment_id), filter_string=filter_string, max_results=max_results,
+                space_id=space_id, scrub=scrub,
+            )
+            if not harvest.records:
+                raise click.ClickException(
+                    f"No Genie turns matched in experiment {effective_experiment}; nothing added."
+                )
+            add_eval_records(name, harvest.records, experiment_id=experiment_id)
+            s = harvest.summary
+            click.echo(
+                f"Genie harvest: {s.traces_seen} traces, {s.turns_seen} turns seen; "
+                f"{s.records} records ({s.deduped} deduped), {s.scrubbed} scrubbed, {s.skipped} skipped."
+            )
+            click.echo(f"Merged {len(harvest.records)} records from experiment {effective_experiment} into {name}.")
+        elif from_traces:
             traces = traces_for_dataset(
                 str(experiment_id), filter_string=filter_string, max_results=max_results, labeled=labeled,
             )
@@ -6809,6 +6858,59 @@ def eval_dataset_add_cmd(name: str, evalsets: tuple[str, ...], from_traces: bool
     except EvalDatasetError as e:
         raise click.ClickException(str(e)) from e
     click.echo(f"Score it with: apx-agent eval run {name}")
+
+
+@eval_group.command("genie-space")
+@click.argument("space_id")
+@click.argument("dataset")
+@click.option(
+    "--experiment", default=None,
+    help="MLflow experiment name/path. Falls back to experiment in [tool.apx].",
+)
+@click.option("--max-turns", type=int, default=None, help="Score at most this many dataset records.")
+@click.option(
+    "--explain", is_flag=True,
+    help="Also EXPLAIN each generated SQL on the space's warehouse (needs full SQL recorded).",
+)
+def eval_genie_space_cmd(space_id: str, dataset: str, experiment: str | None,
+                         max_turns: int | None, explain: bool) -> None:
+    """Score a Genie space against DATASET directly, as the invoking user.
+
+    DATASET is a local eval file or the catalog.schema.table name of a Unity
+    Catalog eval dataset — for example one harvested with
+    `eval dataset add --from-traces --genie`. Each record's question is asked
+    through the Conversation API with no agent in the loop, and the answers
+    are scored with the Genie scorer bundle. The run is tagged with the
+    dataset it scored (apx.eval_dataset.*).
+    """
+    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
+    from ._genie_eval import GenieEvalError, evaluate_genie_space
+
+    path = Path(dataset)
+    data: Any
+    managed: Any = None
+    if path.exists():
+        data = eval_rows_from_file(path)
+    elif is_dataset_name(dataset):
+        try:
+            managed = get_eval_dataset(dataset)
+        except EvalDatasetError as e:
+            raise click.ClickException(str(e)) from e
+        data = managed
+    else:
+        raise click.BadParameter(
+            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
+            param_hint="DATASET",
+        )
+    effective_experiment = experiment or _read_apx_agent_config().get("experiment")
+    try:
+        result = evaluate_genie_space(
+            space_id, data, experiment=effective_experiment, max_turns=max_turns, explain=explain,
+        )
+    except GenieEvalError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"Eval complete. Result: {result}")
+    _record_scored_dataset(result, dataset, managed)
 
 
 @eval_group.command("sweep")

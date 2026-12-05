@@ -191,6 +191,28 @@ class AuditAttrs:
     INVOCATION_ID = "apx.invocation.id"
     RECOVERY = "apx.recovery"  # "true" on a resumed attempt, "false" on the first
 
+    # Genie Conversation API calls (issue #1323). Stamped on the calling span
+    # by the genie tools, the agent.toml genie_agent bindings, and the BYO
+    # apx_agent.genie_trace helper. Row values are never recorded: SQL has
+    # string literals masked by default (APX_GENIE_SQL_TRACE), and the result
+    # shape is column names and a row count only. GENIE_TRACE_* are trace
+    # tags, not span attributes: a metadata-only search_traces reads them,
+    # which is how the eval harvest finds Genie traces.
+    GENIE_SPACE_ID = "apx.genie.space_id"
+    GENIE_CONVERSATION_ID = "apx.genie.conversation_id"
+    GENIE_MESSAGE_ID = "apx.genie.message_id"
+    GENIE_MODE = "apx.genie.mode"  # chat | agent | binding
+    GENIE_STATUS = "apx.genie.status"  # final message status, or a timeout marker
+    GENIE_OUTCOME = "apx.genie.outcome"  # answered | clarification | error
+    GENIE_SQL = "apx.genie.sql"  # generated SQL, literals masked, truncated
+    GENIE_STATEMENT_ID = "apx.genie.statement_id"
+    GENIE_ROW_COUNT = "apx.genie.row_count"
+    GENIE_COLUMNS = "apx.genie.columns"  # comma-joined column names, never values
+    GENIE_LATENCY_MS = "apx.genie.latency_ms"
+    GENIE_ERROR = "apx.genie.error"  # error class and short message
+    GENIE_TRACE_SPACE_IDS = "apx.genie.space_ids"  # trace tag, comma-joined
+    GENIE_TRACE_TURNS = "apx.genie.turns"  # trace tag, per-trace turn count
+
 
 # ---------------------------------------------------------------------------
 # Short kwarg → standard key mapping

@@ -75,6 +75,7 @@
 ## Evaluate
 
 - [evaluate/overview.md](evaluate/overview.md) — MLflow evaluation, `apx-agent eval`, LLM-as-judge, `eval chain`
+- [evaluate/genie.md](evaluate/genie.md) — Genie trace attributes, harvesting real Genie turns into eval datasets, Genie scorers, direct-space scoring
 
 ## Loops
 

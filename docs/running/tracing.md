@@ -134,6 +134,51 @@ Every framework-emitted span carries a stable set of `apx.*` attributes. These a
 | `apx.tool.output_size` | `len()` of the return value |
 | `apx.tool.duration_ms` | Wall-clock time for the tool call |
 
+### Genie calls
+
+Every Genie Conversation API call — the `genie_tool` / `genie_query_tool` /
+`genie_agent_tool` factories, `genie_one_tool`, `agent.toml` `genie_agent`
+bindings, and calls tagged with the BYO helper
+([Genie traces and evals](../evaluate/genie.md)) — carries these attributes
+on the calling span. Row values are never recorded: the result shape is
+column names and a row count, and generated SQL has string literals masked by
+default (`APX_GENIE_SQL_TRACE`: `redacted` default, `full`, `off`; truncated
+to 4000 characters). Tagging never raises into a request and is a no-op
+without MLflow or an active span.
+
+| Attribute | Value |
+|---|---|
+| `apx.genie.space_id` | The Genie space ID (absent for Genie One) |
+| `apx.genie.conversation_id` | Conversation ID |
+| `apx.genie.message_id` | Message ID (chat and binding modes) |
+| `apx.genie.mode` | `chat` \| `agent` \| `binding` (the call surface; Genie One is `binding` with no space ID) |
+| `apx.genie.status` | Final message status (`COMPLETED`, `FAILED`, …) or the `TIMED_OUT` marker |
+| `apx.genie.outcome` | `answered` \| `clarification` \| `error`, derived from the attachments and status |
+| `apx.genie.sql` | Generated SQL, literals masked by default, truncated |
+| `apx.genie.statement_id` | Statement execution ID of the query result, when there is one |
+| `apx.genie.row_count` | Rows returned (recorded where the call surface reads the result or its metadata) |
+| `apx.genie.columns` | Comma-joined column names, never values (recorded where the result is read) |
+| `apx.genie.latency_ms` | Wall-clock time of the call |
+| `apx.genie.error` | Error class and short message, when the call failed |
+
+Two trace tags make Genie traces findable with a metadata-only
+`search_traces(include_spans=False)` — this is what the
+[eval harvest](../evaluate/genie.md#harvest-real-turns-into-a-dataset)
+selects on:
+
+| Trace tag | Value |
+|---|---|
+| `apx.genie.space_ids` | Comma-joined space IDs the trace's Genie calls used |
+| `apx.genie.turns` | Number of Genie turns tagged on the trace (per serving process) |
+
+`agent.toml` `genie_agent` bindings tag the fields AgentKit's
+`<id>_ask` / `<id>_poll` / `<id>_query_result` results actually return:
+`ask`/`poll` carry the message (status, attachments, IDs — SQL from the query
+attachment, row count from its metadata when present), `query_result` carries
+columns, a total row count and the statement status — never its rows. Fields
+AgentKit does not return (for example latency inside the message) are simply
+not set.
+
 ### Model calls
 | Attribute | Value |
 |---|---|

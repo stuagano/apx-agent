@@ -50,6 +50,25 @@ The `trace` column carries each trace's inputs. Its expectation assessments
 cases an SME has reviewed. The traces are read with their spans, so the
 workspace's trace store must be reachable from where you run the command.
 
+## Harvest Genie turns
+
+With `--genie`, the same command harvests real Genie turns instead of whole
+traces — one record per turn: the question and space ID as inputs, the masked
+generated SQL, the result shape (column names and row count, never row
+values), the outcome class, and mapped human feedback as expectations:
+
+```bash
+apx-agent eval dataset add main.evals.genie --from-traces --genie \
+  --space-id abc123 --experiment /Users/you@example.com/agents/sales
+```
+
+Records dedupe on the normalized question plus space ID, questions are
+scrubbed of obvious personal data (`--no-scrub` opts out), and the command
+prints a seen/deduped/scrubbed/skipped summary. Score the dataset with
+`eval run main.evals.genie --genie-scorers`, or score the space directly with
+`eval genie-space`. Details:
+[Genie traces and evals](../evaluate/genie.md).
+
 `--experiment` takes an experiment path or id and falls back to `experiment`
 in `[tool.apx]`. A new dataset is linked to that experiment. `--from-traces`
 reads traces from it.

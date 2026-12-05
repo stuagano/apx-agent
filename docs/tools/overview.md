@@ -322,6 +322,16 @@ Use the two volume tools for different jobs:
   with `ai_parse_document` and `ai_extract` on your SQL warehouse. Use it when
   you need typed fields, not a cited report.
 
+### Genie traces and evals
+
+Every Genie call these tools make (and `agent.toml` `genie_agent` bindings)
+carries the documented `apx.genie.*` trace attributes — space, conversation,
+status, outcome, masked SQL, result shape — and real turns can be harvested
+into an eval dataset and scored with Genie scorers. A BYO helper tags direct
+Genie calls in any framework. See
+[Genie traces and evals](../evaluate/genie.md) and the
+[trace schema](../running/tracing.md#genie-calls).
+
 ### Genie access — what the runtime identity needs
 
 `apx-agent doctor --online` proves the access each Genie space needs, per
