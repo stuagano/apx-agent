@@ -11536,6 +11536,25 @@ _PREVIEW_BRANCH_TTL_OPT = click.option(
 )
 _PREVIEW_DRY_RUN_OPT = click.option("--dry-run", is_flag=True, help="Print the plan; change nothing.")
 _PREVIEW_YES_OPT = click.option("--yes", "-y", "assume_yes", is_flag=True, help="Skip interactive confirmation.")
+_PREVIEW_CLONE_TABLES_OPT = click.option(
+    "--clone-tables", is_flag=True, default=False,
+    help="Clone the declared UC tables into a per-preview schema (<schema>__<slug>) and bind "
+         "the preview app to the clones. Default: [tool.apx.preview] clone_tables, else off.",
+)
+_PREVIEW_CLONE_MODE_OPT = click.option(
+    "--clone-mode", type=click.Choice(["shallow", "deep"]), default="shallow", show_default=True,
+    help="CREATE TABLE ... CLONE variant. Deep copies the data; over the "
+         "[tool.apx.preview] deep_clone_confirm_bytes threshold it needs --yes.",
+)
+_PREVIEW_STRICT_OPT = click.option(
+    "--strict", is_flag=True, default=False,
+    help="Fail the preview when a declared table cannot be cloned "
+         "(default: report it and keep main's table).",
+)
+_PREVIEW_APPLY_GRANTS_OPT = click.option(
+    "--apply-grants", is_flag=True, default=False,
+    help="Run the printed clone GRANTs as the invoking user (default: print only, never automatic).",
+)
 
 
 @preview.command("up")
@@ -11549,6 +11568,10 @@ _PREVIEW_YES_OPT = click.option("--yes", "-y", "assume_yes", is_flag=True, help=
          "APX_PREVIEW_BRANCH are reserved and set from the branch.",
 )
 @_PREVIEW_BRANCH_TTL_OPT
+@_PREVIEW_CLONE_TABLES_OPT
+@_PREVIEW_CLONE_MODE_OPT
+@_PREVIEW_STRICT_OPT
+@_PREVIEW_APPLY_GRANTS_OPT
 @_PREVIEW_JSON_OPT
 @_PREVIEW_DRY_RUN_OPT
 @_PREVIEW_YES_OPT
@@ -11559,6 +11582,10 @@ def preview_up(
     bundle_target: str,
     env_pairs: tuple[str, ...],
     branch_ttl: str | None,
+    clone_tables: bool,
+    clone_mode: str,
+    strict: bool,
+    apply_grants: bool,
     json_output: bool,
     dry_run: bool,
     assume_yes: bool,
@@ -11571,13 +11598,17 @@ def preview_up(
     session stores are shared with the base deployment — no per-preview store
     is created. A project that declares Lakebase data gets one copy-on-write
     data branch per preview (--branch-ttl, default 24h, max 30d), created
-    before the rollout so the app starts already bound to it. The Agent
-    Bricks (native) deploy path cannot rename apps and is rejected before any
-    workspace change.
+    before the rollout so the app starts already bound to it. With
+    --clone-tables the declared UC tables are cloned into a per-preview
+    <schema>__<slug> schema and the app is bound to the clones; the GRANTs
+    the preview principal needs are printed and applied only with
+    --apply-grants. The Agent Bricks (native) deploy path cannot rename apps
+    and is rejected before any workspace change.
     """
     from . import _preview as pv
     from . import _preview_genie as pgenie
     from . import _preview_lakebase as lb
+    from . import _preview_uc as puc
 
     cwd = Path.cwd()
 
@@ -11592,6 +11623,8 @@ def preview_up(
             base_app_name=route.base_app_name, app_name=names.app_name, slug=names.slug,
             branch=resolved_branch, pr=pr_number, bundle_target=bundle_target, profile=profile,
             cwd=cwd, branch_ttl_seconds=lb.resolve_branch_ttl(branch_ttl, cwd),
+            clone_tables=puc.resolve_clone_enabled(clone_tables, cwd), clone_mode=clone_mode,
+            strict=strict, apply_grants=apply_grants, assume_yes=assume_yes,
         )
         provider_env: list[str] = []
         provider_steps: dict[str, str] = {}
@@ -11771,7 +11804,7 @@ def preview_down(
         ctx = pv.PreviewContext(
             base_app_name=route.base_app_name, app_name=names.app_name, slug=names.slug,
             branch=resolved_branch, pr=pr_number, bundle_target=bundle_target, profile=profile,
-            cwd=cwd, branch_ttl_seconds=lb.resolve_branch_ttl(None, cwd),
+            cwd=cwd, branch_ttl_seconds=lb.resolve_branch_ttl(None, cwd), assume_yes=assume_yes,
         )
         effective_target = pv.preview_target_name(names.slug) if route.path == "bundle" else bundle_target
 
@@ -11822,8 +11855,10 @@ def preview_down(
             except Exception as exc:
                 log(f"# warning: could not clear deploy state ({exc})")
             # The app may be gone while provider-owned resources (e.g. the
-            # Lakebase data branch) remain — tear those down too.
-            for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+            # Lakebase data branch) remain — tear those down too, in reverse
+            # provider order so the Genie copies go before the UC clone
+            # schema they read.
+            for provider in reversed(pv.PREVIEW_RESOURCE_PROVIDERS):
                 provider.down(ctx, ws)
             log(f"# nothing to do: no preview app {names.app_name}")
             if json_output:
@@ -11857,7 +11892,9 @@ def preview_down(
                 raise click.ClickException(
                     "App deletion failed after Runtime Store cleanup; retry teardown. Deploy state retained."
                 ) from exc
-        for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
+        # Reverse provider order: the Genie copies are deleted before the UC
+        # clone schema they read is dropped (see PreviewResourceProvider).
+        for provider in reversed(pv.PREVIEW_RESOURCE_PROVIDERS):
             provider.down(ctx, ws)
         try:
             delete_deploy_state(ws, names.app_name, effective_target)

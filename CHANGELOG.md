@@ -6,6 +6,47 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Preview environments, stage 4: declared Unity Catalog tables are cloned
+  into a marked per-preview schema, the Genie copies are rewritten to read
+  the clones, and the preview app is bound to them (#1320).** `apx-agent
+  preview up --clone-tables` (or `[tool.apx.preview] clone_tables = true`)
+  creates one `<schema>__<slug>` schema per source schema in the same
+  catalog — letters, digits and underscores, capped at 128 characters with
+  the app name's stable-hash truncation rule — stamped at creation with the
+  `[apx-preview branch=<slug>]` comment marker, and clones each declared
+  table (`uc_table` specs read statically from `agent.py`, plus the
+  `[tool.apx.preview] uc_tables` include list) into it: `SHALLOW CLONE` by
+  default, `DEEP CLONE` with `--clone-mode deep`, and a deep clone over
+  `[tool.apx.preview] deep_clone_confirm_bytes` (default 10 GiB, estimated
+  from main's `DESCRIBE DETAIL`) requires `--yes`. The clone SQL runs on
+  `[tool.apx.preview] warehouse_id` (a declared Genie file's warehouse is
+  the fallback) and main's tables are only ever read. Re-running `preview
+  up` reuses a marked schema, refuses an unmarked one, and keeps tables
+  already cloned; views, functions, volumes and models are skipped with a
+  reason, and a table that fails to clone keeps main's identifier and is
+  reported — `--strict` fails instead. The preview app starts bound to the
+  clones: `APX_UC_TABLE_OVERRIDES` (a JSON main→clone map) plus
+  `APX_CATALOG` / `APX_SCHEMA` when every declared table shares one
+  catalog.schema, and tools that hard-code an identifier honor the map
+  through `apx_agent.catalog.apply_table_override`. Each Genie copy's data
+  sources (tables and metric views) are rewritten through the same map —
+  handed from the UC provider to the Genie provider per run through
+  `PreviewContext.handoff`, never a global — and a reused copy is updated in
+  place when its sources differ; the committed file and its `deployments`
+  are untouched. After the deploy, `preview up` prints the exact `GRANT USE
+  CATALOG` / `USE SCHEMA` / `SELECT` statements the preview principal needs
+  on the clones (never on main) and applies them only with `--apply-grants`,
+  as the invoking user, one outcome per statement — never automatically,
+  never a prompt. `preview down` deletes the Genie copies before dropping
+  each clone schema (providers now tear down in reverse order): only a
+  schema carrying this slug's marker is dropped, already-gone is tolerated,
+  an unmarked schema is refused, and it works when the app is already gone.
+  Both `--dry-run` plans print the schema, tables, mode, rewrite, bind env,
+  grants and drop with no workspace or SQL calls, and `preview promote`
+  never moves or references cloned data.
+  Docs: `docs/deploy/preview-environments.md`,
+  `docs/deploy/genie-agents-as-code.md`.
+
 - **Preview environments, stage 3: declared Genie spaces get one
   preview-titled copy per branch, and `preview promote` pushes them to main
   on merge (#1319).** Declare space-as-code files under `[tool.apx.preview]

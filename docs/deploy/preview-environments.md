@@ -102,10 +102,9 @@ Stage 1 does not isolate preview data inside those stores: managed memory
 namespaces are a config-level setting (not injectable per deploy), and the
 session store keys by conversation id with no prefix seam, so a preview
 shares memory and session scope with the base deployment. Data declared in
-Lakebase *is* isolated per preview — see the next section — and declared
-Genie spaces get a per-preview copy (below). UC clones arrive with the last
-preview stage, which plugs into the ordered `PREVIEW_RESOURCE_PROVIDERS` seam
-in `apx_agent._preview`.
+Lakebase *is* isolated per preview — see the next section — declared Genie
+spaces get a per-preview copy, and declared UC tables get per-preview schema
+clones (both below).
 
 `preview up` warns during preflight when the derived name was truncated and —
 best-effort — when the workspace is near the managed-memory-store cap
@@ -185,10 +184,12 @@ genie_spaces = ["genie/sales.yml"]
 
 Each entry is a [Genie as code](genie-agents-as-code.md) file. `preview up`
 creates the copy *before* the app rolls out, titled `<title> [preview
-<slug>]`, with the same `serialized_space` — **main's tables**, until stage 4
-clones Unity Catalog sources. The committed file and its `deployments` are
-never touched, and re-running `preview up` reuses the copy found by that
-exact title. With no `genie_spaces` entries the provider skips silently and
+<slug>]`, carrying the file's `serialized_space` — with its data sources
+(tables and metric views) rewritten to the preview's clones when
+`--clone-tables` is on, main's tables otherwise. The committed file and its
+`deployments` are never touched, and re-running `preview up` reuses the copy
+found by that exact title, updating its data sources in place when the clone
+map changed. With no `genie_spaces` entries the provider skips silently and
 makes no Genie calls.
 
 **Binding.** The preview app is bound to the copies, never to main:
@@ -215,6 +216,71 @@ access, as for the base deployment).
 `resources genie-space delete`: it refuses any space whose title lacks the
 `[preview <slug>]` marker (main's space is never deleted), tolerates an
 already-deleted copy, and still runs when the preview app is already gone.
+
+## Unity Catalog schema clones
+
+Even with an isolated app, a data branch and Genie copies, a preview that
+reads declared UC tables reads **main's** tables. Opt in to per-preview
+clones with `--clone-tables` (or make it the project default):
+
+```toml
+[tool.apx.preview]
+clone_tables = true
+warehouse_id = "0123456789abcdef"  # runs the clone SQL; a declared Genie file's warehouse_id is the fallback
+uc_tables = ["main.sales.orders"]  # optional include list
+```
+
+The tables cloned are the `uc_table` resource specs read statically from
+`agent.py` (never imported) plus the `uc_tables` include list. For each
+source schema, `preview up` creates a clone schema in the same catalog —
+`<schema>__<slug>`, letters, digits and underscores, capped at 128
+characters with the same stable-hash truncation rule as the app name —
+stamped at creation with the `[apx-preview branch=<slug>]` comment marker,
+and clones each declared table into it:
+
+- **shallow** by default (`CREATE TABLE ... SHALLOW CLONE`);
+- **deep** with `--clone-mode deep`. A deep clone whose estimated size (the
+  summed `DESCRIBE DETAIL` bytes of main's tables) exceeds
+  `[tool.apx.preview] deep_clone_confirm_bytes` (default **10 GiB**) stops
+  and asks for `--yes`.
+
+**Lifecycle.** The schema and clones are created before the app rolls out,
+so the preview app starts already bound. Re-running `preview up` reuses a
+schema that carries the marker, **refuses** an unmarked one (someone else's
+schema is never adopted), and keeps tables that are already cloned — an
+existing clone is never re-cloned; `preview down` + `up` refreshes it.
+Views, and anything that is not a table in the source schema (functions,
+volumes, models), are skipped with a reason; a table that fails to clone
+keeps main's identifier and is reported — `--strict` fails the run instead.
+Main's tables are only ever read.
+
+**Binding.** The preview app gets `APX_UC_TABLE_OVERRIDES` — a JSON map of
+main's table to its clone — and, when every declared table shares one
+catalog.schema, `APX_CATALOG` / `APX_SCHEMA` pointing at the clone schema
+(the scaffold convention). Tools that build SQL from a hard-coded
+three-level name honor the map through
+`apx_agent.catalog.apply_table_override`; code that reads neither the map
+nor the env pair keeps reading main. Declared Genie space copies are
+rewritten to the clones (tables and metric views; a reused copy is updated
+in place), so the preview's Genie answers come from cloned data too.
+
+**Grants.** After the preview app exists, `preview up` prints the exact
+`GRANT USE CATALOG` / `USE SCHEMA` / `SELECT` statements its service
+principal needs on the clones — never on main — and applies them only with
+`--apply-grants`, as the invoking user, one outcome per statement. Nothing
+is granted automatically and there is no prompt, so CI and `--json-output`
+are safe.
+
+**Teardown.** `preview down` drops each clone schema (`DROP SCHEMA ...
+CASCADE`) after the Genie copies are deleted — providers tear down in
+reverse order. Only a schema carrying this slug's marker is dropped; an
+already-dropped schema is tolerated (a second `down`, or `down` with the app
+gone, succeeds); an unmarked schema is refused. Cloned data is never
+promoted — `preview promote` moves no data.
+
+**Dry run.** `preview up --dry-run` prints the planned schema names, tables,
+clone mode, the Genie rewrite, the bind env and the grants; `preview down
+--dry-run` lists the drops. Neither makes workspace or SQL calls.
 
 ## Pinned prompts on a branch
 
@@ -278,11 +344,13 @@ workflow requests `contents: write` so promote can push the pin-bump branch).
 See [deploy-cicd.md](../deploy-cicd.md) for how to create the service
 principal and set the secrets.
 
-## Out of scope (later stages)
+## Out of scope
 
-- Unity Catalog schema clones; Genie copies read main's tables until then.
-- Promoting preview data — rows, conversations, memories — which is never
-  promoted.
+- Cloning anything but tables: views, functions, volumes, models and other
+  securables are reported as skipped, never cloned. Cross-catalog and
+  cross-workspace clones are out of scope.
+- Promoting preview data — rows, conversations, memories, UC clones — which
+  is never promoted.
 - Migrating data between Lakebase branches; a preview branch starts as a
   copy-on-write fork of the default branch and is deleted, never merged back.
 - Automatic cleanup of stale previews beyond `preview down` and the branch

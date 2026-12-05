@@ -18,7 +18,11 @@ title lacks the `[preview <slug>]` marker (main's space is never deleted), and
 tolerates an already-deleted copy. Declare the file under
 `[tool.apx.preview] genie_spaces` and `apx-agent preview up` keeps a
 `<title> [preview <slug>]` copy per branch; see
-[Preview environments](preview-environments.md#genie-space-copies).
+[Preview environments](preview-environments.md#genie-space-copies). With
+`preview up --clone-tables` the copy's data sources (tables and metric views)
+are rewritten to the preview's Unity Catalog clones, and a reused copy is
+updated in place; see
+[Unity Catalog schema clones](preview-environments.md#unity-catalog-schema-clones).
 
 ## The config file
 

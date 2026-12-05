@@ -3,9 +3,9 @@
 A preview is a throwaway copy of the project's Databricks App under a derived
 name (``pr-<n>`` or ``<app[:12]>-<branch-slug>``), deployed through the same
 ``agents deploy`` code path locally and from CI. This module owns the pure
-naming, marker, and env-injection rules plus the extension seam later stages
-(Lakebase branches, Genie copies, UC clones) plug into; ``cli.py`` owns the
-``preview up`` / ``preview down`` command wiring.
+naming, marker, and env-injection rules plus the extension seam the resource
+providers (Lakebase branches, UC clones, Genie copies) plug into; ``cli.py``
+owns the ``preview up`` / ``preview down`` command wiring.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import os
 import re
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -28,6 +28,14 @@ _HASH_LEN = 6
 PREVIEW_ENV = "APX_PREVIEW"
 PREVIEW_BRANCH_ENV = "APX_PREVIEW_BRANCH"
 MARKER_PREFIX = "[apx-preview"
+
+UC_TABLE_MAP_HANDOFF_KEY = "uc_table_map"
+"""``PreviewContext.handoff`` key for the UC clone provider's main→clone table map (#1320).
+
+The UC provider publishes it in ``prepare``; the Genie provider reads it in
+its own ``prepare`` (it runs later in provider order) to rewrite each copy's
+data sources to the clones.
+"""
 
 _SLUG_RUN_RE = re.compile(r"[^a-z0-9]+")
 
@@ -238,12 +246,33 @@ class PreviewContext:
     """The project directory — providers read local declarations from here."""
     branch_ttl_seconds: int
     """Resolved Lakebase data-branch TTL (``--branch-ttl`` > ``[tool.apx.preview]`` > default)."""
+    clone_tables: bool = False
+    """UC clones on: resolved ``--clone-tables`` > ``[tool.apx.preview] clone_tables`` (#1320)."""
+    clone_mode: str = "shallow"
+    """``shallow`` (default) or ``deep`` — the ``CREATE TABLE ... CLONE`` variant."""
+    strict: bool = False
+    """``--strict``: an un-clonable table fails the run instead of being reported."""
+    apply_grants: bool = False
+    """``--apply-grants``: run the printed clone GRANTs as the invoking user; never automatic."""
+    assume_yes: bool = False
+    """``--yes``: confirms the deep-clone size threshold (and the app delete on ``down``)."""
+    handoff: dict[str, Any] = field(default_factory=dict)
+    """Per-command carrier from an earlier provider to a later one — never a module global.
+
+    The context is built once per ``preview up`` / ``preview down`` run, so a
+    map published under ``UC_TABLE_MAP_HANDOFF_KEY`` by the UC provider's
+    ``prepare`` is visible to the Genie provider's ``prepare`` in the same run
+    and cannot leak into another preview's.
+    """
 
 
 class PreviewResourceProvider(Protocol):
-    """Extension seam for stages 2-4: one isolated resource copy per preview.
+    """Extension seam for the preview resource stages: one isolated copy per preview.
 
-    Providers run in list order. ``env`` contributes runtime env pairs to the
+    Providers run in list order for ``env`` / ``plan`` / ``prepare`` / ``up``
+    and in REVERSE list order for ``down``, so a resource that later
+    providers' copies read — the UC clone schema the Genie copies point at —
+    is torn down after them. ``env`` contributes runtime env pairs to the
     preview app and ``plan`` one line to the ``up --dry-run`` plan — both must
     stay side-effect free, so ``--dry-run`` makes no workspace calls.
     ``down_plan`` contributes one line to the ``down --dry-run`` plan.
@@ -271,11 +300,18 @@ class PreviewResourceProvider(Protocol):
 
 
 def _default_providers() -> list[PreviewResourceProvider]:
-    """The built-in providers, in run order; stage 4 appends its provider here."""
+    """The built-in providers, in run order (``down`` runs it in reverse).
+
+    The UC clone provider sits before the Genie provider so its ``prepare``
+    publishes the clone map (``UC_TABLE_MAP_HANDOFF_KEY``) before the Genie
+    provider creates or refreshes the copies, and so teardown deletes the
+    copies before the clone schema they read is dropped.
+    """
     from ._preview_genie import GENIE_COPY_PROVIDER  # noqa: PLC0415
     from ._preview_lakebase import LAKEBASE_BRANCH_PROVIDER  # noqa: PLC0415
+    from ._preview_uc import UC_CLONE_PROVIDER  # noqa: PLC0415
 
-    return [LAKEBASE_BRANCH_PROVIDER, GENIE_COPY_PROVIDER]
+    return [LAKEBASE_BRANCH_PROVIDER, UC_CLONE_PROVIDER, GENIE_COPY_PROVIDER]
 
 
 # Ordered registry; stages 2-4 plug their providers in here.
