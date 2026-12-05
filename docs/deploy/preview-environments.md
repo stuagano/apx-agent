@@ -102,10 +102,10 @@ Stage 1 does not isolate preview data inside those stores: managed memory
 namespaces are a config-level setting (not injectable per deploy), and the
 session store keys by conversation id with no prefix seam, so a preview
 shares memory and session scope with the base deployment. Data declared in
-Lakebase *is* isolated per preview — see the next section. Further isolation
-(Genie space copies, UC clones) arrives with the later preview stages, which
-plug into the ordered `PREVIEW_RESOURCE_PROVIDERS` seam in
-`apx_agent._preview`.
+Lakebase *is* isolated per preview — see the next section — and declared
+Genie spaces get a per-preview copy (below). UC clones arrive with the last
+preview stage, which plugs into the ordered `PREVIEW_RESOURCE_PROVIDERS` seam
+in `apx_agent._preview`.
 
 `preview up` warns during preflight when the derived name was truncated and —
 best-effort — when the workspace is near the managed-memory-store cap
@@ -172,6 +172,85 @@ preview app's service principal keeps its usual Lakebase access. `apx-agent
 doctor` reports this: it warns when the installed SDK has no `postgres` API
 and, when online, probes that the identity can read each declared project.
 
+## Genie space copies
+
+A project that declares Genie spaces as code gets **one copy per declared
+file** for each preview, so a branch that changes a space definition can be
+tested without touching main's space:
+
+```toml
+[tool.apx.preview]
+genie_spaces = ["genie/sales.yml"]
+```
+
+Each entry is a [Genie as code](genie-agents-as-code.md) file. `preview up`
+creates the copy *before* the app rolls out, titled `<title> [preview
+<slug>]`, with the same `serialized_space` — **main's tables**, until stage 4
+clones Unity Catalog sources. The committed file and its `deployments` are
+never touched, and re-running `preview up` reuses the copy found by that
+exact title. With no `genie_spaces` entries the provider skips silently and
+makes no Genie calls.
+
+**Binding.** The preview app is bound to the copies, never to main:
+
+- The genie factories (`genie_tool`, `genie_query_tool`, `genie_agent_tool`)
+  read `APX_GENIE_SPACE_OVERRIDES` — a JSON map of main's space id to the
+  copy id — at import time inside the preview app. A factory called with a
+  literal id, or one that reads a `GENIE_SPACE_ID`-style env var, calls the
+  copy.
+- `agent.toml` `[[tools]]` `genie_agent` bindings take their `space_id` from
+  the file, so the same map is staged into `agent.toml` for the deploy only
+  and the file is restored byte-for-byte afterwards (the same contract as
+  the throwaway bundle target).
+
+**Grants.** After the preview app exists, its service principal gets any
+missing `CAN RUN` on each copy and `CAN USE` on the copy's warehouse, for
+`auth = "app"` bindings only — the same helper Apps API deploy uses,
+re-granting only what is missing. Tables and volumes are never granted; the
+exact `GRANT` statements are printed. `auth = "user"` bindings and the
+factory tools get no app-principal grant (every caller needs their own
+access, as for the base deployment).
+
+**Teardown.** `preview down` deletes the copies by id through
+`resources genie-space delete`: it refuses any space whose title lacks the
+`[preview <slug>]` marker (main's space is never deleted), tolerates an
+already-deleted copy, and still runs when the preview app is already gone.
+
+## Pinned prompts on a branch
+
+When the branch changes the instructions of a prompt-pinned agent
+(`[experimental.prompts]` with an exact `prompts:/name/<version>` pin),
+`preview up` loads the pinned template, and when it differs from the branch's
+literal `instructions=` in `agent.py`, registers the branch text as a **new
+numbered version** of the same prompt and pins only the preview deploy to it
+(`APX_PROMPT_PINS`, read at app startup). The committed pin stands, an alias
+is never created or followed, and a registration or load failure fails the
+preview loudly — a silently unpinned preview would test the wrong prompt.
+Non-literal instructions and template pins (placeholders) keep the committed
+pin.
+
+## Promote on merge
+
+```bash
+apx-agent preview promote --pr 42 --profile ci
+apx-agent preview promote --pr 42 --profile ci --dry-run   # plan only; no workspace, git, or gh calls
+```
+
+`preview promote` is the merge-time half of the loop — the workflow runs it
+for merged PRs, before `preview down`:
+
+- Each declared space-as-code file is pushed to **main's recorded space**,
+  updated in place using the id recorded under `deployments` for the target
+  host — never a title match, never a create, never a delete. A missing (or
+  stale) recorded id fails clearly.
+- Changed pinned instructions are registered as a new numbered version of
+  the bound prompt and a **pin-bump pull request** is opened (or updated)
+  through the prompt-pin flow — opened, never merged.
+- A PR closed without merging is a no-op (`gh pr view` verifies the merge
+  state first; unverifiable refuses to promote).
+- Preview data is never promoted: no rows, conversations, memories, Lakebase
+  branches, or UC clones move anywhere.
+
 ## CI: the preview-env.yml workflow
 
 `apx-agent agents scaffold --target apps` writes
@@ -180,8 +259,11 @@ and, when online, probes that the identity can read each declared project.
 - on `pull_request` **opened / synchronize / reopened** it runs
   `apx-agent preview up --pr <n> --profile ci --yes` and comments the preview
   URL on the PR;
-- on `pull_request` **closed** — merged or not — it runs
-  `apx-agent preview down --pr <n> --profile ci --yes`;
+- on `pull_request` **closed** + **merged** it runs
+  `apx-agent preview promote --pr <n> --profile ci`, then
+  `apx-agent preview down --pr <n> --profile ci --yes` (teardown runs even
+  when promote fails, so a failed promote never leaks a preview);
+- on `pull_request` **closed** without a merge it runs only `preview down`;
 - a per-PR concurrency group (`preview-<number>`) serializes updates.
 
 The workflow writes a `[ci]` CLI profile from the same service-principal
@@ -191,14 +273,16 @@ secret contract as the other templates — the staging set:
 - `DATABRICKS_CLIENT_ID_STAGING`
 - `DATABRICKS_CLIENT_SECRET_STAGING`
 
-plus the automatic `GITHUB_TOKEN` for the PR comment. See
-[deploy-cicd.md](../deploy-cicd.md) for how to create the service principal
-and set the secrets.
+plus the automatic `GITHUB_TOKEN` for the PR comment and the pin-bump PR (the
+workflow requests `contents: write` so promote can push the pin-bump branch).
+See [deploy-cicd.md](../deploy-cicd.md) for how to create the service
+principal and set the secrets.
 
 ## Out of scope (later stages)
 
-- Genie space copies and promotion on merge, and Unity Catalog schema clones.
-- Promoting anything on merge — preview data is never promoted.
+- Unity Catalog schema clones; Genie copies read main's tables until then.
+- Promoting preview data — rows, conversations, memories — which is never
+  promoted.
 - Migrating data between Lakebase branches; a preview branch starts as a
   copy-on-write fork of the default branch and is deleted, never merged back.
 - Automatic cleanup of stale previews beyond `preview down` and the branch

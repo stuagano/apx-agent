@@ -10,7 +10,15 @@ apx-agent resources genie-space validate genie/sales.yml                        
 apx-agent resources genie-space plan genie/sales.yml --profile dev               # diff
 apx-agent resources genie-space push genie/sales.yml --profile dev --dry-run     # plan only
 apx-agent resources genie-space push genie/sales.yml --profile dev               # create/update
+apx-agent resources genie-space delete <space-id> --profile dev                  # preview copies only
 ```
+
+`delete` exists for preview copies: it deletes by id, refuses any space whose
+title lacks the `[preview <slug>]` marker (main's space is never deleted), and
+tolerates an already-deleted copy. Declare the file under
+`[tool.apx.preview] genie_spaces` and `apx-agent preview up` keeps a
+`<title> [preview <slug>]` copy per branch; see
+[Preview environments](preview-environments.md#genie-space-copies).
 
 ## The config file
 

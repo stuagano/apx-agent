@@ -29,6 +29,7 @@ import asyncio
 import collections
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -46,6 +47,31 @@ from ._mlflow_tracing import current_session_id, emit_progress
 from ._obo import reauthorize_hint
 
 logger = logging.getLogger(__name__)
+
+GENIE_SPACE_OVERRIDES_ENV = "APX_GENIE_SPACE_OVERRIDES"
+"""Preview rebind map (#1319): JSON ``{<main space id>: <preview copy id>}``; preview apps only."""
+
+
+def apply_space_override(space_id: str) -> str:
+    """Rebind a space id to its preview copy when running inside a preview app.
+
+    ``preview up`` injects ``APX_GENIE_SPACE_OVERRIDES`` into the preview app's
+    env; the factories run at import time there, so a tool declared with main's
+    id (a literal, or an env var the base deployment sets) calls the copy
+    instead. Outside a preview the var is unset and the id passes through. A
+    malformed map changes nothing — this never raises at import time.
+    """
+    raw = os.environ.get(GENIE_SPACE_OVERRIDES_ENV)
+    if not raw:
+        return space_id
+    try:
+        mapping = json.loads(raw)
+    except ValueError:
+        return space_id
+    if not isinstance(mapping, dict):
+        return space_id
+    override = mapping.get(space_id)
+    return override if isinstance(override, str) and override else space_id
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +360,7 @@ def genie_tool(
             questions keep the context of earlier ones. ``False`` starts a new
             conversation for every question. Defaults to ``True``.
     """
+    space_id = apply_space_override(space_id)
     if not space_id:
         raise ValueError(
             "genie_tool() requires a non-empty space_id. "
@@ -410,6 +437,7 @@ def genie_query_tool(
                              description="Explore demand orders ad-hoc"),
         ])
     """
+    space_id = apply_space_override(space_id)
     from ._defaults import UserClientDependency
 
     _desc = (
@@ -952,6 +980,7 @@ def genie_agent_tool(
 
         agent = Agent(tools=[genie_agent_tool("abc123")])
     """
+    space_id = apply_space_override(space_id)
     if not space_id:
         raise ValueError("genie_agent_tool() requires a non-empty space_id")
     if wait_s <= 0:

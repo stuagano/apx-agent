@@ -6,6 +6,41 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Preview environments, stage 3: declared Genie spaces get one
+  preview-titled copy per branch, and `preview promote` pushes them to main
+  on merge (#1319).** Declare space-as-code files under `[tool.apx.preview]
+  genie_spaces` and `apx-agent preview up` creates a `<title> [preview
+  <slug>]` copy of each before the app rolls out — same `serialized_space`
+  (main's tables until stage 4), the committed file and its `deployments`
+  untouched, and a re-run reuses the copy found by that exact title. The
+  preview app is bound to the copies, never to main: the `genie_tool` /
+  `genie_query_tool` / `genie_agent_tool` factories read
+  `APX_GENIE_SPACE_OVERRIDES` (a JSON main→copy map) at import time inside
+  the preview app, and `agent.toml` `genie_agent` bindings are repointed by
+  staging the rewrite for the deploy only — `agent.toml` is restored
+  byte-for-byte afterwards. After the preview app exists, its service
+  principal gets any missing `CAN RUN` on each copy and `CAN USE` on its
+  warehouse for `auth = "app"` bindings only (the same helper deploy uses,
+  re-granting only what is missing); table and volume GRANTs are printed,
+  never granted. When the branch changes pinned instructions, `preview up`
+  registers the branch text as a new numbered version of the bound prompt
+  and pins only the preview deploy to it (`APX_PROMPT_PINS`; never an alias,
+  the committed pin stands). `preview down` deletes the copies through the
+  new `apx-agent resources genie-space delete` — by id, refusing any title
+  without the `[preview]` marker (main's space is never deleted), tolerating
+  already-gone, still running when the app is gone. New `apx-agent preview
+  promote` runs on merge: each file is pushed to main's recorded space in
+  place (a missing recorded id fails clearly; never a title match, create,
+  or delete) and changed pinned instructions are registered as a new
+  numbered version with a pin-bump pull request opened through
+  `promote_instruction_pin` — opened, never merged, and a closed-unmerged PR
+  is a no-op. All three commands' `--dry-run` print the copies, bind env,
+  grants, diff, pin bump, and deletes with no workspace or git/gh calls, and
+  no path copies or promotes preview data. The scaffolded `preview-env.yml`
+  now runs promote-then-down for merged PRs and down-only otherwise.
+  Docs: `docs/deploy/preview-environments.md`,
+  `docs/deploy/genie-agents-as-code.md`.
+
 - **Hand off to a Databricks supervisor: plan one from the declared Genie
   spaces, generate it, and compare it against the current agent on the same
   evals (#1325).** `apx-agent handoff plan` inventories every statically

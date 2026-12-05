@@ -271,10 +271,11 @@ class PreviewResourceProvider(Protocol):
 
 
 def _default_providers() -> list[PreviewResourceProvider]:
-    """The built-in providers, in run order; stages 3-4 append theirs here."""
+    """The built-in providers, in run order; stage 4 appends its provider here."""
+    from ._preview_genie import GENIE_COPY_PROVIDER  # noqa: PLC0415
     from ._preview_lakebase import LAKEBASE_BRANCH_PROVIDER  # noqa: PLC0415
 
-    return [LAKEBASE_BRANCH_PROVIDER]
+    return [LAKEBASE_BRANCH_PROVIDER, GENIE_COPY_PROVIDER]
 
 
 # Ordered registry; stages 2-4 plug their providers in here.
