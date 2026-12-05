@@ -35,7 +35,7 @@ def _patch_genie(monkeypatch, *, rows: list[dict], text: str, sql: str) -> None:
 
     monkeypatch.setattr(g, "_run_genie_query", lambda ws, space_id, q: MagicMock(name="msg"))
     monkeypatch.setattr(g, "_is_completed", lambda msg: True)
-    monkeypatch.setattr(g, "_extract_rows", lambda ws, space_id, msg: rows)
+    monkeypatch.setattr(g, "_extract_rows", lambda ws, space_id, msg: g._RowsResult(rows, list(rows[0]) if rows else []))
     monkeypatch.setattr(g, "_extract_text", lambda msg: text)
     monkeypatch.setattr(g, "_extract_generated_sql", lambda msg: sql)
 

@@ -93,6 +93,65 @@ def _sync_bridged(tools: list[Any]) -> list[Any]:
     return [bridge(t) if t.func is None and t.coroutine is not None else t for t in tools]
 
 
+def _tag_genie_bindings(tools: list[Any], space_ids: dict[str, str]) -> list[Any]:
+    """Wrap AgentKit Genie binding tools so every call is tagged on the active span.
+
+    apx does not see inside AgentKit's clients — it observes the result dicts
+    the ``<id>_ask`` / ``<id>_poll`` / ``<id>_query_result`` tools return and
+    stamps the ``apx.genie.*`` attributes for the fields actually present
+    (#1323). ``space_ids`` maps a tool-name prefix (the agent.toml record id)
+    to its space ID, so a raised call still records the space. Tagging never
+    raises into the request.
+    """
+    import time
+
+    from .genie_trace import MODE_BINDING, tag_binding_result, tag_genie_error
+
+    def _space_id(name: str) -> str | None:
+        return next((sid for prefix, sid in space_ids.items() if name.startswith(prefix)), None)
+
+    def wrap(tool: Any) -> Any:
+        name = tool.name
+        updates: dict[str, Any] = {}
+        if tool.func is not None:
+            func = tool.func
+
+            def tagged_func(*args: Any, **kwargs: Any) -> Any:
+                start = time.monotonic()
+                try:
+                    result = func(*args, **kwargs)
+                except Exception as exc:
+                    tag_genie_error(
+                        exc, mode=MODE_BINDING, space_id=_space_id(name),
+                        latency_ms=int((time.monotonic() - start) * 1000),
+                    )
+                    raise
+                tag_binding_result(name, result, latency_ms=int((time.monotonic() - start) * 1000))
+                return result
+
+            updates["func"] = tagged_func
+        if tool.coroutine is not None:
+            coroutine = tool.coroutine
+
+            async def tagged_coroutine(*args: Any, **kwargs: Any) -> Any:
+                start = time.monotonic()
+                try:
+                    result = await coroutine(*args, **kwargs)
+                except Exception as exc:
+                    tag_genie_error(
+                        exc, mode=MODE_BINDING, space_id=_space_id(name),
+                        latency_ms=int((time.monotonic() - start) * 1000),
+                    )
+                    raise
+                tag_binding_result(name, result, latency_ms=int((time.monotonic() - start) * 1000))
+                return result
+
+            updates["coroutine"] = tagged_coroutine
+        return tool.model_copy(update=updates) if updates else tool
+
+    return [wrap(t) for t in tools]
+
+
 async def _fetch_mcp(records: list[Any], client_for: ClientFor) -> dict[str, list[Any]]:
     from databricks_agentkit.langgraph.mcp import mcp_client
     from databricks_agentkit.runtime.auth import AuthError
@@ -157,8 +216,14 @@ def static_platform_tools(project_root: Path, client_for: ClientFor) -> StaticPl
     if genie_ids:
         try:
             with _pinned_root(project_root):
+                space_ids = {
+                    f"{r.id}_": str(r.space_id)
+                    for r in records
+                    if r.kind == "genie_agent" and isinstance(r.space_id, str) and r.space_id
+                }
                 # Coroutine-only like MCP tools; the durable graph calls tools sync.
-                for tool in _sync_bridged(genie_tools(workspace_client_for=client_for)):
+                genie = _sync_bridged(genie_tools(workspace_client_for=client_for))
+                for tool in _tag_genie_bindings(genie, space_ids):
                     out.setdefault(owner[tool.name], []).append(tool)
         except Exception as exc:  # recorded for /readyz, never swallowed
             failures[", ".join(genie_ids)] = _failure(exc)

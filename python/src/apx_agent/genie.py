@@ -40,6 +40,7 @@ from typing import Any
 from databricks.sdk.errors import NotFound
 from databricks.sdk.errors.base import DatabricksError
 
+from . import genie_trace
 from ._errors import ToolError
 from ._mlflow_tracing import current_session_id, emit_progress
 from ._obo import reauthorize_hint
@@ -157,14 +158,8 @@ def end_genie_session(session_id: str) -> int:
     return _CONVERSATIONS.end_session(session_id) + _AGENT_CONVERSATIONS.end_session(session_id)
 
 
-def _ask(ws: Any, space_id: str, question: str, *, follow_ups: bool) -> Any:
-    """Ask ``question``, continuing this session's conversation when there is one.
-
-    Without a session (or with ``follow_ups=False``) every question starts a new
-    conversation, as before. A tracked conversation that no longer exists is
-    replaced by a new one.
-    """
-    session_id = current_session_id() if follow_ups else None
+def _ask_in_session(ws: Any, space_id: str, question: str, session_id: str | None) -> Any:
+    """Ask ``question``, continuing ``session_id``'s conversation when there is one."""
     if session_id is None:
         return _run_genie_query(ws, space_id, question)
     conversation_id = _CONVERSATIONS.get(session_id, space_id)
@@ -183,6 +178,33 @@ def _ask(ws: Any, space_id: str, question: str, *, follow_ups: bool) -> Any:
     if msg.conversation_id:
         _CONVERSATIONS.put(session_id, space_id, str(msg.conversation_id), ws)
     return msg
+
+
+def _ask(ws: Any, space_id: str, question: str, *, follow_ups: bool) -> Any:
+    """Ask ``question``, continuing this session's conversation when there is one.
+
+    Without a session (or with ``follow_ups=False``) every question starts a new
+    conversation, as before. A tracked conversation that no longer exists is
+    replaced by a new one. Every call — completed, failed, or raised — is
+    tagged on the active span with the ``apx.genie.*`` attributes (#1323).
+    """
+    session_id = current_session_id() if follow_ups else None
+    start = time.monotonic()
+    try:
+        msg = _ask_in_session(ws, space_id, question, session_id)
+    except Exception as exc:
+        genie_trace.tag_genie_error(
+            exc, mode=genie_trace.MODE_CHAT, space_id=space_id, latency_ms=_elapsed_ms(start)
+        )
+        raise
+    genie_trace.tag_genie_message(
+        None, msg, mode=genie_trace.MODE_CHAT, space_id=space_id, latency_ms=_elapsed_ms(start)
+    )
+    return msg
+
+
+def _elapsed_ms(start: float) -> int:
+    return int((time.monotonic() - start) * 1000)
 
 
 def sweep_genie_conversations(
@@ -247,10 +269,19 @@ def _extract_generated_sql(msg: Any) -> str:
     return ""
 
 
-def _extract_rows(ws: Any, space_id: str, msg: Any) -> list[dict[str, Any]]:
+@dataclass
+class _RowsResult:
+    """The fetched query rows plus the result's column names (never values for traces)."""
+
+    rows: list[dict[str, Any]]
+    columns: list[str]
+
+
+def _extract_rows(ws: Any, space_id: str, msg: Any) -> _RowsResult:
     """Fetch query results for every query attachment on the message."""
     from ._sql import decode_statement
     rows: list[dict[str, Any]] = []
+    columns: list[str] = []
     for att in (msg.attachments or []):
         if att.query is None or not att.attachment_id:
             continue
@@ -262,9 +293,11 @@ def _extract_rows(ws: Any, space_id: str, msg: Any) -> list[dict[str, Any]]:
                 attachment_id=att.attachment_id,
             )
             rows.extend(decode_statement(qr.statement_response, ws=ws))
+            if not columns:
+                columns = genie_trace._columns_from_statement(qr.statement_response)
         except Exception as exc:
             logger.warning("Failed to fetch Genie query result: %s", exc)
-    return rows
+    return _RowsResult(rows, columns)
 
 
 def _is_completed(msg: Any) -> bool:
@@ -403,11 +436,12 @@ def genie_query_tool(
                 "question": question,
             }
 
-        rows = _extract_rows(ws, space_id, msg)
+        result = _extract_rows(ws, space_id, msg)
+        genie_trace.stamp_result_shape(result.columns, len(result.rows))
         return {
             "question": question,
-            "sql_results": rows[:max_rows],
-            "result_count": len(rows),
+            "sql_results": result.rows[:max_rows],
+            "result_count": len(result.rows),
             "genie_response": _extract_text(msg)[:500],
             "generated_sql": _extract_generated_sql(msg),
         }
@@ -497,13 +531,16 @@ def genie_one_tool(
 
     async def _ask_genie_one(question: str, ws: UserClientDependency) -> str:  # type: ignore[valid-type]
         """Placeholder doc — overwritten below."""
+        start = time.monotonic()
         try:
             state = await _genie_one_state(ws, question, wait_s=wait_s, poll_s=poll_s)
         except Exception as e:
+            genie_trace.tag_genie_error(e, mode=genie_trace.MODE_BINDING, latency_ms=_elapsed_ms(start))
             hint = reauthorize_hint(e)
             if hint is not None:
                 raise ToolError(str(hint)) from e
             raise ToolError(f"Genie One question failed: {e}") from e
+        genie_trace.tag_genie_one_state(state, latency_ms=_elapsed_ms(start))
         return _genie_one_text(state, wait_s)
 
     tool = build_tool(_ask_genie_one, name=name, description=_desc)
@@ -943,6 +980,7 @@ def genie_agent_tool(
     async def _ask_genie_agent(question: str, ws: UserClientDependency) -> Any:  # type: ignore[valid-type]
         """Placeholder doc — overwritten below."""
         live: dict[str, Any] = {}
+        start = time.monotonic()
         try:
             response = await asyncio.wait_for(
                 asyncio.to_thread(
@@ -952,17 +990,32 @@ def genie_agent_tool(
             )
         except asyncio.TimeoutError as e:
             _cancel_agent_response(ws, space_id, live)
+            genie_trace.tag_genie_error(
+                e, mode=genie_trace.MODE_AGENT, space_id=space_id,
+                latency_ms=_elapsed_ms(start), status=genie_trace.STATUS_TIMED_OUT,
+            )
             raise ToolError(
                 f"Genie Agent did not finish within {wait_s:.0f}s; the response was cancelled."
             ) from e
         except Exception as e:
+            genie_trace.tag_genie_error(
+                e, mode=genie_trace.MODE_AGENT, space_id=space_id, latency_ms=_elapsed_ms(start)
+            )
             hint = reauthorize_hint(e)
             if hint is not None:
                 raise ToolError(str(hint)) from e
             raise ToolError(f"Genie Agent request failed: {e}") from e
         if response.get("status") != "completed":
+            genie_trace.tag_agent_response(response, space_id=space_id, latency_ms=_elapsed_ms(start))
             raise _incomplete_error(response)
         result = _agent_result(question, response)
+        sql = ";\n".join(
+            q["sql"] for q in result["queries"] if isinstance(q.get("sql"), str) and q["sql"]
+        )
+        genie_trace.tag_agent_response(
+            response, space_id=space_id, report=result["report"],
+            sql=sql if sql else None, latency_ms=_elapsed_ms(start),
+        )
         return result if structured else _agent_text(result)
 
     tool = build_tool(_ask_genie_agent, name=name, description=_desc,
