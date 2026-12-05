@@ -193,6 +193,12 @@ routing decision is complete; use `HandoffAgent` when control itself moves.
 
 Remote-bound handoffs are not supported by the current A2A control surface.
 
+A different mechanism with a similar name: handing *orchestration* to a
+Databricks supervisor built from the agent's declared Genie spaces, and
+comparing it against the current agent on the same evals — the
+`apx-agent handoff plan | generate | compare` loop, documented in
+[Hand off to a Databricks supervisor](handoff.md).
+
 ## Durable execution
 
 Local sequential and loop workflows can use the existing workflow engine for

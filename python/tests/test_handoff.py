@@ -300,7 +300,8 @@ def test_sync_reports_a_conflicting_tool_id_and_never_deletes() -> None:
     ws = _ws({}, existing_tools=[existing])
     outcomes = sync_genie_tools(ws, "sup-1", (_tool(),))
     assert [outcome.action for outcome in outcomes] == ["conflict"]
-    assert "never deleted" in (outcomes[0].detail or "")
+    assert outcomes[0].detail is not None
+    assert "never deleted" in outcomes[0].detail
     ws.supervisor_agents.create_tool.assert_not_called()
     ws.supervisor_agents.update_tool.assert_not_called()
     ws.supervisor_agents.delete_tool.assert_not_called()

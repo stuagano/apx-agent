@@ -13,7 +13,7 @@ import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import pandas as pd
 import pytest
@@ -354,8 +354,22 @@ def test_small_sample_is_flagged(fake_mlflow: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _frame(pairs: list[tuple[bool | None, bool | None]]) -> tuple[Any, Any]:
-    """(current result, supervisor result) with one scorer's verdicts per row."""
+class _FrameResults(NamedTuple):
+    """The two fake eval results for one verdict matrix."""
+
+    current: Any
+    supervisor: Any
+
+
+class _FrameTargets(NamedTuple):
+    """The two compare targets matching the fake frames."""
+
+    current: CompareTarget
+    supervisor: CompareTarget
+
+
+def _frame(pairs: list[tuple[bool | None, bool | None]]) -> _FrameResults:
+    """Both targets' results, with one scorer's verdicts per row."""
     def frame(verdicts: list[bool | None]) -> Any:
         rows = [
             {
@@ -367,20 +381,24 @@ def _frame(pairs: list[tuple[bool | None, bool | None]]) -> tuple[Any, Any]:
         ]
         return SimpleNamespace(run_id="r", result_df=pd.DataFrame(rows))
 
-    return frame([current for current, _ in pairs]), frame([supervisor for _, supervisor in pairs])
+    return _FrameResults(
+        current=frame([current for current, _ in pairs]),
+        supervisor=frame([supervisor for _, supervisor in pairs]),
+    )
 
 
-def _targets_for_frames() -> tuple[CompareTarget, CompareTarget]:
-    current = CompareTarget("current", "c", "id-c", lambda question=None, **f: {})
-    supervisor = CompareTarget("supervisor", "s", "id-s", lambda question=None, **f: {})
-    return current, supervisor
+def _targets_for_frames() -> _FrameTargets:
+    return _FrameTargets(
+        current=CompareTarget("current", "c", "id-c", lambda question=None, **f: {}),
+        supervisor=CompareTarget("supervisor", "s", "id-s", lambda question=None, **f: {}),
+    )
 
 
 def test_verdict_names_the_better_target() -> None:
-    current_result, supervisor_result = _frame([(True, False)] * 12)
-    current, supervisor = _targets_for_frames()
+    results = _frame([(True, False)] * 12)
+    targets = _targets_for_frames()
     report = build_report(
-        current_result, supervisor_result, current=current, supervisor=supervisor,
+        results.current, results.supervisor, current=targets.current, supervisor=targets.supervisor,
         dataset="d", case_count=12,
     )
     summary = report.scorers[0]
@@ -390,10 +408,10 @@ def test_verdict_names_the_better_target() -> None:
 
 
 def test_verdict_even_and_informational_not_counted_as_pass() -> None:
-    current_result, supervisor_result = _frame([(True, True)] * 2)
-    current, supervisor = _targets_for_frames()
+    results = _frame([(True, True)] * 2)
+    targets = _targets_for_frames()
     report = build_report(
-        current_result, supervisor_result, current=current, supervisor=supervisor,
+        results.current, results.supervisor, current=targets.current, supervisor=targets.supervisor,
         dataset="d", case_count=2,
     )
     assert "even" in report.scorers[0].verdict
@@ -408,8 +426,8 @@ def test_string_assessments_are_informational_not_verdicts() -> None:
         }
     ]
     result = SimpleNamespace(run_id="r", result_df=pd.DataFrame(rows))
-    current, supervisor = _targets_for_frames()
-    report = build_report(result, result, current=current, supervisor=supervisor,
+    targets = _targets_for_frames()
+    report = build_report(result, result, current=targets.current, supervisor=targets.supervisor,
                           dataset="d", case_count=1)
     tally = report.current.scorers["genie_outcome_class"]
     assert tally.informational == 1

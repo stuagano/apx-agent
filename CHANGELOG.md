@@ -6,6 +6,42 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Hand off to a Databricks supervisor: plan one from the declared Genie
+  spaces, generate it, and compare it against the current agent on the same
+  evals (#1325).** `apx-agent handoff plan` inventories every statically
+  declared Genie space — `agent.toml` `genie_agent` bindings, the
+  `genie_tool` / `genie_query_tool` / `genie_agent_tool` factories,
+  `DataAgent(genie_space=...)`, and YAML `type: genie` entries — reads each
+  space's title and description, flags empty descriptions with a proposed
+  one (marked as proposed, since the supervisor routes on descriptions),
+  lists Genie One bindings as not hand-off-able as a space tool and
+  unresolved space IDs, and prints the invoking user's Genie access
+  findings; it creates nothing. `apx-agent handoff generate` is the same
+  dry run without `--create`; with it, the supervisor is created through
+  the existing supervisor code (or the saved `[tool.apx.deploy]
+  supervisor_id` is reused, and a new one is saved the way `supervisor
+  create` saves it) and one `genie_space` tool per space is synced through
+  the new `publish_genie_space_to_supervisor`: stable tool-ID slugs,
+  created when missing, updated when the description changed, never
+  deleted, with the same friendly upgrade message when the installed SDK
+  lacks the type. `--keep-agent` adds the current agent as one more
+  sub-agent through `publish_to_supervisor`. Nothing is written to
+  `agent.toml`. `apx-agent handoff compare DATASET --supervisor ID` scores
+  one dataset (a local file or a Unity Catalog eval dataset) against two
+  targets — the current agent as a deployed App/endpoint URL (same token
+  resolution as `eval run --endpoint-url`) or as any Python callable
+  (`pkg.module:fn`, any framework, no adapter), and the supervisor invoked
+  through the serving endpoint resolved and verified from its record —
+  with the Genie scorers plus the default scorers, on identical records
+  with independent conversations. The report is side by side (table or
+  JSON): per-scorer pass rates, latency p50/p95, outcome classes,
+  not-assessed counts (evidence a target does not carry is never read as a
+  pass or a fail), a plain verdict per scorer, a small-sample flag, and
+  the regressions — records the current agent passed and the supervisor
+  failed, with the question and each side's SQL and result shape, never
+  row values. `--experiment` logs both runs to one MLflow experiment
+  tagged `apx.handoff.role=current|supervisor` with the dataset version
+  recorded. Docs: `docs/multi-agent/handoff.md`.
 - **Genie calls are tagged in traces, and real Genie turns can be harvested
   into eval datasets and scored with Genie scorers (#1323).** Every Genie
   Conversation API call — the `genie_tool` / `genie_query_tool` /

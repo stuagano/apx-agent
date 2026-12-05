@@ -57,6 +57,11 @@ router = RouterAgent([
 
 An agent transfers the conversation to a peer. The new agent inherits the full conversation state. Use when a triage agent should hand off to a specialist and step aside.
 
+> `HandoffAgent` is a *local* composition pattern inside one application.
+> It is unrelated to `apx-agent handoff plan | generate | compare`, which
+> hands *orchestration* to a Databricks supervisor in the workspace — see
+> [Hand off to a Databricks supervisor](../multi-agent/handoff.md).
+
 ```python
 from apx_agent import HandoffAgent, Agent
 
