@@ -11719,6 +11719,7 @@ def preview_up(
             raise click.ClickException(
                 "Apps API preview requires an explicit --profile (same contract as agents deploy)."
             )
+        _preview_deploy_preflight(cwd)
         ws = _preview_workspace_client(profile)
         try:
             existing = ws.apps.get(names.app_name)
@@ -11771,6 +11772,40 @@ def preview_up(
                 )
         for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
             provider.up(ctx, ws)
+
+
+def _preview_deploy_preflight(cwd: Path) -> None:
+    """The deploy's agent.toml preflight, before preview providers create anything (#1343).
+
+    ``preview up`` used to hit ``require_agent_toml_ok`` only inside the deploy,
+    after provider ``prepare`` had already created Lakebase branches, UC clones,
+    or Genie copies — a bad ``[auth.user]`` then failed late, leaving those
+    objects behind. Run the same check on the same inputs first. Projects with
+    no agent.toml skip it: the deploy check only warns there, so there is no
+    FAIL to surface early.
+    """
+    if not (cwd / "agent.toml").is_file():
+        return
+    from ._agent_toml import require_agent_toml_ok
+    from ._apps_authorization import compile_authorization_plan
+
+    try:
+        config, agent = _config_from_project_or_agent(cwd, "agent:agent")
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if agent is None:
+        agent = _load_finalized_agent("agent:agent")
+    if config is not None:
+        config = _merged_config(agent, config)
+    try:
+        plan = compile_authorization_plan(
+            agent,
+            model=config.model if config is not None else _APPS_DEFAULT_MODEL,
+            agent_identity=config.identity if config is not None else None,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    require_agent_toml_ok(cwd, agent, plan, config)
 
 
 def _emit_preview_up_plan(
@@ -11834,6 +11869,54 @@ def _emit_preview_up_plan(
         click.echo(f"  {step}: {disposition}")
 
 
+def _preview_unregister_from_registry(ws: "WorkspaceClient", app_name: str, log: Callable[[str], None]) -> None:
+    """Remove the preview app's rows from the shared agent registry (#1340).
+
+    Preview deploys record the app under the same agent_id derivation as
+    `agents deploy` (``_slug(f"{name}_{host_short}")``); teardown deletes those
+    rows through the same helper `agents delete` uses. The shared
+    ``<catalog>.apx`` schema and its tables are NEVER dropped — other agents
+    may be recorded there. Missing tables (nothing was ever recorded) are a
+    quiet skip, and a removal failure warns without failing the teardown, so a
+    second `preview down` still exits 0.
+    """
+    from apx_agent._publish import _slug, remove_from_registry
+
+    cfg = _read_apx_agent_config()
+    try:
+        tables = _cli_registry_tables(ws, cfg, None, None)
+        exists = (
+            ws.tables.exists(tables.agents).table_exists is True
+            and ws.tables.exists(tables.tools).table_exists is True
+        )
+    except Exception as exc:
+        log(f"# registry: cleanup skipped (could not resolve or reach the registry tables: {exc})")
+        return
+    if not exists:
+        return  # nothing was ever recorded here
+    host = getattr(getattr(ws, "config", None), "host", None)
+    host_short = host.replace("https://", "").split(".")[0] if isinstance(host, str) else ""
+    agent_id = _slug(f"{app_name}_{host_short}")
+    try:
+        remove_from_registry(
+            agent_id=agent_id, registry_table=tables.agents, tools_table=tables.tools, ws=ws,
+        )
+        log(f"# registry: removed {app_name} from {tables.agents} / {tables.tools}")
+    except Exception as exc:
+        log(f"# warning: could not remove {app_name} from the agent registry: {exc}")
+
+
+def _app_is_deleting(app: Any) -> bool:
+    """True when a just-deleted app is still returned mid-teardown (#1341).
+
+    ``apps.get`` often keeps returning a deleted app while its compute tears
+    down; ``compute_status.state`` then reads DELETING. Compared as a string so
+    both the SDK enum and plain test doubles match.
+    """
+    state = getattr(getattr(app, "compute_status", None), "state", None)
+    return state is not None and str(state).upper().endswith("DELETING")
+
+
 @preview.command("down")
 @_PREVIEW_BRANCH_OPT
 @_PREVIEW_PR_OPT
@@ -11853,10 +11936,13 @@ def preview_down(
 ) -> None:
     """Tear down the preview app for a branch or PR.
 
-    Idempotent: a missing app is a no-op (provider resources such as the
-    Lakebase data branch are still torn down). Only an app carrying the
-    [apx-preview …] description marker is deleted — an app `preview up` did
-    not create is refused. Session and memory stores are preserved.
+    Idempotent: a missing (or already-deleted) app reports "nothing to do"
+    with exit code 0 — provider resources such as the Lakebase data branch
+    are still torn down, and the preview app's rows are removed from the
+    shared agent registry (the registry schema and tables are never dropped).
+    Only an app carrying the [apx-preview …] description marker is deleted —
+    an app `preview up` did not create is refused. Session and memory stores
+    are preserved.
     """
     from . import _preview as pv
     from . import _preview_lakebase as lb
@@ -11881,11 +11967,13 @@ def preview_down(
         if dry_run:
             state_path = f"/Shared/apx-agent/{names.app_name}/_state/{effective_target}.json"
             steps = {
-                "check": "read the app; missing -> nothing to do (idempotent)",
+                "check": "read the app; missing or already deleting -> nothing to do (idempotent)",
                 "marker": "refuse to delete an app without the [apx-preview] marker",
                 "runtime": "clean the owned Runtime Store (session/memory stores preserved)",
                 "delete": "delete the app" if route.path == "apps_api"
                           else f"databricks bundle destroy --target {effective_target} (throwaway target, restored after)",
+                "registry": "remove the preview app's rows from the shared agent registry "
+                            "(the registry schema and tables are never dropped; missing tables tolerated)",
                 "state": "clear deploy state (best-effort)",
             }
             for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
@@ -11930,6 +12018,7 @@ def preview_down(
             # schema they read.
             for provider in reversed(pv.PREVIEW_RESOURCE_PROVIDERS):
                 provider.down(ctx, ws)
+            _preview_unregister_from_registry(ws, names.app_name, log)
             log(f"# nothing to do: no preview app {names.app_name}")
             if json_output:
                 click.echo(json.dumps({
@@ -11944,14 +12033,19 @@ def preview_down(
                 f"App {names.app_name!r} does not carry the [apx-preview …] marker; "
                 "refusing to delete an app `preview up` did not create."
             )
-        if not assume_yes:
+        # A just-deleted app is often still returned mid-teardown; treat it as
+        # already gone (#1341) — no confirmation prompt, no second delete.
+        already_deleting = _app_is_deleting(app)
+        if not already_deleting and not assume_yes:
             click.confirm(
                 f"Delete preview app {names.app_name} and its owned Runtime Store data? "
                 "Session and memory stores are preserved.",
                 abort=True,
             )
         native = route.config is not None and route.config.target == "durable_agent_server"
-        app_exists = cleanup_app_runtime(ws, names.app_name, native=native)
+        # cleanup_app_runtime also reports False when the app and its Runtime
+        # Store are already gone — a second `down` then has nothing to destroy.
+        app_exists = False if already_deleting else cleanup_app_runtime(ws, names.app_name, native=native)
         if route.path == "bundle":
             if app_exists:
                 _preview_bundle_destroy(cwd=cwd, route=route, names=names, profile=profile, log=log)
@@ -11966,18 +12060,22 @@ def preview_down(
         # clone schema they read is dropped (see PreviewResourceProvider).
         for provider in reversed(pv.PREVIEW_RESOURCE_PROVIDERS):
             provider.down(ctx, ws)
+        _preview_unregister_from_registry(ws, names.app_name, log)
         try:
             delete_deploy_state(ws, names.app_name, effective_target)
-            log(f"# cleared deploy state: /Shared/apx-agent/{names.app_name}/_state/{effective_target}.json")
+            if app_exists:
+                log(f"# cleared deploy state: /Shared/apx-agent/{names.app_name}/_state/{effective_target}.json")
         except Exception as exc:
             log(f"# warning: could not clear deploy state ({exc})")
         if json_output:
             click.echo(json.dumps({
                 "ok": True, "app_name": names.app_name, "bundle_target": effective_target,
-                "destroyed": True, "nothing_to_do": False,
+                "destroyed": app_exists, "nothing_to_do": not app_exists,
             }))
-        else:
+        elif app_exists:
             click.echo(f"destroyed preview {names.app_name} ({effective_target})")
+        else:
+            click.echo(f"nothing to do: no preview app {names.app_name} ({effective_target})")
 
 
 @preview.command("promote")

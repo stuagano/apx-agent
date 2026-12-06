@@ -550,6 +550,18 @@ def test_up_apply_grants_runs_per_statement_outcomes(tmp_path: Path, sql: FakeSq
     assert "GRANT FAILED — GRANT SELECT ON TABLE `main`.`sales__feature_x`.`payments`" in err
 
 
+def test_up_apply_grants_prints_each_statement_once(tmp_path: Path, sql: FakeSql, capsys: Any) -> None:
+    """#1342: --apply-grants prints one line per statement (its outcome), not the list twice."""
+    ctx = _prepared_ctx(tmp_path, sql, apply_grants=True)
+    _PROVIDER.up(ctx, _ws())
+    err = capsys.readouterr().err
+    table_map = ctx.handoff[pv.UC_TABLE_MAP_HANDOFF_KEY]
+    for statement in puc.grant_statements(table_map, "sp-1"):
+        assert err.count(statement) == 1
+        assert f"# uc: granted — {statement}" in err
+    assert "needs these grants" not in err  # no print-the-list-then-apply duplication
+
+
 def test_up_without_a_principal_fails_loudly(tmp_path: Path, sql: FakeSql) -> None:
     ctx = _prepared_ctx(tmp_path, sql)
     ws = MagicMock(name="ws")

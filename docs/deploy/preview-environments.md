@@ -55,8 +55,19 @@ The marker is the ownership contract:
   collide is never touched. Re-running `up` over an app that does carry the
   marker is a normal redeploy.
 - `preview down` **refuses to delete** an app without the marker, and is
-  idempotent: when the app is already gone it clears any leftover deploy
-  state and reports "nothing to do" with exit code 0.
+  idempotent: when the app is already gone — or still being deleted from an
+  earlier `down`, when the Apps API briefly keeps returning it — it clears
+  any leftover deploy state and reports "nothing to do" with exit code 0.
+
+`preview up` records the preview app in the shared workspace agent registry
+(`<catalog>.apx.agent_registry` and `<catalog>.apx.agent_tools`), creating
+the schema on first use. `preview down` removes the preview app's rows from
+both tables again. The shared `<catalog>.apx` schema and its tables are
+never dropped — other agents may be recorded there — and a second `down`
+(rows or tables already gone) still exits 0; a registry cleanup failure
+warns without failing the teardown. (Recording may warn and skip its
+default table tags on a transient warehouse `RESOURCE_EXHAUSTED`; the rows
+are still written.)
 
 ## Which deploy path runs
 
