@@ -12,6 +12,14 @@ All notable changes to apx-agent. Format loosely follows
   agent implies into `[auth.user] additional_api_scopes` before the deploy
   preflight instead of only failing the check (#1330).
 
+- **The deploy authorization summary no longer labels a resource-less
+  user-identity tool as `App credentials` (#1331).** A custom tool that runs
+  OBO as the calling user (for example a scaffolded `Dependencies.Workspace`
+  SQL tool with no declared resource or scope) now shows `calling user (OBO;
+  no scopes declared)`; `App credentials` remains only for service-identity
+  operations.
+
+
 - **Preview environments, stage 4: declared Unity Catalog tables are cloned
   into a marked per-preview schema, the Genie copies are rewritten to read
   the clones, and the preview app is bound to them (#1320).** `apx-agent

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import click
+from pydantic import ValidationError
 
 MAX_APP_NAME_LEN = 30
 _BASE_PREFIX_LEN = 12
@@ -202,7 +203,13 @@ def detect_preview_route(cwd: Path) -> PreviewRoute:
     from .cli import _apps_api_app_name, _read_databricks_yml, _resolve_app_name
     from ._inspection import _load_agent_config
 
-    config = _load_agent_config(pyproject_path=cwd / "pyproject.toml")
+    try:
+        config = _load_agent_config(pyproject_path=cwd / "pyproject.toml")
+    except ValidationError as exc:
+        # e.g. session={type: "inmemory"} on a durable agent — report the
+        # declaration error, not a traceback (#1334).
+        message = "; ".join(error["msg"] for error in exc.errors())
+        raise click.ClickException(f"Invalid agent configuration: {message}") from exc
     if config is not None and config.deploy is not None and config.deploy.backend == "apps_api":
         return PreviewRoute(
             path="apps_api", base_app_name=_apps_api_app_name(cwd, config.name),

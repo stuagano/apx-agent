@@ -17,6 +17,7 @@ from apx_agent._apps_authorization import (
     AuthorizationPlan,
     OperationAuthorization,
     ResolvedAppDependency,
+    _operation_authorization_lines,
     authorization_summary_lines,
     compile_authorization_plan,
     infer_operation_authorization,
@@ -547,6 +548,38 @@ def test_authorization_summary_is_deterministic_and_complete() -> None:
         "Admin groups:",
         "  - admins: CAN_MANAGE",
     ]
+
+
+def test_resource_less_user_tool_is_not_labeled_app_credentials() -> None:
+    """#1331: a scaffolded custom SQL tool (``Dependencies.Workspace``) runs OBO
+    as the calling user; the summary must not claim ``App credentials``."""
+
+    def sample_dicom_tags(ws: Dependencies.Workspace) -> dict[str, Any]:
+        return {"rows": []}
+
+    operation = infer_operation_authorization(sample_dicom_tags)
+
+    assert operation.execution_identity == "user"
+    assert operation.resources == ()
+    [line] = _operation_authorization_lines((operation,))
+    assert line == (
+        "sample_dicom_tags | user | (no declared resource) | "
+        "calling user (OBO; no scopes declared)"
+    )
+    assert "App credentials" not in line
+
+
+def test_resource_less_service_tool_keeps_app_credentials() -> None:
+    """A tool with no user dependency genuinely runs on the App's credentials."""
+
+    def background() -> str:
+        return "ok"
+
+    operation = infer_operation_authorization(background)
+
+    assert operation.execution_identity == "service"
+    [line] = _operation_authorization_lines((operation,))
+    assert line == "background | service | (no declared resource) | App credentials"
 
 
 def _plan_with_scopes(*scopes: str) -> AuthorizationPlan:
