@@ -6,6 +6,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- `apx-agent agents scaffold` gains `--genie` / `--vector-search` flags that
+  pre-declare the matching user API scopes in the generated `agent.toml`, and
+  `apx-agent agents deploy` gains `--fix-scopes`, which unions the scopes the
+  agent implies into `[auth.user] additional_api_scopes` before the deploy
+  preflight instead of only failing the check (#1330).
+
 - **Preview environments, stage 4: declared Unity Catalog tables are cloned
   into a marked per-preview schema, the Genie copies are rewritten to read
   the clones, and the preview app is bound to them (#1320).** `apx-agent

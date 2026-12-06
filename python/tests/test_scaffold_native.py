@@ -103,6 +103,45 @@ def test_native_scaffold_rejects_incompatible_options(tmp_path, options):
     assert not (tmp_path / "orders" / "agent.py").exists()
 
 
+# --- scope pre-declaration flags (#1330) -------------------------------------
+
+
+def _declared_user_scopes(root: Path) -> list[str]:
+    from apx_agent._agent_toml import load_agent_toml
+
+    project = load_agent_toml(root)
+    assert project is not None and project.user_auth.required is True
+    return sorted(str(s) for s in project.user_auth.additional_api_scopes)
+
+
+def test_native_scaffold_scope_flags_declare_genie_and_vector_search(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_is_inside_framework_repo", lambda _: False)
+    result = CliRunner().invoke(cli.main, ["agents", "scaffold", "orders", "--here", "--dir", str(tmp_path),
+                                           "--template", "data", "--catalog", "samples", "--schema", "nyctaxi",
+                                           "--no-interactive", "--genie", "--vector-search"])
+    assert result.exit_code == 0, result.output
+    manifest = tmp_path / "orders" / "agent.toml"
+    verify(Artifact(str(manifest), min_bytes=60, must_contain='"vector-search"'))
+    assert _declared_user_scopes(tmp_path / "orders") == ["ai-gateway", "genie", "sql", "vector-search"]
+
+
+def test_native_scaffold_without_scope_flags_keeps_the_plan_scopes(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_is_inside_framework_repo", lambda _: False)
+    result = CliRunner().invoke(cli.main, ["agents", "scaffold", "orders", "--here", "--dir", str(tmp_path),
+                                           "--template", "data", "--catalog", "samples", "--schema", "nyctaxi",
+                                           "--no-interactive"])
+    assert result.exit_code == 0, result.output
+    assert _declared_user_scopes(tmp_path / "orders") == ["ai-gateway", "sql"]
+
+
+def test_scope_flags_require_the_native_runtime(tmp_path):
+    result = CliRunner().invoke(cli.main, ["agents", "scaffold", "orders", "--here", "--dir", str(tmp_path),
+                                           "--template", "base", "--no-interactive",
+                                           "--runtime", "responses_agent", "--genie"])
+    assert result.exit_code != 0 and "durable_agent_server" in result.output
+    assert not (tmp_path / "orders" / "agent.py").exists()
+
+
 # --- default model (#955) ---------------------------------------------------
 
 

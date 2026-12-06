@@ -3933,6 +3933,7 @@ def _scaffold_apps(
     trace_warehouse_default: str | None = None,
     profile: str | None = None,
     runtime: str = "responses_agent",
+    declared_user_scopes: tuple[str, ...] = (),
 ) -> None:
     """Write a Databricks Apps-ready project layout into ``target``.
 
@@ -4137,7 +4138,7 @@ def _scaffold_apps(
     if runtime == "durable_agent_server":
         from ._project_gen import write_agentbricks_project
 
-        write_agentbricks_project(target)  # a standard Agent Bricks project (ADR 0001)
+        write_agentbricks_project(target, extra_user_scopes=declared_user_scopes)  # a standard Agent Bricks project (ADR 0001)
 
 
 def _materialize_agent(
@@ -4425,12 +4426,23 @@ def _echo_scaffold_next_steps(
         "'none' skips CI files."
     ),
 )
+@click.option(
+    "--genie", "genie_scope", is_flag=True, default=False,
+    help="Pre-declare the genie user API scope in the generated agent.toml, so a "
+         "genie_space= added to agent.py later deploys without an agent.toml edit.",
+)
+@click.option(
+    "--vector-search", "vector_search_scope", is_flag=True, default=False,
+    help="Pre-declare the vector-search user API scope in the generated agent.toml, "
+         "so a vector_index= added to agent.py later deploys without an agent.toml edit.",
+)
 def scaffold(
     name: str, directory: str, scaffold_target: str | None, force: bool, here: bool,
     catalog: str | None, schema: str | None, profile: str | None,
     scaffold_template: str | None, coworker_spec: str | None, use_data: bool,
     lakebase: bool | None, interactive: bool | None, deploy: bool,
     ci_provider: str | None, runtime: str | None,
+    genie_scope: bool, vector_search_scope: bool,
 ) -> None:
     """Generate a new agent project at <NAME>.
 
@@ -4578,6 +4590,22 @@ def scaffold(
         if ci_provider not in (None, "none"):
             raise click.UsageError("Bundle CI templates require --runtime responses_agent; native scaffolds omit them.")
 
+    # --genie/--vector-search pre-declare the matching user API scopes in the
+    # generated agent.toml (#1330), reusing the resource kind → scope map.
+    from ._resources import _KIND_TO_SCOPE
+
+    declared_scopes = tuple(sorted(
+        _KIND_TO_SCOPE[kind]
+        for enabled, kind in ((genie_scope, "genie_space"), (vector_search_scope, "vector_search_index"))
+        if enabled
+    ))
+    if declared_scopes and scaffold_runtime != "durable_agent_server":
+        raise click.UsageError(
+            "--genie/--vector-search pre-declare agent.toml user API scopes; "
+            "only the native (durable_agent_server) runtime writes agent.toml.")
+    if declared_scopes and coworker_spec:
+        raise click.UsageError("--genie/--vector-search do not apply to --coworker scaffolds.")
+
     # -----------------------------------------------------------------------
     # Step 3: onboard TOML handoff — before demo data-source resolve so TBD
     # placeholders are not silently overwritten by samples.nyctaxi.
@@ -4643,6 +4671,7 @@ def scaffold(
             join_key=join_key, instructions=instructions, ci=ci,
             trace_warehouse_default=trace_warehouse_default,
             profile=profile, runtime=scaffold_runtime,
+            declared_user_scopes=declared_scopes,
         )
     else:
         raise click.UsageError(_MODEL_SERVING_REMOVED.format(command="agents scaffold"))
@@ -7063,6 +7092,13 @@ def _deploy_from_yaml(
          "permissions are preserved.",
 )
 @click.option(
+    "--fix-scopes", is_flag=True, default=False,
+    help="Union the user API scopes the agent implies into [auth.user] "
+         "additional_api_scopes in agent.toml before the deploy preflight, so "
+         "adding genie_space=/vector_index= to agent.py deploys without a hand "
+         "edit. Rewrites only that one line. Only used by --target apps.",
+)
+@click.option(
     "--auto-build-wheel/--no-auto-build-wheel", default=True,
     help="Build a local APX wheel when the project needs one and stage it "
          "for deployment. Native projects stage their declared sources; "
@@ -7182,6 +7218,7 @@ def deploy(
     bundle_target: str,
     no_run: bool,
     auto_update_yml: bool,
+    fix_scopes: bool,
     auto_build_wheel: bool,
     auto_experiment: bool,
     readyz_gate: bool,
@@ -7294,6 +7331,7 @@ def deploy(
             bundle_target=bundle_target,
             no_run=no_run,
             auto_update_yml=auto_update_yml,
+            fix_scopes=fix_scopes,
             auto_build_wheel=auto_build_wheel,
             auto_experiment=auto_experiment,
             vars=vars,
@@ -10199,6 +10237,7 @@ def _deploy_apps(
     bundle_target: str,
     no_run: bool,
     auto_update_yml: bool,
+    fix_scopes: bool = False,
     auto_build_wheel: bool,
     auto_experiment: bool = True,
     vars: tuple[str, ...] = (),
@@ -10239,6 +10278,7 @@ def _deploy_apps(
             cwd=cwd, module=module, profile=profile,
             bundle_target=bundle_target, no_run=no_run,
             auto_update_yml=auto_update_yml,
+            fix_scopes=fix_scopes,
             auto_build_wheel=auto_build_wheel,
             auto_experiment=auto_experiment,
             vars=vars,
@@ -10336,6 +10376,7 @@ def _deploy_apps_body(
     bundle_target: str,
     no_run: bool,
     auto_update_yml: bool,
+    fix_scopes: bool = False,
     auto_build_wheel: bool,
     auto_experiment: bool = True,
     vars: tuple[str, ...] = (),
@@ -10431,7 +10472,7 @@ def _deploy_apps_body(
             raise click.ClickException(str(exc)) from exc
         from ._agent_toml import require_agent_toml_ok
 
-        require_agent_toml_ok(cwd, agent, authorization_plan, effective_config)
+        require_agent_toml_ok(cwd, agent, authorization_plan, effective_config, fix_scopes=fix_scopes)
         require_workspace_scope_allowlist(workspace, authorization_plan)
         return deploy_apps_api(
             cwd=cwd, agent=agent, config=effective_config, plan=authorization_plan,
@@ -10601,7 +10642,7 @@ def _deploy_apps_body(
         raise click.ClickException(str(exc)) from exc
     from ._agent_toml import require_agent_toml_ok
 
-    require_agent_toml_ok(cwd, agent, authorization_plan, effective_config)
+    require_agent_toml_ok(cwd, agent, authorization_plan, effective_config, fix_scopes=fix_scopes)
     _validate_apps_authorization_plan(
         authorization_plan,
         family_permissions,

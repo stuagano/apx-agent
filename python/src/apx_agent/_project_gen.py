@@ -22,6 +22,7 @@ from __future__ import annotations
 import inspect
 import keyword
 import re
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -802,11 +803,12 @@ def _load_project_agent(root: Path) -> Any:
         sys.modules.update(shadowed)
 
 
-def write_agentbricks_project(root: Path) -> None:
+def write_agentbricks_project(root: Path, *, extra_user_scopes: Iterable[str] = ()) -> None:
     """Write what makes *root* a standard Agent Bricks project (ADR 0001).
 
     Every durable project gets ``agent.toml``, which deploy stages and never
     generates; it is authored after scaffold, so it is written only when absent.
+    ``extra_user_scopes`` pre-declares scopes the scaffold flags imply (#1330).
     Projects deployed by the ``agentbricks`` CLI also get ``.agentbricks/project.toml``
     (written when absent) and the APX-generated ``server.py`` and ``app.yaml``
     (refreshed while they carry the marker). App Space and ``apps_api`` hosts keep
@@ -841,6 +843,6 @@ def write_agentbricks_project(root: Path) -> None:
     if not (root / "agent.toml").exists():
         plan = _apps_authorization.compile_authorization_plan(
             agent, model=config.model, agent_identity=config.identity)
-        write_agent_toml(root, config, plan, agent)
+        write_agent_toml(root, config, plan, agent, extra_scopes=extra_user_scopes)
     if cli and not (root / ".agentbricks" / "project.toml").exists():
         write_project_metadata(root, framework="langgraph", template="apx")
