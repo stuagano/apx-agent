@@ -6,12 +6,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent doctor`: a managed store that deployment will create no longer warns "feature enablement is unverified" (#1332).** The provision-deferred NotFound branch now reads "store not provisioned yet; deployment will create it"; the strict check (no `provision_stores`) keeps the unverified wording and stays a FAIL.
+
 - **The deploy authorization summary no longer labels a resource-less
   user-identity tool as `App credentials` (#1331).** A custom tool that runs
   OBO as the calling user (for example a scaffolded `Dependencies.Workspace`
   SQL tool with no declared resource or scope) now shows `calling user (OBO;
   no scopes declared)`; `App credentials` remains only for service-identity
   operations.
+
 
 - **Preview environments, stage 4: declared Unity Catalog tables are cloned
   into a marked per-preview schema, the Genie copies are rewritten to read
