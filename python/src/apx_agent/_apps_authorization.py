@@ -309,11 +309,15 @@ def _operation_authorization_lines(
     lines: list[str] = []
     for operation in sorted(operations, key=lambda item: item.name):
         if not operation.resources:
-            authorization = (
-                ", ".join(operation.user_api_scopes)
-                if operation.user_api_scopes
-                else "App credentials"
-            )
+            if operation.user_api_scopes:
+                authorization = ", ".join(operation.user_api_scopes)
+            elif operation.execution_identity == "user":
+                # Runs OBO as the calling user (the principal column already
+                # says ``user``); with no declared resource or scope there is
+                # nothing more specific to claim — never "App credentials".
+                authorization = "calling user (OBO; no scopes declared)"
+            else:
+                authorization = "App credentials"
             lines.append(
                 f"{operation.name} | {_principal_clause(operation)} | "
                 f"(no declared resource) | {authorization}"
