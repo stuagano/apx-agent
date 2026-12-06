@@ -518,6 +518,221 @@ def test_down_json_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
 
 # ---------------------------------------------------------------------------
+# #1341: an already-gone app reports "nothing to do", not "destroyed"
+# ---------------------------------------------------------------------------
+
+
+def test_down_reports_nothing_to_do_when_cleanup_finds_the_app_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """apps.get still returns the just-deleted app; cleanup finds nothing left."""
+    _apps_api_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    existing = SimpleNamespace(name="proof-feature-x", description=pv.preview_marker("feature-x"))
+    ws = _fake_ws(lambda name: existing)
+    _patch_workspace(monkeypatch, ws)
+    monkeypatch.setattr("apx_agent._agentbricks_deploy.cleanup_app_runtime", lambda *a, **k: False)
+    monkeypatch.setattr("apx_agent.cli.delete_deploy_state", lambda *a: None)
+    result = CliRunner().invoke(main, ["preview", "down", "--branch", "feature/x", "--profile", "ci", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "nothing to do: no preview app proof-feature-x (dev)" in result.output
+    assert "destroyed preview" not in result.output
+    ws.apps.delete.assert_not_called()
+
+
+def test_down_nothing_to_do_json_output_when_the_app_is_already_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _apps_api_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    existing = SimpleNamespace(name="proof-feature-x", description=pv.preview_marker("feature-x"))
+    ws = _fake_ws(lambda name: existing)
+    _patch_workspace(monkeypatch, ws)
+    monkeypatch.setattr("apx_agent._agentbricks_deploy.cleanup_app_runtime", lambda *a, **k: False)
+    monkeypatch.setattr("apx_agent.cli.delete_deploy_state", lambda *a: None)
+    result = CliRunner().invoke(
+        main, ["preview", "down", "--branch", "feature/x", "--profile", "ci", "--yes", "--json-output"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output.strip().splitlines()[-1])
+    assert payload == {
+        "ok": True, "app_name": "proof-feature-x", "bundle_target": "dev",
+        "destroyed": False, "nothing_to_do": True,
+    }
+    ws.apps.delete.assert_not_called()
+
+
+def test_down_treats_a_deleting_app_as_already_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A just-deleted app is often still returned mid-teardown (compute DELETING)."""
+    _apps_api_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    existing = SimpleNamespace(
+        name="proof-feature-x", description=pv.preview_marker("feature-x"),
+        compute_status=SimpleNamespace(state="DELETING"),
+    )
+    ws = _fake_ws(lambda name: existing)
+    _patch_workspace(monkeypatch, ws)
+    monkeypatch.setattr(
+        "apx_agent._agentbricks_deploy.cleanup_app_runtime",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("cleanup ran for a deleting app")),
+    )
+    monkeypatch.setattr("apx_agent.cli.delete_deploy_state", lambda *a: None)
+    result = CliRunner().invoke(main, ["preview", "down", "--branch", "feature/x", "--profile", "ci", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "nothing to do: no preview app proof-feature-x (dev)" in result.output
+    ws.apps.delete.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# #1340: preview down removes the preview app's agent-registry rows
+# ---------------------------------------------------------------------------
+
+
+def _registry_harness(monkeypatch: pytest.MonkeyPatch, ws: Any, *, tables_exist: bool = True) -> list[str]:
+    """Record the SQL the registry cleanup runs; tables live in example_catalog.apx."""
+    statements: list[str] = []
+
+    def fake_sql(ws_arg: Any, statement: str, **kwargs: Any) -> list[dict[str, Any]]:
+        statements.append(statement)
+        if "current_catalog()" in statement:
+            return [{"catalog": "example_catalog"}]
+        return []
+
+    monkeypatch.setattr("apx_agent._sql.run_sql", fake_sql)
+    ws.config.host = "https://example-workspace.cloud.databricks.com"
+    ws.tables.exists.return_value = SimpleNamespace(table_exists=tables_exist)
+    return statements
+
+
+def test_down_unregisters_the_preview_app_and_never_drops_the_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _apps_api_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    existing = SimpleNamespace(name="proof-feature-x", description=pv.preview_marker("feature-x"))
+    ws = _fake_ws(lambda name: existing)
+    _patch_workspace(monkeypatch, ws)
+    monkeypatch.setattr("apx_agent._agentbricks_deploy.cleanup_app_runtime", lambda *a, **k: True)
+    monkeypatch.setattr("apx_agent.cli.delete_deploy_state", lambda *a: None)
+    statements = _registry_harness(monkeypatch, ws)
+    result = CliRunner().invoke(main, ["preview", "down", "--branch", "feature/x", "--profile", "ci", "--yes"])
+    assert result.exit_code == 0, result.output
+    agent_id = "proof_feature_x_example_workspace"
+    assert f"DELETE FROM example_catalog.apx.agent_registry WHERE agent_id = '{agent_id}'" in statements
+    assert f"DELETE FROM example_catalog.apx.agent_tools WHERE agent_id = '{agent_id}'" in statements
+    # The shared <catalog>.apx schema and its tables are never dropped.
+    assert not any(statement.lstrip().upper().startswith("DROP") for statement in statements)
+    assert "# registry: removed proof-feature-x" in result.output
+
+
+def test_down_skips_registry_cleanup_when_the_tables_do_not_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Down when nothing was ever recorded (or a second down) exits 0."""
+    from databricks.sdk.errors import NotFound
+
+    _apps_api_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    ws = _fake_ws(NotFound("proof-feature-x"))  # the app is already gone
+    _patch_workspace(monkeypatch, ws)
+    monkeypatch.setattr("apx_agent.cli.delete_deploy_state", lambda *a: None)
+    statements = _registry_harness(monkeypatch, ws, tables_exist=False)
+    result = CliRunner().invoke(main, ["preview", "down", "--branch", "feature/x", "--profile", "ci", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "nothing to do" in result.output
+    assert not any(statement.startswith("DELETE") for statement in statements)
+
+
+def test_down_registry_cleanup_failure_warns_without_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _apps_api_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    existing = SimpleNamespace(name="proof-feature-x", description=pv.preview_marker("feature-x"))
+    ws = _fake_ws(lambda name: existing)
+    _patch_workspace(monkeypatch, ws)
+    monkeypatch.setattr("apx_agent._agentbricks_deploy.cleanup_app_runtime", lambda *a, **k: True)
+    monkeypatch.setattr("apx_agent.cli.delete_deploy_state", lambda *a: None)
+    _registry_harness(monkeypatch, ws)
+
+    def failing_sql(ws_arg: Any, statement: str, **kwargs: Any) -> list[dict[str, Any]]:
+        if statement.startswith("DELETE"):
+            raise RuntimeError("boom")
+        if "current_catalog()" in statement:
+            return [{"catalog": "example_catalog"}]
+        return []
+
+    monkeypatch.setattr("apx_agent._sql.run_sql", failing_sql)
+    result = CliRunner().invoke(main, ["preview", "down", "--branch", "feature/x", "--profile", "ci", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "destroyed preview proof-feature-x" in result.output
+    assert "# warning: could not remove proof-feature-x from the agent registry" in result.output
+
+
+# ---------------------------------------------------------------------------
+# #1343: preview up runs the deploy's agent.toml preflight before providers
+# ---------------------------------------------------------------------------
+
+
+def test_up_fails_agent_toml_preflight_before_providers_prepare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bad [auth.user] fails before any provider creates workspace objects."""
+    _apps_api_project(tmp_path)
+    (tmp_path / "agent.py").write_text(
+        "from apx_agent import Agent, Dependencies\n"
+        "def whoami(ws: Dependencies.UserClient) -> str:\n"
+        '    """Needs the calling user."""\n'
+        "    return ws.current_user.me().user_name\n"
+        'agent = Agent(name="proof", tools=[whoami])\n'
+    )
+    (tmp_path / "agent.toml").write_text(
+        'schema_version = 1\n\n[agent]\nframework = "langgraph"\nserver = "agentbricks"\n\n'
+        "[auth.user]\nrequired = false\nadditional_api_scopes = []\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    import sys
+
+    monkeypatch.delitem(sys.modules, "agent", raising=False)  # don't reuse another test's agent.py
+    prepare_calls: list[str] = []
+    spy = SimpleNamespace(
+        name="spy",
+        env=lambda ctx: {},
+        plan=lambda ctx: "spy plan",
+        down_plan=lambda ctx: "spy down plan",
+        prepare=lambda ctx, ws: prepare_calls.append("prepare") or {},
+        up=lambda ctx, ws: None,
+        down=lambda ctx, ws: None,
+    )
+    monkeypatch.setattr("apx_agent._preview.PREVIEW_RESOURCE_PROVIDERS", [spy])
+    monkeypatch.setattr(
+        "databricks.sdk.WorkspaceClient",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("workspace client built before the preflight")),
+    )
+    result = CliRunner().invoke(main, ["preview", "up", "--branch", "feature/x", "--profile", "ci"])
+    assert result.exit_code != 0
+    assert "tools need a request user" in result.output
+    assert "required = true" in result.output
+    assert prepare_calls == []
+
+
+def test_up_preflight_skips_projects_without_agent_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No agent.toml: the deploy check only warns, so preview up proceeds."""
+    from databricks.sdk.errors import NotFound
+
+    _apps_api_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _patch_workspace(monkeypatch, _fake_ws(NotFound("proof-feature-x")))
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr("apx_agent.cli._deploy_apps", _no_deploy(captured))
+    result = CliRunner().invoke(main, ["preview", "up", "--branch", "feature/x", "--profile", "ci"])
+    assert result.exit_code == 0, result.output
+    assert captured["app_name_override"] == "proof-feature-x"
+
+
+# ---------------------------------------------------------------------------
 # deploy layer: the preview name flows everywhere, stores stay shared
 # ---------------------------------------------------------------------------
 

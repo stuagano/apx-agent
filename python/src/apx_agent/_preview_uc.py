@@ -580,9 +580,11 @@ class UcCloneProvider:
     def up(self, ctx: PreviewContext, ws: Any) -> None:
         """Print the clone GRANTs for the preview app principal; apply only with --apply-grants.
 
-        Grants cover the clones only — main's schema is never granted on. The
-        apply path runs as the invoking user through the shared helper, one
-        outcome per statement. Nothing is ever granted automatically, and
+        Grants cover the clones only — main's schema is never granted on. Without
+        ``--apply-grants`` the full list is printed with the rerun guidance and
+        nothing is applied. With ``--apply-grants`` each statement prints once,
+        together with its outcome — the apply path runs as the invoking user
+        through the shared helper. Nothing is ever granted automatically, and
         there is no prompt (CI and --json-output safe).
         """
         if not ctx.clone_tables:
@@ -592,14 +594,14 @@ class UcCloneProvider:
             return
         principal = _app_principal(ctx, ws)
         statements = grant_statements(table_map, principal)
-        click.echo(
-            "# uc: the preview app principal needs these grants on the clones (never on main); "
-            "rerun with --apply-grants to apply them as yourself, or run them by hand:",
-            err=True,
-        )
-        for statement in statements:
-            click.echo(f"#   {statement}", err=True)
         if not ctx.apply_grants:
+            click.echo(
+                "# uc: the preview app principal needs these grants on the clones (never on main); "
+                "rerun with --apply-grants to apply them as yourself, or run them by hand:",
+                err=True,
+            )
+            for statement in statements:
+                click.echo(f"#   {statement}", err=True)
             return
         warehouse = require_warehouse_id(ctx.cwd)
         outcomes = apply_grant_plan(ws, GenieGrantPlan(tuple(statements), warehouse))

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from unittest.mock import MagicMock
 
 import click
@@ -61,8 +61,9 @@ entrypoint = "app"
 """
 
 _AGENT_PY = (
-    "from apx_agent import LlmAgent\n"
-    'agent = LlmAgent(name="proof", instructions="Be helpful.")\n'
+    "from apx_agent import LlmAgent, platform_tools\n"
+    'agent = LlmAgent(name="proof", instructions="Be helpful.",\n'
+    '                 tools=[*platform_tools("pricing", "user_pricing")])\n'
 )
 
 _AGENT_TOML = """\
@@ -71,6 +72,9 @@ schema_version = 1
 [agent]
 framework = "langgraph"
 server = "agentbricks"
+
+[session_store]
+name = "apx-proof-sessions"
 
 [auth.user]
 required = true
@@ -149,7 +153,14 @@ def _live(space_id: str, title: str, *, warehouse: str = "wh-1", space: dict[str
     )
 
 
-def _fake_ws(*, with_main: bool = True) -> tuple[Any, dict[str, Any]]:
+class _FakeWs(NamedTuple):
+    """The fake workspace plus its backing state — one opaque harness value."""
+
+    ws: Any
+    state: dict[str, Any]
+
+
+def _fake_ws(*, with_main: bool = True) -> _FakeWs:
     """A stateful fake workspace: genie, apps, permissions — injected, no live calls."""
     state: dict[str, Any] = {"spaces": {}, "app": None}
     if with_main:
@@ -192,7 +203,7 @@ def _fake_ws(*, with_main: bool = True) -> tuple[Any, dict[str, Any]]:
     ws.genie.trash_space.side_effect = trash_space
     ws.apps.get.side_effect = get_app
     ws.permissions.get.return_value = SimpleNamespace(access_control_list=[])
-    return ws, state
+    return _FakeWs(ws, state)
 
 
 def _no_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
