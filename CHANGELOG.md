@@ -6,7 +6,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- `apx-agent agents scaffold` gains `--genie` / `--vector-search` flags that
+  pre-declare the matching user API scopes in the generated `agent.toml`, and
+  `apx-agent agents deploy` gains `--fix-scopes`, which unions the scopes the
+  agent implies into `[auth.user] additional_api_scopes` before the deploy
+  preflight instead of only failing the check (#1330).
+
 - **`apx-agent doctor`: a managed store that deployment will create no longer warns "feature enablement is unverified" (#1332).** The provision-deferred NotFound branch now reads "store not provisioned yet; deployment will create it"; the strict check (no `provision_stores`) keeps the unverified wording and stays a FAIL.
+
 
 - **The deploy authorization summary no longer labels a resource-less
   user-identity tool as `App credentials` (#1331).** A custom tool that runs

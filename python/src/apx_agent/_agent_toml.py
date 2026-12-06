@@ -1,13 +1,16 @@
 """agent.toml is the platform's source of truth (docs/design/agent-toml-source-of-truth.md).
 
 apx reads it with the SDK's own AgentProject.load and checks it against the
-Python agent. It never writes it (see `agents migrate-agent-toml` for the one
-exception)."""
+Python agent. It writes it only at authoring time: `agents migrate-agent-toml`
+and the scaffold write it once, and `agents deploy --fix-scopes` unions the
+plan's user API scopes into it (#1330)."""
 
 from __future__ import annotations
 
+import re
 import shutil
-from collections.abc import Callable
+import tomllib
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -126,16 +129,78 @@ def check_agent_toml(
         missing = sorted(set(plan.user_api_scopes) - set(project.user_auth.additional_api_scopes))
         if missing:
             findings.append(Check(_NAME, Status.FAIL, f"user API scopes not declared: {', '.join(missing)}",
-                                  f"Add {missing} to [auth.user] additional_api_scopes in agent.toml."))
+                                  f"Add {missing} to [auth.user] additional_api_scopes in agent.toml, "
+                                  "or deploy with `apx-agent agents deploy --fix-scopes`."))
     findings.extend(_store_findings(project, agent, config))
     return findings or [Check(_NAME, Status.OK, "agent.toml matches the Python agent")]
 
 
-def require_agent_toml_ok(project_root: Path, agent: BaseAgent, plan: AuthorizationPlan,
-                          config: AgentConfig | None) -> None:
-    """Deploy preflight for every backend: any agent.toml FAIL stops the deploy."""
+def union_agent_toml_scopes(project_root: Path, scopes: Iterable[str]) -> list[str]:
+    """Union *scopes* into ``[auth.user] additional_api_scopes``; returns what was added.
+
+    Rewrites only that one line so the rest of the authored file — comments,
+    ``[[tools]]``, prompt bindings — survives (#1330). The rewrite is validated
+    as TOML before it lands and re-loaded after, so a malformed edit fails here,
+    not at deploy. A missing agent.toml has nothing to fix and returns ``[]``.
+    """
     import click
 
+    from ._project_gen import _toml_value
+
+    path = project_root / _NAME
+    if not path.is_file():
+        return []
+    project = load_agent_toml(project_root)
+    if project is None:
+        return []
+    declared = {str(s) for s in project.user_auth.additional_api_scopes}
+    missing = sorted(set(scopes) - declared)
+    if not missing:
+        return []
+    merged = sorted(declared | set(missing))
+    lines = path.read_text().splitlines(keepends=True)
+    header = re.compile(r"^\s*\[\s*auth\.user\s*\]\s*(#.*)?$")
+    key = re.compile(r"^\s*additional_api_scopes\s*=")
+    start = next((i for i, raw in enumerate(lines) if header.match(raw)), None)
+    if start is None:
+        raise click.ClickException(
+            f"{_NAME}: no [auth.user] section — add one with required = true and "
+            f"additional_api_scopes = {_toml_value(merged)}.")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    hit = next((i for i in range(start + 1, end) if key.match(lines[i])), None)
+    line = f"additional_api_scopes = {_toml_value(merged)}\n"
+    if hit is None:
+        lines.insert(start + 1, line)
+    else:
+        lines[hit] = line
+    out = "".join(lines)
+    try:
+        tomllib.loads(out)
+    except tomllib.TOMLDecodeError as exc:
+        raise click.ClickException(
+            f"{_NAME}: rewriting additional_api_scopes would break the TOML ({exc}); "
+            f"set it to {_toml_value(merged)} by hand.") from exc
+    path.write_text(out)
+    after = load_agent_toml(project_root)
+    if after is None or {str(s) for s in after.user_auth.additional_api_scopes} != set(merged):
+        raise click.ClickException(f"{_NAME}: the scope rewrite did not survive an SDK load; edit it by hand.")
+    return missing
+
+
+def require_agent_toml_ok(project_root: Path, agent: BaseAgent, plan: AuthorizationPlan,
+                          config: AgentConfig | None, *, fix_scopes: bool = False) -> None:
+    """Deploy preflight for every backend: any agent.toml FAIL stops the deploy.
+
+    ``fix_scopes`` first unions the plan's user API scopes into the authored
+    agent.toml (#1330), so adding ``genie_space=``/``vector_index=`` to
+    agent.py no longer needs a hand edit before deploy.
+    """
+    import click
+
+    if fix_scopes:
+        added = union_agent_toml_scopes(project_root, plan.user_api_scopes)
+        if added:
+            click.echo(f"{_NAME}: declared user API scopes: {', '.join(added)}", err=True)
     fails = [c for c in check_agent_toml(project_root, agent, plan, config) if c.status is Status.FAIL]
     if fails:
         raise click.ClickException("agent.toml: " + "; ".join(f"{c.detail} — {c.fix}" for c in fails))
@@ -209,8 +274,13 @@ def stage_agent_toml(project_root: Path, staged_source: Path, log: Callable[[str
 
 
 def write_agent_toml(project_root: Path, config: AgentConfig, plan: AuthorizationPlan,
-                     agent: BaseAgent) -> Path:
-    """One-shot migration: the SDK writes the file; apx adds [auth.user]."""
+                     agent: BaseAgent, *, extra_scopes: Iterable[str] = ()) -> Path:
+    """One-shot migration: the SDK writes the file; apx adds [auth.user].
+
+    ``extra_scopes`` pre-declares user API scopes the plan can't see yet — the
+    scaffold's ``--genie``/``--vector-search`` (#1330) — and declaring one
+    implies the request user is required.
+    """
     from databricks_agentbricks.projects.agent_project import AgentProject
 
     from ._project_gen import _write_toml_section
@@ -225,11 +295,12 @@ def write_agent_toml(project_root: Path, config: AgentConfig, plan: Authorizatio
                         memory_store=memory_name,
                         session_store=_bound_session_store(agent, config)).write()
     # AgentProject has no [auth.user] setter. No [[tools]] exist yet, so no project.
-    required = needs_request_user(plan, config, agent=agent)
+    extras = [s for s in extra_scopes if s not in plan.user_api_scopes]
+    required = needs_request_user(plan, config, agent=agent) or bool(extras)
     lines = [path.read_text().rstrip("\n"), ""]
     _write_toml_section(lines, "auth.user", {
         "required": required,
-        "additional_api_scopes": list(plan.user_api_scopes) if required else [],
+        "additional_api_scopes": [*plan.user_api_scopes, *extras] if required else [],
     })
     path.write_text("\n".join(lines) + "\n")
     load_agent_toml(project_root)  # read-after-write: the SDK must accept what we wrote

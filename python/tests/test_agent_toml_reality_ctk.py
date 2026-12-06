@@ -31,6 +31,18 @@ def test_migrate_round_trips_through_the_sdk(tmp_path: Path) -> None:
     assert project.user_auth.additional_api_scopes == ("sql",)
 
 
+def test_extra_scopes_are_declared_and_imply_required(tmp_path: Path) -> None:
+    """Scaffold --genie/--vector-search pre-declare scopes the plan can't see yet (#1330)."""
+    config = AgentConfig.model_validate({"name": "p", "model": "m", "target": "durable_agent_server"})
+    path = write_agent_toml(tmp_path, config, _plan(()), LlmAgent(),
+                            extra_scopes=("genie", "vector-search"))
+    verify(Artifact(str(path), min_bytes=60, must_contain='"vector-search"'))
+    project = load_agent_toml(tmp_path)
+    assert project is not None
+    assert project.user_auth.required is True
+    assert sorted(str(s) for s in project.user_auth.additional_api_scopes) == ["genie", "vector-search"]
+
+
 def test_second_run_refuses_and_leaves_file_untouched(tmp_path: Path) -> None:
     config = AgentConfig.model_validate({"name": "p", "model": "m", "target": "durable_agent_server"})
     path = write_agent_toml(tmp_path, config, _plan(()), LlmAgent())

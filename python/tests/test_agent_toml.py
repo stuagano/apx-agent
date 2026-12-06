@@ -231,7 +231,8 @@ def test_user_auth_platform_tool_needs_required_and_scopes(tmp_path: Path) -> No
     agent = Agent(name="a", tools=[*platform_tools("pricing")])
     assert [c.fix for c in _findings(_project(tmp_path, BARE + GENIE), agent)] == [
         "Set [auth.user] required = true in agent.toml.",
-        "Add ['ai-gateway'] to [auth.user] additional_api_scopes in agent.toml."]
+        "Add ['ai-gateway'] to [auth.user] additional_api_scopes in agent.toml, "
+        "or deploy with `apx-agent agents deploy --fix-scopes`."]
     assert _findings(_project(tmp_path, BASE + GENIE), agent) == []
 
 
@@ -289,6 +290,94 @@ def test_mismatched_agent_toml_stops_deploy_before_staging(
         cli._deploy_apps_impl(cwd=tmp_path, module="agent:agent", profile=None, bundle_target="dev",
                               no_run=True, auto_update_yml=False, auto_build_wheel=False,
                               json_output=False, log=lambda message: None)
+
+
+# --- #1330: deploy --fix-scopes unions planner scopes into the authored file ------------
+from apx_agent import require_user_api_scopes  # noqa: E402
+from apx_agent._agent_toml import require_agent_toml_ok, union_agent_toml_scopes  # noqa: E402
+
+
+def _genie_whoami() -> Any:
+    def whoami(ws: Dependencies.UserClient) -> str:
+        """Needs the request user and the genie scope."""
+        return ws.current_user.me().user_name
+
+    return require_user_api_scopes(whoami, ["genie"])
+
+
+def test_union_agent_toml_scopes_rewrites_only_the_scopes_line(tmp_path: Path) -> None:
+    root = _project(tmp_path, BASE + "# hand-written comment\n" + GENIE)
+    added = union_agent_toml_scopes(root, ["vector-search", "genie"])
+    assert added == ["genie", "vector-search"]
+    text = (tmp_path / "agent.toml").read_text()
+    assert "# hand-written comment" in text and "[[tools]]" in text
+    project = load_agent_toml(root)
+    assert project is not None
+    assert sorted(str(s) for s in project.user_auth.additional_api_scopes) == [
+        "ai-gateway", "genie", "vector-search"]
+    before = (tmp_path / "agent.toml").read_bytes()
+    assert union_agent_toml_scopes(root, ["genie", "ai-gateway"]) == []  # idempotent
+    assert (tmp_path / "agent.toml").read_bytes() == before
+
+
+def test_union_agent_toml_scopes_without_file_or_section(tmp_path: Path) -> None:
+    assert union_agent_toml_scopes(tmp_path, ["genie"]) == []  # nothing to fix
+    root = _project(tmp_path, BARE)
+    with pytest.raises(click.ClickException, match=r"\[auth\.user\]"):
+        union_agent_toml_scopes(root, ["genie"])
+    assert (tmp_path / "agent.toml").read_text() == BARE  # untouched
+
+
+def test_require_agent_toml_ok_fix_scopes_unions_then_rechecks(tmp_path: Path) -> None:
+    agent = Agent(name="a", tools=[_genie_whoami()])
+    plan = compile_authorization_plan(agent, model="m")
+    root = _project(tmp_path, BASE)  # required = true, scopes = ["ai-gateway"]
+    with pytest.raises(click.ClickException, match="user API scopes not declared: genie"):
+        require_agent_toml_ok(root, agent, plan, None)
+    require_agent_toml_ok(root, agent, plan, None, fix_scopes=True)
+    project = load_agent_toml(root)
+    assert project is not None
+    assert sorted(str(s) for s in project.user_auth.additional_api_scopes) == ["ai-gateway", "genie"]
+    require_agent_toml_ok(root, agent, plan, None)  # clean without the flag now
+
+
+@pytest.mark.parametrize("deploy", ["", 'backend = "apps_api"\nentrypoint = "app"\n'],
+                         ids=["agentbricks-cli", "apps-api"])
+def test_deploy_threads_fix_scopes_to_the_toml_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deploy: str,
+) -> None:
+    from apx_agent import cli
+
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "p"\nversion = "0"\n[tool.apx.deploy]\nname = "p"\n{deploy}')
+    (tmp_path / "agent.py").write_text(
+        "from apx_agent import Agent\nagent = Agent(name='p', target='durable_agent_server', tools=[])\n")
+    (tmp_path / "agent.toml").write_text(BASE)
+    if not deploy:  # the agentbricks CLI backend deploys the generated app.yaml
+        (tmp_path / "app.yaml").write_text("command: [uv, run, python, server.py]\n")
+
+    seen: dict[str, bool] = {}
+
+    def spy(root: Any, agent: Any, plan: Any, config: Any, *, fix_scopes: bool = False) -> None:
+        seen["fix_scopes"] = fix_scopes
+        raise click.ClickException("preflight reached")
+
+    monkeypatch.setattr("apx_agent._agent_toml.require_agent_toml_ok", spy)
+    monkeypatch.setattr("apx_agent._agent_toml.stage_agent_toml", lambda *a: None)
+    monkeypatch.setattr("apx_agent._agentbricks_deploy.stage_native_source", lambda *a: None)
+    monkeypatch.setattr("apx_agent._apps_api_deploy.deploy_apps_api", lambda *a: None)
+    monkeypatch.setattr(cli, "_preflight_databricks_cli", lambda: None)
+    monkeypatch.setattr(cli, "_preflight_apps", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_make_scaffold_workspace_client", lambda profile: None)
+    monkeypatch.setattr(cli._doctor_mod, "check_agent_prerequisites", lambda *a, **k: [])
+    monkeypatch.setattr(cli._doctor_mod, "check_agent_image", lambda *a, **k: None)
+    monkeypatch.setattr("apx_agent._agentbricks_deploy.validate_native_app", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_load_finalized_agent", lambda module: Agent(name="p", tools=[_noop]))
+    with pytest.raises(click.ClickException, match="preflight reached"):
+        cli._deploy_apps_impl(cwd=tmp_path, module="agent:agent", profile=None, bundle_target="dev",
+                              no_run=True, auto_update_yml=False, auto_build_wheel=False,
+                              json_output=False, log=lambda message: None, fix_scopes=True)
+    assert seen["fix_scopes"] is True
 
 
 # --- I1 / I5: doctor and migrate load the agent like deploy; never crash ---------------
