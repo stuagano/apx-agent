@@ -265,7 +265,10 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     bricks.get_session_store.side_effect = get_session
     bricks.create_session_store.side_effect = lambda name, **k: state["calls"].append(("session.create", name)) or state.update(session=True)
-    bricks.grant_session_store_permission.side_effect = lambda name, sp: state["calls"].append(("session.grant", name, sp))
+    def grant_session(name: str, sp: str, *, permission: str, principal_type: str) -> None:
+        state["calls"].append(("session.grant", name, sp, permission, principal_type))
+
+    bricks.grant_session_store_permission.side_effect = grant_session
     monkeypatch.setattr("databricks_agentkit._api_client._AgentBricksApiClient", lambda *a, **k: bricks)
     monkeypatch.setattr(
         "databricks_agentbricks.clients.managed_runtime_store.get_or_create_backend",
@@ -366,7 +369,7 @@ def test_steps_run_in_order_and_rerun_does_not_recreate(harness: dict[str, Any])
     assert names.index("apps.create") < names.index("space-check") < names.index("runtime")
     # #910: a missing session store is created after the app exists, then granted to its principal.
     assert names.index("runtime") < names.index("session.create") < names.index("session.grant") < names.index("sync")
-    assert ("session.grant", "proof-sessions", "sp-1") in harness["state"]["calls"]
+    assert ("session.grant", "proof-sessions", "sp-1", "WRITE", "SERVICE_PRINCIPAL") in harness["state"]["calls"]
     # #1309: the memory store is created before the app, but WRITE is granted to its principal after.
     assert names.index("apps.create") < names.index("memory.grant") < names.index("sync")
     assert ("memory.grant", "proof-memory", "sp-1") in harness["state"]["calls"]
@@ -1090,4 +1093,4 @@ def test_keyed_composite_serves_on_its_agent_toml_store(harness: dict[str, Any])
     app_yaml = yaml.safe_load((harness["project"] / ".build" / "app.yaml").read_text().split("\n", 1)[1])
     env = {item["name"]: item["value"] for item in app_yaml["env"]}
     assert env["AGENT_SESSION_STORE"] == "team-sessions"
-    assert ("session.grant", "team-sessions", "sp-1") in harness["state"]["calls"]
+    assert ("session.grant", "team-sessions", "sp-1", "WRITE", "SERVICE_PRINCIPAL") in harness["state"]["calls"]

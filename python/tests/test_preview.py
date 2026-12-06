@@ -249,6 +249,16 @@ def test_detect_route_empty_project_errors(tmp_path: Path) -> None:
         pv.detect_preview_route(tmp_path)
 
 
+def test_detect_route_reports_invalid_agent_config_cleanly(tmp_path: Path) -> None:
+    """#1334: an inmemory session on a durable agent is a config error, not a traceback."""
+    (tmp_path / "pyproject.toml").write_text(_APPS_API_PYPROJECT)
+    (tmp_path / "agent.py").write_text(
+        'from apx_agent import LlmAgent\n\nagent = LlmAgent(name="proof", model="demo", session={"type": "inmemory"})\n'
+    )
+    with pytest.raises(click.ClickException, match="Declared durable sessions require type='managed'"):
+        pv.detect_preview_route(tmp_path)
+
+
 # ---------------------------------------------------------------------------
 # store capacity warning
 # ---------------------------------------------------------------------------
