@@ -1566,11 +1566,11 @@ def _agent_prerequisite_checks(
                 detail = "Access denied; feature enablement is unverified"
                 fix = "Verify the selected profile and permissions on the declared resource."
             elif isinstance(exc, NotFound) or isinstance(exc.__cause__, NotFound) or code in {"NOT_FOUND", "RESOURCE_DOES_NOT_EXIST"}:
-                detail = "Declared resource or API route was not found; feature enablement is unverified"
                 if provision_stores and resource in {"memory_stores", "session_stores"}:
-                    checks.append(Check(label, Status.WARN, f"{name!r}: {detail}",
+                    checks.append(Check(label, Status.WARN, f"{name!r}: store not provisioned yet; deployment will create it",
                                         "Agent Bricks deployment will create or resolve the declared store; provisioning must succeed before the app can run."))
                     continue
+                detail = "Declared resource or API route was not found; feature enablement is unverified"
                 fix = "Verify the store/space name and workspace. If the API is unavailable, ask the administrator to check preview availability."
             else:
                 detail = "Workspace availability unverified: read-only probe failed"

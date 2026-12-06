@@ -6,6 +6,8 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent doctor`: a managed store that deployment will create no longer warns "feature enablement is unverified" (#1332).** The provision-deferred NotFound branch now reads "store not provisioned yet; deployment will create it"; the strict check (no `provision_stores`) keeps the unverified wording and stays a FAIL.
+
 - **Preview environments, stage 4: declared Unity Catalog tables are cloned
   into a marked per-preview schema, the Genie copies are rewritten to read
   the clones, and the preview app is bound to them (#1320).** `apx-agent
