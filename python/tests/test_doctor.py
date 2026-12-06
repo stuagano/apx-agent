@@ -120,10 +120,47 @@ def test_native_provisioning_defers_only_missing_stores(code):
     assert session_fix is not None
     assert all(word in session_fix for word in ("authentication", "permissions", "API"))
     if expected is Status.WARN:
-        assert all("Agent Bricks" in check.fix and "unverified" in check.detail for check in checks[3:5])
+        assert all("Agent Bricks" in check.fix and "not provisioned yet; deployment will create it" in check.detail
+                   for check in checks[3:5])
     assert all(call.args[0] == "GET" for call in ws.api_client.do.call_args_list)
     strict = doctor.check_agent_prerequisites(config, online=True, ws=ws, session_store="new-sessions")
     assert all(check.status is Status.FAIL for check in strict[3:])
+
+
+def test_native_provisioning_missing_store_reports_pending_provisioning():
+    """#1332: a missing store the deployment will create warns calmly, not 'feature enablement is unverified'."""
+    from apx_agent import AgentConfig
+    from databricks.sdk.errors import DatabricksError
+
+    config = AgentConfig(name="native", target="durable_agent_server",
+                         memory={"type": "managed", "store_name": "new-memory"},
+                         session={"type": "managed", "store_name": "new-sessions"})
+    ws = MagicMock()
+    ws.api_client.do.side_effect = DatabricksError("sensitive-response-must-not-leak", error_code="RESOURCE_DOES_NOT_EXIST")
+    checks = doctor.check_agent_prerequisites(config, online=True, ws=ws, provision_stores=True, session_store="new-sessions")
+    by_name = {check.name: check for check in checks}
+    for label in ("Managed memory", "Managed sessions"):
+        check = by_name[label]
+        assert check.status is Status.WARN
+        assert "not provisioned yet; deployment will create it" in check.detail
+        assert "unverified" not in check.detail
+        assert "sensitive-response" not in repr(check)
+
+
+def test_missing_store_without_provisioning_keeps_unverified_wording():
+    """#1332: without provision_stores the not-found wording and FAIL status are unchanged."""
+    from apx_agent import AgentConfig
+    from databricks.sdk.errors import DatabricksError
+
+    config = AgentConfig(name="native", target="durable_agent_server",
+                         session={"type": "managed", "store_name": "new-sessions"})
+    ws = MagicMock()
+    ws.api_client.do.side_effect = DatabricksError("sensitive-response-must-not-leak", error_code="RESOURCE_DOES_NOT_EXIST")
+    checks = doctor.check_agent_prerequisites(config, online=True, ws=ws, session_store="new-sessions")
+    check = next(c for c in checks if c.name == "Managed sessions")
+    assert check.status is Status.FAIL
+    assert "feature enablement is unverified" in check.detail
+    assert "sensitive-response" not in repr(check)
 
 
 @pytest.mark.parametrize("count,declared_exists,expected", [
