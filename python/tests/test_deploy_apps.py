@@ -1478,7 +1478,32 @@ def test_app_space_deploy_binds_sdk_owned_store(
             store = "team-sessions" if composite else "remote-sessions"
             sdk.create_session_store.assert_called_once_with(
                 store, description="apx-agent managed sessions", retry_transient=True)
-            sdk.grant_session_store_permission.assert_called_once_with(store, "app-sp")
+            sdk.grant_session_store_permission.assert_called_once_with(
+                store, "app-sp", permission="WRITE", principal_type="SERVICE_PRINCIPAL")
+
+
+def test_session_store_grant_passes_write_and_principal_type() -> None:
+    """#1334: the Apps API path grants the app's service principal WRITE on the session store."""
+    from apx_agent._app_space import _ensure_session_store
+
+    class FakeClient:
+        """Mirrors _AgentBricksApiClient: (name, principal_client_id, permission, *, principal_type)."""
+
+        def __init__(self) -> None:
+            self.grants: list[tuple[str, str, str, str]] = []
+
+        def get_session_store(self, name: str) -> dict[str, str]:
+            return {"name": name}
+
+        def grant_session_store_permission(
+            self, name: str, principal_client_id: str, permission: str, *, principal_type: str
+        ) -> dict[str, str]:
+            self.grants.append((name, principal_client_id, permission, principal_type))
+            return {}
+
+    client = FakeClient()
+    _ensure_session_store(client, "proof-sessions", "app-sp")
+    assert client.grants == [("proof-sessions", "app-sp", "WRITE", "SERVICE_PRINCIPAL")]
 
 
 def test_app_space_source_rejects_local_store_override(tmp_path: Path) -> None:

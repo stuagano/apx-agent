@@ -103,6 +103,44 @@ def test_native_scaffold_rejects_incompatible_options(tmp_path, options):
     assert not (tmp_path / "orders" / "agent.py").exists()
 
 
+# --- agent-bricks- name budget (#1333) ---------------------------------------
+
+
+def test_agent_bricks_app_name_prefixes_once():
+    from apx_agent._agentbricks_deploy import agent_bricks_app_name
+
+    assert agent_bricks_app_name("apx-pixels-agent") == "agent-bricks-apx-pixels-agent"
+    assert agent_bricks_app_name("agent-bricks-apx-pixels-agent") == "agent-bricks-apx-pixels-agent"
+
+
+def test_native_scaffold_shows_remaining_name_budget(tmp_path):
+    result = CliRunner().invoke(cli.main, ["agents", "scaffold", "apx-pixels-agent", "--here", "--dir",
+                                           str(tmp_path), "--template", "base", "--no-interactive"])
+    assert result.exit_code == 0, result.output
+    assert "apx-pixels-agent deploys as agent-bricks-apx-pixels-agent" in result.output
+    assert "29/30 characters used, 1 remaining" in result.output
+    assert "Warning" not in result.output
+
+
+def test_native_scaffold_at_name_budget_boundary_does_not_warn(tmp_path):
+    name = "a" * 17  # agent-bricks- + 17 = exactly the 30-character limit
+    result = CliRunner().invoke(cli.main, ["agents", "scaffold", name, "--here", "--dir",
+                                           str(tmp_path), "--template", "base", "--no-interactive"])
+    assert result.exit_code == 0, result.output
+    assert "30/30 characters used, 0 remaining" in result.output
+    assert "Warning" not in result.output
+
+
+def test_native_scaffold_over_name_budget_warns_but_scaffolds(tmp_path):
+    name = "a" * 18  # deploys as 31 characters — one over the limit
+    result = CliRunner().invoke(cli.main, ["agents", "scaffold", name, "--here", "--dir",
+                                           str(tmp_path), "--template", "base", "--no-interactive"])
+    assert result.exit_code == 0, result.output
+    assert f"Warning: agent-bricks-{name} is 31 characters — over the 30-character Apps limit" in result.output
+    assert "17 characters for the declared name" in result.output
+    verify(Artifact(str(tmp_path / name / "agent.py"), min_bytes=40, must_contain="target='durable_agent_server'"))
+
+
 # --- default model (#955) ---------------------------------------------------
 
 

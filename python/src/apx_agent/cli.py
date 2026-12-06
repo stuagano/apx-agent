@@ -4578,6 +4578,34 @@ def scaffold(
         if ci_provider not in (None, "none"):
             raise click.UsageError("Bundle CI templates require --runtime responses_agent; native scaffolds omit them.")
 
+    # Native deploys always get the agent-bricks- prefix (#1333): surface the
+    # deployed name and its remaining budget now, not at deploy time.
+    if scaffold_target == "apps" and scaffold_runtime == "durable_agent_server":
+        from ._agentbricks_deploy import (  # noqa: PLC0415
+            AGENT_BRICKS_MAX_APP_NAME_LEN,
+            AGENT_BRICKS_PREFIX,
+            agent_bricks_app_name,
+        )
+
+        deployed_name = agent_bricks_app_name(project_name)
+        budget = AGENT_BRICKS_MAX_APP_NAME_LEN - len(deployed_name)
+        if budget < 0:
+            click.echo(
+                f"  Warning: {deployed_name} is {len(deployed_name)} characters — over the "
+                f"{AGENT_BRICKS_MAX_APP_NAME_LEN}-character Apps limit; deploy will reject it. "
+                f"The {AGENT_BRICKS_PREFIX} prefix leaves "
+                f"{AGENT_BRICKS_MAX_APP_NAME_LEN - len(AGENT_BRICKS_PREFIX)} characters for the "
+                "declared name — pick a shorter one.",
+                err=True,
+            )
+        else:
+            click.echo(
+                f"Note: native deploys add the {AGENT_BRICKS_PREFIX} prefix — "
+                f"{project_name} deploys as {deployed_name} "
+                f"({len(deployed_name)}/{AGENT_BRICKS_MAX_APP_NAME_LEN} characters used, {budget} remaining).",
+                err=True,
+            )
+
     # -----------------------------------------------------------------------
     # Step 3: onboard TOML handoff — before demo data-source resolve so TBD
     # placeholders are not silently overwritten by samples.nyctaxi.

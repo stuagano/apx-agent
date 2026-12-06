@@ -284,7 +284,9 @@ def _ensure_session_store(client: Any, name: str, principal: str | None) -> None
             if not _is_not_found(exc):
                 raise
             client.create_session_store(name, description="apx-agent managed sessions", retry_transient=True)
-        client.grant_session_store_permission(name, principal)
+        client.grant_session_store_permission(
+            name, principal, permission="WRITE", principal_type="SERVICE_PRINCIPAL"
+        )
     except Exception as exc:
         raise click.ClickException(
             f"Could not ensure session store {name!r}: {exc}. "
