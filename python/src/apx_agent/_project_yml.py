@@ -184,9 +184,9 @@ targets:
     env = app["config"]["env"]
     if config.deploy is None or config.deploy.space is None:
         app.pop("description", None)
-        deployment_name = (
-            name if name.startswith("agent-bricks-") else f"agent-bricks-{name}"
-        )
+        from ._agentbricks_deploy import agent_bricks_app_name  # noqa: PLC0415
+
+        deployment_name = agent_bricks_app_name(name)
         app["name"] = deployment_name
         bundle["targets"]["prod"]["resources"]["apps"][name]["name"] = deployment_name
     if config.deploy is not None and config.deploy.space is not None:
