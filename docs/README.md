@@ -95,3 +95,8 @@
 ## Migration guide
 
 Coming from Google ADK or OpenAI Agents SDK? See [get-started/migration.md](get-started/migration.md) for a concept-by-concept translation: `Agent`, `Runner`, `@function_tool`, guardrails, memory, sessions, handoffs, and Databricks-specific additions.
+
+## Proposed integration projects
+
+- [Databricks capabilities ticket plan](design/plans/databricks-platform-ticket-plan.md) — managed retrieval, tools, identity, sessions, memory, deployment, tracing, and evaluation
+- [Hosted Genie ticket plan](design/plans/2026-12-07-hosted-genie-ticket-plan.md) — hosted analytics plus custom tools
