@@ -10,11 +10,12 @@ issue creates the bead. Closing the issue closes that bead, and reopening the
 issue reopens it. The daily sync does the same for issues that already moved.
 
 A merged pull request closes every bead it names, plus the bead for each
-Fixes/Closes #N in the title or body. --force is used only when every open
-blocker is an intake-hold gate; any other open blocker leaves the bead open.
-The linked GitHub issue is closed too, because a squash merge often drops
-the keyword from the commit message and an open issue would make the daily
-sync reopen the bead.
+Fixes/Closes #N in the title or body. --force overrides the assignee when
+there is no open blocker or every open blocker is an intake-hold gate; any
+other open blocker leaves the bead open. The linked GitHub issue is closed
+too, because a squash merge often drops the keyword from the commit message
+and an open issue would make the daily sync reopen the bead. One failed bead
+or issue is reported and the rest still close; the command then exits 1.
 
 Pushing refs/dolt/data uses the dolt remote. When GITHUB_TOKEN and
 GITHUB_REPOSITORY are set, origin is pointed at that token before bootstrap.
@@ -98,6 +99,12 @@ class IssueSnapshot:
 class IssueSync:
     bead_id: str
     outcome: str
+
+
+@dataclass(frozen=True)
+class PrClose:
+    changed: bool
+    failed: bool
 
 
 @dataclass(frozen=True)
@@ -187,6 +194,7 @@ def ensure_database(cwd: Path) -> None:
         return
     authenticate_origin(cwd)
     _run([_bd(), "bootstrap", "--yes"], cwd=cwd, check=True)
+    (cwd / ".beads").chmod(0o700)
 
 
 def find_bead_row(cwd: Path, url: str) -> dict[str, Any] | None:
@@ -370,10 +378,15 @@ def only_intake_hold_blockers(rows: list[Any]) -> bool:
 
 
 def merge_close_force(cwd: Path, bead_id: str) -> bool:
-    """Whether a merged pull request may close this bead with ``--force``."""
+    """Whether a merged pull request may close this bead with ``--force``.
+
+    True with no open blocker, so an assignee does not keep merged work open,
+    or when every open blocker is an intake-hold gate. Any other open blocker
+    is false.
+    """
     row = show_bead(cwd, bead_id)
-    if "dependencies" not in row or not isinstance(row["dependencies"], list):
-        return False
+    if not blocking_ids(row):
+        return True
     return only_intake_hold_blockers(row["dependencies"])
 
 
@@ -387,8 +400,9 @@ def close_bead(
 ) -> str:
     """Close a bead. ``force`` overrides an assignee, pin, or open gate.
 
-    Issue sync passes force. A merged pull request passes force only when
-    every open blocker is an intake-hold gate, and logs those blockers first.
+    Issue sync passes force. A merged pull request passes force when there is
+    no open blocker or every open blocker is an intake-hold gate, and logs
+    those blockers first.
     """
     row = show_bead(cwd, bead_id)
     status = row["status"]
@@ -794,30 +808,42 @@ def close_pull_request(
     reason: str,
     *,
     dry_run: bool,
-) -> bool:
+) -> PrClose:
     """Close this PR's beads, then close linked issues.
 
-    ``--force`` is passed only when every open blocker is an intake-hold
-    gate. Return True when the hive changed.
+    ``--force`` is passed unless a non-intake-hold blocker is open. A bead or
+    issue that fails is printed as ``<id> failed: ...`` and the rest still run.
     """
     numbers = closing_issue_numbers(f"{pr.title}\n{pr.body}")
-    bead_ids = [
-        bead_id
-        for bead_id in linked_bead_ids(cwd, pr.title, pr.body, pr.branch, repository, numbers)
-        if (pr.number, bead_id) not in MERGE_CLOSE_SKIP
-    ]
+    try:
+        bead_ids = [
+            bead_id
+            for bead_id in linked_bead_ids(
+                cwd, pr.title, pr.body, pr.branch, repository, numbers
+            )
+            if (pr.number, bead_id) not in MERGE_CLOSE_SKIP
+        ]
+    except SystemExit as exc:
+        print(f"PR #{pr.number} failed: {exc}")
+        return PrClose(changed=False, failed=True)
     if not bead_ids and not numbers:
         print(f"PR #{pr.number}: no bead id; nothing to close")
-        return False
+        return PrClose(changed=False, failed=False)
     changed = False
+    failed = False
     for bead_id in bead_ids:
-        outcome = close_bead(
-            cwd,
-            bead_id,
-            reason,
-            dry_run=dry_run,
-            force=merge_close_force(cwd, bead_id),
-        )
+        try:
+            outcome = close_bead(
+                cwd,
+                bead_id,
+                reason,
+                dry_run=dry_run,
+                force=merge_close_force(cwd, bead_id),
+            )
+        except SystemExit as exc:
+            print(f"{bead_id} failed: {exc}")
+            failed = True
+            continue
         print(f"{bead_id} {outcome}")
         if outcome == "closed":
             changed = True
@@ -829,13 +855,21 @@ def close_pull_request(
         if dry_run:
             print(f"would close issue #{number}")
             continue
-        print(f"issue #{number} {close_linked_issue(repository, number, note)}")
-    return changed
+        try:
+            outcome = close_linked_issue(repository, number, note)
+        except SystemExit as exc:
+            print(f"#{number} failed: {exc}")
+            failed = True
+            continue
+        print(f"issue #{number} {outcome}")
+    return PrClose(changed=changed, failed=failed)
 
 
-def _finish_closes(cwd: Path, changed: bool, *, dry_run: bool, no_push: bool) -> None:
-    if changed and not dry_run and not no_push:
+def _finish_closes(cwd: Path, result: PrClose, *, dry_run: bool, no_push: bool) -> int:
+    """Push whatever closed, then exit 1 if any bead or issue failed."""
+    if result.changed and not dry_run and not no_push:
         push_with_retry(_subprocess_execute(cwd), time.sleep)
+    return 1 if result.failed else 0
 
 
 def cmd_close_pr(args: argparse.Namespace) -> int:
@@ -862,9 +896,8 @@ def cmd_close_pr(args: argparse.Namespace) -> int:
         print("no bead id on the pull request; nothing to close")
         return 0
     ensure_database(cwd)
-    changed = close_pull_request(cwd, snapshot, _repository(), reason, dry_run=args.dry_run)
-    _finish_closes(cwd, changed, dry_run=args.dry_run, no_push=args.no_push)
-    return 0
+    result = close_pull_request(cwd, snapshot, _repository(), reason, dry_run=args.dry_run)
+    return _finish_closes(cwd, result, dry_run=args.dry_run, no_push=args.no_push)
 
 
 def parse_github_time(value: str) -> datetime:
@@ -925,17 +958,23 @@ def cmd_close_merged(args: argparse.Namespace) -> int:
     ensure_database(cwd)
     repository = _repository()
     changed = False
+    failed = False
     for pr in prs:
-        if close_pull_request(
+        result = close_pull_request(
             cwd,
             pr,
             repository,
             f"Merged PR #{pr.number}",
             dry_run=args.dry_run,
-        ):
-            changed = True
-    _finish_closes(cwd, changed, dry_run=args.dry_run, no_push=args.no_push)
-    return 0
+        )
+        changed = changed or result.changed
+        failed = failed or result.failed
+    return _finish_closes(
+        cwd,
+        PrClose(changed=changed, failed=failed),
+        dry_run=args.dry_run,
+        no_push=args.no_push,
+    )
 
 
 def _sync_one(cwd: Path, issue: IssueSnapshot, args: argparse.Namespace) -> bool:
