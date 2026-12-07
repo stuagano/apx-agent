@@ -108,6 +108,24 @@ def _required_env(name: str) -> str:
     return value.strip()
 
 
+def _assert_store_not_found(client, name):
+    """Delete readback is eventually consistent. Absence is typed NOT_FOUND."""
+    from time import sleep
+
+    from databricks_agentbricks.errors import AgentCliError
+
+    for attempt in range(8):
+        try:
+            client.memory_stores.get(name)
+        except AgentCliError as exc:
+            if exc.error_code == "NOT_FOUND":
+                return
+            raise
+        if attempt < 7:
+            sleep(0.5)
+    raise AssertionError(f"store {name} still readable after delete")
+
+
 def test_live_grant_to_another_service_principal(live_workspace, record_property) -> None:
     """Explicitly authorized WRITE grant, independently read back, on a fresh store only."""
     from uuid import UUID, uuid4
@@ -134,11 +152,7 @@ def test_live_grant_to_another_service_principal(live_workspace, record_property
         record_property("grant_readback", "SERVICE_PRINCIPAL WRITE")
     finally:
         store.delete()
-        from databricks_agentbricks.errors import AgentCliError
-
-        with pytest.raises(AgentCliError) as raised:
-            client.memory_stores.get(name)
-        assert raised.value.error_code == "NOT_FOUND"
+        _assert_store_not_found(client, name)
         record_property("cleanup", "NOT_FOUND")
 
 
