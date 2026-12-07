@@ -562,9 +562,35 @@ FAIL diagnostics. These tests prove APX mapping, not backend availability.
 
 ### #855 residual probe preparation: `apx-l79`, 2026-11-20
 
-**No new live run.** This assignment forbids deployment and provides no
+**Grant readback recorded, 2026-12-07. Other acceptance items remain UNVERIFIED.**
+
+Passing disposable store `apx-l79-grant-95c15eef2617435cbfcf26b47e95ae91` on profile
+`fevm-stable` / workspace `fevm-serverless-stable-7def3z`. Packages:
+`databricks-agentbricks` **0.11.0**, `databricks-sdk` **0.146.0**. Recipient
+was the existing sandbox service principal `fevm-sage-sp` (application id not
+recorded here). `provision_managed_memory` reported the WRITE grant, and
+AgentKit `list_permissions()` independently returned that service principal
+with `WRITE`. The probe then deleted the store and `get` returned `AgentCliError` /
+`NOT_FOUND`. An earlier store in the same session was deleted, but immediate
+`get` did not raise; a later `get` did. The cleanup check now waits for that
+readback. This is not proof that `fevm-sage-sp` can write while
+authenticated as that principal. No App was deployed or restarted. Retention,
+measured DBU, idle/wake, and #859 stay outside this probe.
+
+The same session did not produce accepted failure evidence:
+
+- Permission denied: `memory_stores.get("a-team-dev-memory")` as the `ug-oauth`
+  profile on `dbc-a5d4177a-49dc` returned the store. It did not raise
+  `PERMISSION_DENIED`. That fixture is no longer a denial proof. The 2026-11-20
+  `ManagedMemoryStore.get` denial record stands for #856; it is not this probe.
+- Unsupported service: `fevm-classic` `get` of a missing name raised
+  `AgentCliError` / `NOT_FOUND`. The runbook rejects a generic 404. Still open.
+- App-process startup: not run. No command in this session executes inside a
+  deployed App, and this probe does not deploy one.
+
+**As of 2026-11-20, no live run.** That assignment forbade deployment and had no
 operator-authorized disposable App, grant recipient, denied-store identity,
-or unsupported-service workspace. The three live acceptance items remain
+or unsupported-service workspace. The 2026-12-07 grant record above is the first live run. Permission-denied, unsupported-service, and App-process startup remain
 **UNVERIFIED**. Local SDK-transport tests are not a substitute. Retention,
 measured DBU, idle/wake and existing-state migration (#859) remain outside
 this probe. No existing App or store was modified for this change.
@@ -575,7 +601,7 @@ CRUD probe casually (it empties its two fixed-name disposable stores).
 
 | Case | Operator inputs and authorization | Required evidence |
 |---|---|---|
-| Grant to another principal | `APX_MANAGED_STATE_LIVE=1`, selected Databricks profile, `APX_MANAGED_STATE_GRANT_SP=<application UUID>` of another existing sandbox SP; caller must be able to resolve that SP | APX provision grants WRITE on a fresh UUID-named store; AgentKit `list_permissions()` independently returns the target SP/WRITE; teardown GET returns typed `NOT_FOUND`. Does not prove access while authenticated as the recipient. |
+| Grant to another principal | `APX_MANAGED_STATE_LIVE=1`, selected Databricks profile, `APX_MANAGED_STATE_GRANT_SP=<application UUID>` of another existing sandbox SP; caller must be able to resolve that SP | Recorded 2026-12-07: WRITE read back on a fresh store; teardown `NOT_FOUND` was eventually consistent, so the probe waits for that readback. Does not prove access while authenticated as the recipient. |
 | Permission denied | `APX_MANAGED_STATE_DENIED_PROFILE`, `APX_MANAGED_STATE_DENIED_STORE`: known existing store inaccessible to that profile | Read-only GET raises `AgentCliError(error_code="PERMISSION_DENIED")`; a missing store or authentication failure is not accepted as evidence. |
 | Unsupported service | `APX_MANAGED_STATE_UNSUPPORTED_PROFILE`, `APX_MANAGED_STATE_UNSUPPORTED_STORE`: operator-selected workspace without the feature | Read-only GET raises `AgentCliError` with `FEATURE_DISABLED`, `NOT_IMPLEMENTED` or `UNIMPLEMENTED`; generic 404, network and authentication failures are not accepted. |
 | App-process startup | Execute from the project directory **inside an already deployed, authorized disposable App**, with `APX_MANAGED_STATE_APP_NAME` equal to `DATABRICKS_APP_NAME`; declared memory/session stores in `agent.toml`, matching `AGENT_SESSION_STORE`, `recovery=false`, no memory retention | Enter the real packaged ASGI lifespan; actual managed saver (not a cached local or differently bound saver), readable declared memory and session stores, no memory degradation, `/readyz` 200. No invocation or model call. Not proof of the external App listener, recipient access, crash recovery or idle/wake. |
