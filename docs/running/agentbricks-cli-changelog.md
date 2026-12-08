@@ -12,13 +12,14 @@ Dates are the PyPI `upload_time` (UTC). The GitHub `published_at` is named when
 a release exists. Every release requires Python `>=3.10`.
 
 The apx extra in `python/pyproject.toml` is
-`databricks-agentbricks[langgraph]>=0.9.0,<0.11`. That range installs 0.9.x and
-0.10.x. It does not install 0.11.0, and this page does not change the pin.
+`databricks-agentbricks[langgraph]>=0.9.0,<0.13`. That range installs 0.9.x,
+0.10.x, 0.11.x, and 0.12.x. It does not install a future 0.13.0, and this page
+does not change the pin.
 
-PyPI versions, checked 2026-11-23 with `pip index versions databricks-agentbricks`
+PyPI versions, checked 2026-12-07 with `pip index versions databricks-agentbricks`
 and the [PyPI JSON](https://pypi.org/pypi/databricks-agentbricks/json): 0.2.0,
-0.3.0, 0.4.0, 0.5.0, 0.5.1, 0.6.0, 0.7.0, 0.7.1, 0.8.0, 0.9.0, 0.10.0, 0.11.0.
-There is no 0.1.0.
+0.3.0, 0.4.0, 0.5.0, 0.5.1, 0.6.0, 0.7.0, 0.7.1, 0.8.0, 0.9.0, 0.10.0, 0.11.0,
+0.12.0. There is no 0.1.0.
 
 ## How to add the next version
 
@@ -56,6 +57,73 @@ There is no 0.1.0.
 ```
 
 Use `None.` when a heading has nothing to report.
+
+## 0.12.0
+
+**Released:** 2026-12-07 (PyPI `2026-12-07T21:30:30Z`).
+
+**Release notes:** [databricks-agentbricks v0.12.0](https://github.com/databricks/databricks-ai-bridge/releases/tag/databricks-agentbricks-v0.12.0) (published `2026-12-07T22:00:08Z`).
+
+**Compared with:** 0.11.0.
+
+### Commands and flags
+
+None. No CLI file changed.
+
+### Behavior
+
+- *(diff, notes)* agent.toml tool validation errors name the offending tool:
+  `Tool '<id>': auth must be 'user' or 'app'`, `Tool '<id>': sandbox tools
+  must bind system.ai.sandbox`, `Tool '<id>': MCP tools require a service`,
+  `Tool '<id>': generic MCP tools do not accept sandbox scopes`, the matching
+  UC function messages, and the policy-type errors. The unsupported sandbox
+  permission error gains a "Supported permissions: ..." hint. Message text
+  only; the rules are unchanged.
+- *(diff, notes)* `DatabricksSessionStoreSaver.list` honors a `checkpoint_id`
+  pinned in the `config` and the metadata-equality `filter` argument, like
+  LangGraph's `InMemorySaver`. Order stays newest first.
+- *(diff, notes)* Committing a finished invocation to the Runtime Store is
+  retried up to 3 times with linear backoff (0.5 s × try) on transient store
+  errors. `TypeError` and `ValueError` are not retried. Completion and failure
+  persistence are split into `_complete` and `_fail`.
+- *(diff, notes)* `timefmt` epoch-millisecond parsing and local formatting
+  tolerate invalid digits, NaN, infinity, and out-of-range instants, returning
+  `None` or "—" instead of raising.
+- *(diff, notes)* README corrections: `list_items()` defaults to newest
+  first, so chronological history needs `order_by="create_time asc"`; a
+  session fork is an independent top-level session with no parent, and
+  deleting the original does not delete the fork; memory search combines
+  full-text (BM25) and semantic matching over each entry's content and
+  description.
+- *(notes)* Test-only PRs, not in the sdist: skip the langgraph session-store
+  list test when langgraph is not installed; durable-runtime heartbeat,
+  recovery, and executor failure-path tests; MCP auth classification and
+  timefmt tests; `SessionStoreClient` and `WorkspaceIdentity` unit tests.
+
+### Removals and renames
+
+None.
+
+### Dependencies
+
+None. `Requires-Dist` is identical to 0.11.0, including
+`databricks-sdk>=0.124.0`. The four templates (`agent-langgraph`,
+`agent-openai`, `custom-agent-langgraph`, `custom-agent-openai`) bump their
+`databricks-agentbricks` floor from `>=0.11.0` to `>=0.12.0` *(diff)*.
+
+### What this means for apx-agent
+
+0.12.x is the newest release the current extra can install, and the lock
+resolves 0.12.0. apx matches none of the old agent.toml error texts, so the
+renamed messages break nothing. The composite session already reads history
+with `order_by="create_time asc"`, so the `list_items()` default order
+clarification changes nothing for apx. apx does not use session forks, and
+`grant_session_store_permission(name, principal_client_id, permission, *,
+principal_type)` is unchanged. The Runtime Store completion retry and the
+timefmt tolerance are runtime hardening the durable path picks up on upgrade.
+This release does not unblock sandbox downscope (#1146), a guardrail API
+(#911), UC Agent Services (#575), or the load-test warm-up abort. See
+[Still absent](#still-absent).
 
 ## 0.11.0
 
@@ -687,18 +755,18 @@ under the `ab` command.
 
 Checked in the unpacked sdists, not only in release notes.
 
-- **Load-test warm-up.** From 0.8.0 through 0.11.0, `endpoint loadtest`
+- **Load-test warm-up.** From 0.8.0 through 0.12.0, `endpoint loadtest`
   warm-up aborts when the response is not HTTP 2xx and sends no measured
   requests. Use `--no-warmup` to sample that response. The command does not
   exist before 0.8.0. apx does not ship a wrapper (#1132). The recorded run is
   [endpoint-loadtest.md](endpoint-loadtest.md).
 - **Sandbox downscope (#1146).** `SANDBOX_DOWNSCOPE_ENABLED = False` in 0.7.1,
-  0.8.0, 0.9.0, 0.10.0, and 0.11.0. No sdist sets it to `True`. A sandbox
-  `policy.downscope` fails project load. 0.2.0 through 0.7.0 still accept
-  `tools add sandbox --scope`.
-- **Guardrail API (#911).** No sdist from 0.2.0 through 0.11.0 contains the
+  0.8.0, 0.9.0, 0.10.0, 0.11.0, and 0.12.0. No sdist sets it to `True`. A
+  sandbox `policy.downscope` fails project load. 0.2.0 through 0.7.0 still
+  accept `tools add sandbox --scope`.
+- **Guardrail API (#911).** No sdist from 0.2.0 through 0.12.0 contains the
   string `guardrail`. Unity AI Gateway external service policies are not this
   CLI. apx `doctor` still names the UI attach step.
-- **UC Agent Services (#575).** No sdist from 0.2.0 through 0.11.0 contains
+- **UC Agent Services (#575).** No sdist from 0.2.0 through 0.12.0 contains
   `Agent Services`. Nothing here registers an agent as a Unity Catalog Agent
   Service.
