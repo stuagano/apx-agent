@@ -52,7 +52,7 @@
     "app_process_startup": {
       "outcome": "VERIFIED",
       "app": "apx-855-scratch-app-2fa6924c",
-      "deployment_id": "01f1f349c26013b8850912ce5d7a9620",
+      "deployment_id": "<deployment-id>",
       "backend": "apps_api",
       "compute": "dedicated MEDIUM, 1 instance",
       "apx_wheel": "0.7.8.dev102+g9aaff002b.d20261208",

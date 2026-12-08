@@ -9,10 +9,12 @@ A GitHub issue and its bead share the issue URL as external_ref. Opening the
 issue creates the bead. Closing the issue closes that bead, and reopening the
 issue reopens it. The daily sync does the same for issues that already moved.
 
-A merged pull request closes every bead it names, plus the bead for each
-Fixes/Closes #N in the title or body. --force overrides the assignee when
-there is no open blocker or every open blocker is an intake-hold gate; any
-other open blocker leaves the bead open. The linked GitHub issue is closed
+A merged pull request closes only the bead for each issue it links with a
+closing keyword (Fixes/Closes #N and the other GitHub keywords) in the title
+or body; a bead id merely named in the title, body, or branch never closes.
+--force overrides the assignee when there is no open blocker or every open
+blocker is an intake-hold gate; any other open blocker leaves the bead open.
+The linked GitHub issue is closed
 too, because a squash merge often drops the keyword from the commit message
 and an open issue would make the daily sync reopen the bead. One failed bead
 or issue is reported and the rest still close; the command then exits 1.
@@ -726,14 +728,11 @@ def snapshot_from_event_pr(pr: dict[str, Any]) -> PrSnapshot:
 
 def linked_bead_ids(
     cwd: Path,
-    title: str,
-    body: str,
-    branch: str,
     repository: str,
     numbers: list[int],
 ) -> list[str]:
-    """Bead ids named on the PR, then the bead for each closing keyword."""
-    ids = referenced_bead_ids(title, body, branch)
+    """The bead of each issue the PR links with a closing keyword, in order."""
+    ids: list[str] = []
     if not numbers:
         return ids
     if repository == "":
@@ -818,16 +817,14 @@ def close_pull_request(
     try:
         bead_ids = [
             bead_id
-            for bead_id in linked_bead_ids(
-                cwd, pr.title, pr.body, pr.branch, repository, numbers
-            )
+            for bead_id in linked_bead_ids(cwd, repository, numbers)
             if (pr.number, bead_id) not in MERGE_CLOSE_SKIP
         ]
     except SystemExit as exc:
         print(f"PR #{pr.number} failed: {exc}")
         return PrClose(changed=False, failed=True)
     if not bead_ids and not numbers:
-        print(f"PR #{pr.number}: no bead id; nothing to close")
+        print(f"PR #{pr.number}: no closing keyword; nothing to close")
         return PrClose(changed=False, failed=False)
     changed = False
     failed = False
@@ -892,8 +889,8 @@ def cmd_close_pr(args: argparse.Namespace) -> int:
         )
         reason = args.reason
     numbers = closing_issue_numbers(f"{snapshot.title}\n{snapshot.body}")
-    if not referenced_bead_ids(snapshot.title, snapshot.body, snapshot.branch) and not numbers:
-        print("no bead id on the pull request; nothing to close")
+    if not numbers:
+        print("no closing keyword on the pull request; nothing to close")
         return 0
     ensure_database(cwd)
     result = close_pull_request(cwd, snapshot, _repository(), reason, dry_run=args.dry_run)
