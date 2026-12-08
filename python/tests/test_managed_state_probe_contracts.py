@@ -99,6 +99,28 @@ def test_typed_failure_probe_uses_real_sdk_and_never_writes(monkeypatch, scenari
     assert all(call.args[0] == "GET" for call in api.do.call_args_list)
 
 
+def test_denied_probe_targets_entry_path_when_metadata_is_public(monkeypatch) -> None:
+    """Store metadata is not ACL-gated (2026-12-08 live finding); the denial
+    must come from the entry read, not the store GET."""
+    api = MagicMock()
+
+    def read(method, path, **_):
+        assert method == "GET", "Read-only probe must not write"
+        if "/entries/" in path:
+            raise PermissionDenied("denied", error_code="PERMISSION_DENIED")
+        return {"name": "memory-stores/public-store", "display_name": "public-store"}
+
+    api.do.side_effect = read
+    ws = SimpleNamespace(api_client=api, config=SimpleNamespace(host="https://sandbox.invalid"))
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda **_: ws)
+    monkeypatch.setenv("APX_MANAGED_STATE_DENIED_PROFILE", "sandbox")
+    monkeypatch.setenv("APX_MANAGED_STATE_DENIED_STORE", "public-store")
+    properties = {}
+    probe.test_live_typed_store_failure("DENIED", {"PERMISSION_DENIED"}, properties.__setitem__)
+    assert properties["error_code"] == "PERMISSION_DENIED"
+    assert any("/entries/" in call.args[1] for call in api.do.call_args_list)
+
+
 def test_failure_probe_does_not_accept_missing_as_denied(monkeypatch) -> None:
     api = MagicMock()
     api.do.side_effect = NotFound("not a permission failure", error_code="NOT_FOUND")

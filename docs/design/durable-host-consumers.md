@@ -197,9 +197,16 @@ adds opt-in grant readback, typed denied/unsupported-service failures and an
 App-process lifespan check of the declared memory and session bindings. On
 **2026-12-07** the grant case ran on `fevm-stable`: WRITE to existing sandbox
 SP `fevm-sage-sp` was independently read back, and the disposable store later
-returned `NOT_FOUND`. Permission-denied and unsupported-service cases in that
-session did not produce accepted typed errors, and no App-process startup was
-run. Those three acceptance items remain unverified. Local SDK-transport tests,
+returned `NOT_FOUND`. On **2026-12-08** a second run on `fevm-classic`
+verified permission-denied (fresh scratch store read by a fresh no-grant
+scratch principal; `AgentCliError` / `PERMISSION_DENIED` on the entry path
+for both the typed and adapter probes) and App-process startup (disposable
+Apps API App `apx-855-scratch-app-2fa6924c`; the packaged lifespan entered,
+`/readyz` 200, declared managed memory and session stores bound, no
+degradation, then full teardown with readbacks). Unsupported-service is
+BLOCKED: `fevm-classic-oauth`, `fevm-stable` and the `ug-oauth` workspace all
+return `NOT_FOUND` for a missing store, and no available workspace lacks the
+service. Local SDK-transport tests,
 a successful `/readyz`, or constructing a saver do not close this gate; retain
 the actual deployment/run and independent binding evidence before claiming
 live acceptance. The probe does not deploy or enable recovery, and must not be
@@ -254,7 +261,7 @@ bodies still stop at `6cdcff86` (2026-10-06).
 
 | Issue | Code / evidence | Still open for |
 |---|---|---|
-| #855 / #856 | 2026-10-21 CRUD probe; 2026-12-07 grant readback on `fevm-stable` (`apx-l79`) | Permission-denied fixture, unsupported-service error, App-process startup, retention |
+| #855 / #856 | 2026-10-21 CRUD probe; 2026-12-07 grant readback on `fevm-stable`; 2026-12-08 permission-denied and App-process startup on `fevm-classic` (`apx-l79`) | Unsupported-service workspace, retention |
 | #857 | Lakebase conversation history on in-repo examples | `platform-health` / `product-finder` are not in this repo |
 | #858 | `apx-agent memory extract` / `_memory_extract.py` | GitHub text still says extraction is unshipped |
 | #864 | Consumer freeze, historical OAuth probe, later [deployed lifecycle observations](../running/runtime-targets.md#observed-deployed-lifecycle), [apx-h0f session/invocation proof](../evidence/apx-h0f-2026-11-20/README.md), and [apx-aub external-effect proof](../evidence/apx-aub-2026-11-20/README.md) | Remaining live acceptance items in the [apx-fgj ledger](#live-864-acceptance-ledger-apx-fgj); no consumer equivalence proof |
