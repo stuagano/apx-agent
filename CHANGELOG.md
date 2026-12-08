@@ -6,6 +6,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Agent Bricks extra now installs 0.12.x.** The `agentbricks` extra and every
+  place that named the range — the durable-doctor fix hint, the readiness
+  sweep, the langgraph migration skill, its example, and its test fixture —
+  moved to `>=0.9.0,<0.13`, and the lock resolves 0.12.0. 0.12.0 names the
+  offending tool in agent.toml validation errors, honors a pinned
+  `checkpoint_id` and the metadata `filter` in
+  `DatabricksSessionStoreSaver.list`, retries committing a finished invocation
+  to the Runtime Store (3 attempts, linear backoff), and prints a dash for an
+  out-of-range timestamp instead of raising. The agent.toml top-level schema
+  is unchanged, so generated manifests are unaffected.
+  `docs/running/agentbricks-cli-changelog.md` has the full 0.12.0 entry.
+
 - `apx-agent agents scaffold` gains `--genie` / `--vector-search` flags that
   pre-declare the matching user API scopes in the generated `agent.toml`, and
   `apx-agent agents deploy` gains `--fix-scopes`, which unions the scopes the
