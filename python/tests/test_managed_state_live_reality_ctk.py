@@ -175,7 +175,12 @@ def test_live_typed_store_failure(scenario, codes, record_property) -> None:
     # Do not call provision here: an unexpectedly readable/missing store must
     # fail this test, never create a resource or change permissions.
     with pytest.raises(AgentCliError) as raised:
-        client.memory_stores.get(name)
+        store = client.memory_stores.get(name)
+        if scenario == "DENIED":
+            # Live finding (2026-12-08): store metadata is not ACL-gated —
+            # any workspace principal can GET it. The denial lives on the
+            # entry path, so the read-only GET must target an entry.
+            store.get("apx-855-denied-sentinel", read_mask="*")
     assert raised.value.error_code in codes
     record_property("error_type", type(raised.value).__name__)
     record_property("error_code", raised.value.error_code)

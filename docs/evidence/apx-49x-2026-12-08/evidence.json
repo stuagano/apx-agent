@@ -1,0 +1,94 @@
+{
+  "bead": "apx-49x",
+  "issue": 855,
+  "date": "2026-12-08",
+  "workspace": "<workspace>",
+  "profile": "fevm-classic-oauth",
+  "operator_identity": "U2M OAuth",
+  "local_packages": {
+    "databricks-agentbricks": "0.12.0",
+    "databricks-sdk": "0.146.0"
+  },
+  "cases": {
+    "permission_denied": {
+      "outcome": "VERIFIED",
+      "store": "apx-855-scratch-57b9a7e9",
+      "principal": "apx-855-scratch-sp-57b9a7e9",
+      "principal_note": "fresh scratch service principal; workspace-access only; not admin; no store grant; on-behalf-of token minted by admin and revoked",
+      "results": [
+        {
+          "test": "test_live_typed_store_failure[DENIED]",
+          "error_type": "AgentCliError",
+          "error_code": "PERMISSION_DENIED"
+        },
+        {
+          "test": "test_live_memory_adapter_failure[denied]",
+          "operation": "ManagedMemoryStore.get",
+          "exception_type": "AgentCliError",
+          "error_code": "PERMISSION_DENIED",
+          "verified": true,
+          "entry_returned": false
+        }
+      ],
+      "acl_model_observation": "store metadata GET is not ACL-gated; entry list and entry GET raise PERMISSION_DENIED for a no-grant principal",
+      "teardown": {
+        "store": "NOT_FOUND after waited readback",
+        "tokens": "both revoked; list empty",
+        "service_principal": "NotFound",
+        "tokens_acl_entry": "removed with the SP; admins CAN_MANAGE untouched",
+        "temp_config_file": "removed"
+      }
+    },
+    "unsupported_service": {
+      "outcome": "BLOCKED",
+      "reason": "no available workspace lacks the managed store service",
+      "probes": [
+        {"profile": "fevm-classic-oauth", "memory_get": "AgentCliError NOT_FOUND", "session_get": "AgentCliError NOT_FOUND"},
+        {"profile": "fevm-stable", "memory_get": "AgentCliError NOT_FOUND", "session_get": "AgentCliError NOT_FOUND"},
+        {"profile": "ug-oauth", "workspace": "<workspace>", "memory_get": "AgentCliError NOT_FOUND", "session_get": "AgentCliError NOT_FOUND"}
+      ],
+      "note": "remaining configured profiles are MCP endpoint profiles, not workspaces; accepted-code set not widened; no workspace setting toggled"
+    },
+    "app_process_startup": {
+      "outcome": "VERIFIED",
+      "app": "apx-855-scratch-app-2fa6924c",
+      "deployment_id": "01f1f349c26013b8850912ce5d7a9620",
+      "backend": "apps_api",
+      "compute": "dedicated MEDIUM, 1 instance",
+      "apx_wheel": "0.7.8.dev102+g9aaff002b.d20261208",
+      "base_commit": "9aaff002",
+      "declared_stores": {
+        "memory": "apx-855-scratch-app-2fa6924c-memory",
+        "session": "apx-855-scratch-app-2fa6924c-sessions"
+      },
+      "identity_mode": "app service principal",
+      "in_app_versions": {
+        "python": "3.11.18",
+        "databricks-agentbricks": "0.12.0",
+        "databricks-sdk": "0.173.0",
+        "langgraph": "1.2.25",
+        "pytest": "9.2.0"
+      },
+      "probe": {
+        "test": "test_live_app_process_starts_with_declared_stores",
+        "exit_code": 0,
+        "properties": {
+          "app": "apx-855-scratch-app-2fa6924c",
+          "memory_store": "apx-855-scratch-app-2fa6924c-memory",
+          "session_store": "apx-855-scratch-app-2fa6924c-sessions",
+          "startup": "lifespan entered; readyz 200; managed memory and saver bound"
+        }
+      },
+      "no_model_call": "deploy used --no-readyz-gate; declared model never invoked",
+      "teardown": {
+        "app": "apps.get NotFound (apx-agent destroy)",
+        "runtime_store": "get_runtime_store AgentCliError NOT_FOUND",
+        "memory_store": "NOT_FOUND after waited readback",
+        "session_store": "NOT_FOUND after waited readback",
+        "app_service_principal": "NotFound",
+        "uploaded_source_dir": "ResourceDoesNotExist",
+        "deploy_state_dir": "ResourceDoesNotExist"
+      }
+    }
+  }
+}
