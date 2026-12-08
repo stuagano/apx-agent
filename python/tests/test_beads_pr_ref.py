@@ -438,6 +438,12 @@ def test_closing_keywords_find_issue_numbers() -> None:
     assert beads.closing_issue_numbers("fixed in #12") == []
     assert beads.closing_issue_numbers("see #9 and apx-om5") == []
     assert beads.closing_issue_numbers("prefixFixes #3") == []
+    assert beads.closing_issue_numbers("CLOSED #6") == [6]
+    assert beads.closing_issue_numbers("fix: #7") == [7]
+    assert beads.closing_issue_numbers("Resolved: #8") == [8]
+    assert beads.closing_issue_numbers("Refs #10") == []
+    assert beads.closing_issue_numbers("Related to #11") == []
+    assert beads.closing_issue_numbers("#12") == []
 
 
 def test_only_intake_hold_gates_force_a_merge_close() -> None:
@@ -524,7 +530,14 @@ def test_close_pull_request_reports_failures_and_keeps_going(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: None)
+    def fake_find(_cwd: Path, url: str) -> str | None:
+        if url.endswith("/issues/1"):
+            return "apx-bad"
+        if url.endswith("/issues/2"):
+            return "apx-good"
+        return None
+
+    monkeypatch.setattr(beads, "find_bead", fake_find)
     monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: True)
 
     def fake_close(
@@ -547,7 +560,7 @@ def test_close_pull_request_reports_failures_and_keeps_going(
 
     monkeypatch.setattr(beads, "close_bead", fake_close)
     monkeypatch.setattr(beads, "close_linked_issue", fake_issue)
-    pr = beads.PrSnapshot(9, "apx-bad and apx-good", "Fixes #1\nFixes #2", "cursor/x")
+    pr = beads.PrSnapshot(9, "Fix the pair", "Fixes #1\nFixes #2", "cursor/x")
     result = beads.close_pull_request(Path("."), pr, "o/r", "Merged PR #9", dry_run=False)
     assert result == beads.PrClose(changed=True, failed=True)
     out = capsys.readouterr().out
@@ -574,12 +587,23 @@ def test_close_merged_exits_one_when_a_bead_fails(
 ) -> None:
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
     path = tmp_path / "prs.json"
     path.write_text(
-        '[{"number": 1, "title": "apx-bad", "body": "", "headRefName": "a", "mergedAt": null},'
-        ' {"number": 2, "title": "apx-good", "body": "", "headRefName": "b", "mergedAt": null}]',
+        '[{"number": 1, "title": "bad", "body": "Fixes #1", "headRefName": "a", "mergedAt": null},'
+        ' {"number": 2, "title": "good", "body": "Fixes #2", "headRefName": "b", "mergedAt": null}]',
         encoding="utf-8",
     )
+
+    def fake_find(_cwd: Path, url: str) -> str | None:
+        if url.endswith("/issues/1"):
+            return "apx-bad"
+        if url.endswith("/issues/2"):
+            return "apx-good"
+        return None
+
+    monkeypatch.setattr(beads, "find_bead", fake_find)
+    monkeypatch.setattr(beads, "close_linked_issue", lambda _repo, _number, _note: "closed")
     monkeypatch.setattr(beads, "ensure_database", lambda _cwd: None)
     monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: True)
     closed: list[str] = []
@@ -613,8 +637,19 @@ def test_close_pr_exit_code_follows_failures(
 ) -> None:
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
     body = tmp_path / "body.txt"
-    body.write_text("apx-bad\n", encoding="utf-8")
+    body.write_text("Fixes #1\n", encoding="utf-8")
+
+    def fake_find(_cwd: Path, url: str) -> str | None:
+        if url.endswith("/issues/1"):
+            return "apx-bad"
+        if url.endswith("/issues/2"):
+            return "apx-good"
+        return None
+
+    monkeypatch.setattr(beads, "find_bead", fake_find)
+    monkeypatch.setattr(beads, "close_linked_issue", lambda _repo, _number, _note: "closed")
     monkeypatch.setattr(beads, "ensure_database", lambda _cwd: None)
     monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: True)
 
@@ -637,7 +672,7 @@ def test_close_pr_exit_code_follows_failures(
     argv = [
         "close-pr",
         "--title",
-        "apx-good",
+        "Fixes #2",
         "--body-file",
         str(body),
         "--branch",
@@ -670,6 +705,8 @@ def test_ensure_database_locks_down_the_hive(
 
 
 def test_close_pull_request_forces_an_intake_hold_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: "apx-n0o")
+    monkeypatch.setattr(beads, "close_linked_issue", lambda _repo, _number, _note: "closed")
     monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: True)
     seen: dict[str, bool] = {}
 
@@ -689,10 +726,12 @@ def test_close_pull_request_forces_an_intake_hold_gate(monkeypatch: pytest.Monke
     pr = beads.PrSnapshot(
         1234,
         "Move eval assets",
-        "apx-n0o",
+        "Fixes #4321\napx-n0o",
         "cursor/apx-n0o-eval-judge-assets-bdd3",
     )
-    result = beads.close_pull_request(Path("."), pr, "", "Merged PR #1234", dry_run=False)
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1234", dry_run=False
+    )
     assert result == beads.PrClose(changed=True, failed=False)
     assert seen["force"] is True
 
@@ -798,6 +837,152 @@ def test_fixes_keyword_closes_the_issue_bead_when_the_title_has_no_id(
     ]
 
 
+def test_merge_close_ignores_a_refs_only_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refs #N plus a Bead: line for that issue's bead closes nothing."""
+
+    def forbidden(*_args: str, **_kwargs: str) -> str:
+        raise AssertionError("a Refs-only pull request closes nothing")
+
+    monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: "apx-49x")
+    monkeypatch.setattr(beads, "close_bead", forbidden)
+    monkeypatch.setattr(beads, "close_linked_issue", forbidden)
+    pr = beads.PrSnapshot(
+        1353,
+        "Record the denied and App-startup runs for #855",
+        "Refs #855\n\nBead: apx-49x\n",
+        "stuart/record-runs",
+    )
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1353", dry_run=False
+    )
+    assert result == beads.PrClose(changed=False, failed=False)
+
+
+def test_merge_close_closes_the_bead_of_a_closes_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closes #N closes the bead whose external_ref is issue N."""
+
+    def fake_find(_cwd: Path, url: str) -> str | None:
+        if url.endswith("/issues/300"):
+            return "apx-aaa"
+        return None
+
+    monkeypatch.setattr(beads, "find_bead", fake_find)
+    monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: True)
+    closed: list[str] = []
+
+    def fake_close(
+        _cwd: Path,
+        bead_id: str,
+        reason: str,
+        *,
+        dry_run: bool,
+        force: bool = False,
+    ) -> str:
+        del reason, dry_run, force
+        closed.append(bead_id)
+        return "closed"
+
+    monkeypatch.setattr(beads, "close_bead", fake_close)
+    issues: list[int] = []
+
+    def fake_issue(_repository: str, number: int, _note: str) -> str:
+        issues.append(number)
+        return "closed"
+
+    monkeypatch.setattr(beads, "close_linked_issue", fake_issue)
+    pr = beads.PrSnapshot(1400, "Do the work", "Closes #300\n\nBead: apx-aaa\n", "cursor/work")
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1400", dry_run=False
+    )
+    assert result == beads.PrClose(changed=True, failed=False)
+    assert closed == ["apx-aaa"]
+    assert issues == [300]
+
+
+def test_merge_close_handles_refs_and_closes_per_issue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closes #A plus Refs #B closes only the bead and issue of A."""
+
+    def fake_find(_cwd: Path, url: str) -> str | None:
+        if url.endswith("/issues/300"):
+            return "apx-aaa"
+        if url.endswith("/issues/400"):
+            return "apx-bbb"
+        return None
+
+    monkeypatch.setattr(beads, "find_bead", fake_find)
+    monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: True)
+    closed: list[str] = []
+
+    def fake_close(
+        _cwd: Path,
+        bead_id: str,
+        reason: str,
+        *,
+        dry_run: bool,
+        force: bool = False,
+    ) -> str:
+        del reason, dry_run, force
+        closed.append(bead_id)
+        return "closed"
+
+    monkeypatch.setattr(beads, "close_bead", fake_close)
+    issues: list[int] = []
+
+    def fake_issue(_repository: str, number: int, _note: str) -> str:
+        issues.append(number)
+        return "closed"
+
+    monkeypatch.setattr(beads, "close_linked_issue", fake_issue)
+    pr = beads.PrSnapshot(
+        1401,
+        "Mixed references",
+        "Closes #300\nRefs #400\n\nBead: apx-bbb\n",
+        "cursor/mixed",
+    )
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1401", dry_run=False
+    )
+    assert result == beads.PrClose(changed=True, failed=False)
+    assert closed == ["apx-aaa"]
+    assert issues == [300]
+
+
+def test_close_pr_with_only_a_bead_mention_closes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    body = tmp_path / "body.txt"
+    body.write_text("Refs #855\n\nBead: apx-49x\n", encoding="utf-8")
+
+    def forbidden(*_args: str, **_kwargs: str) -> None:
+        raise AssertionError("no closing keyword means no hive or close calls")
+
+    monkeypatch.setattr(beads, "ensure_database", forbidden)
+    monkeypatch.setattr(beads, "close_bead", forbidden)
+    code = beads.main(
+        [
+            "close-pr",
+            "--title",
+            "Record the evidence runs apx-49x",
+            "--body-file",
+            str(body),
+            "--branch",
+            "stuart/apx-49x-evidence",
+            "--author",
+            "octocat",
+        ]
+    )
+    assert code == 0
+    assert "nothing to close" in capsys.readouterr().out
+
+
 def test_select_recent_prs_drops_merges_outside_the_window() -> None:
     now = datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)
     rows = beads.select_recent_prs(
@@ -872,7 +1057,16 @@ def test_select_recent_prs_drops_merges_outside_the_window() -> None:
 def test_skip_list_keeps_the_911_bead_open_under_any_window(
     monkeypatch: pytest.MonkeyPatch, within_hours: int
 ) -> None:
-    monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: None)
+    def fake_find(_cwd: Path, url: str) -> str | None:
+        if url.endswith("/issues/1250"):
+            return "apx-n0r"
+        if url.endswith("/issues/1246"):
+            return "apx-9rz"
+        if url.endswith("/issues/911"):
+            return "apx-e0i"
+        return None
+
+    monkeypatch.setattr(beads, "find_bead", fake_find)
     monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: False)
     monkeypatch.setattr(beads, "close_linked_issue", lambda _repo, _number, _note: "closed")
     closed: list[tuple[str, str]] = []
@@ -893,21 +1087,21 @@ def test_skip_list_keeps_the_911_bead_open_under_any_window(
         {
             "number": 1250,
             "title": "Normal work (apx-n0r)",
-            "body": "",
+            "body": "Closes #1250",
             "headRefName": "cursor/normal-work",
             "mergedAt": "2026-11-24T11:00:00Z",
         },
         {
             "number": 1246,
             "title": "Force-close a merged bead only when intake-hold gates are the blockers (apx-9rz)",
-            "body": "`#1236` names `apx-e0i` as a docs reference",
+            "body": "Closes #1246\n`#1236` names `apx-e0i` as a docs reference",
             "headRefName": "cursor/beads-reconcile-f7e5",
             "mergedAt": "2026-11-24T10:00:00Z",
         },
         {
             "number": 1236,
             "title": "docs: name the UI step for Unity Gateway external guardrails",
-            "body": "Refs #911\napx-e0i",
+            "body": "Closes #911\napx-e0i",
             "headRefName": "cursor/unity-gateway-guardrail-docs-8a76",
             "mergedAt": "2026-11-24T09:00:00Z",
         },
@@ -924,7 +1118,7 @@ def test_skip_list_keeps_the_911_bead_open_under_any_window(
     ]
     assert [result.changed for result in results] == [True, True, False]
     assert closed == [("apx-n0r", "Merged PR #1250"), ("apx-9rz", "Merged PR #1246")]
-    other = beads.PrSnapshot(1251, "Finish the guardrail (apx-e0i)", "", "cursor/finish")
+    other = beads.PrSnapshot(1251, "Finish the guardrail (apx-e0i)", "Closes #911", "cursor/finish")
     assert beads.close_pull_request(Path("."), other, "stuagano/apx-agent", "Merged PR #1251", dry_run=False).changed
     assert closed[-1] == ("apx-e0i", "Merged PR #1251")
 

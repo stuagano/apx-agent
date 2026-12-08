@@ -1,12 +1,13 @@
 name: beads merge
 
-# A merged pull request closes every bead it names, including the bead for a
-# Fixes/Closes #N in the title or body, then pushes refs/dolt/data. --force
-# is passed only when every open blocker is an intake-hold gate. Any other
-# open blocker leaves the bead open. The linked issue is closed in the same
-# job: a squash commit often drops the keyword, and an issue left open would
-# make the daily sync reopen the bead. An exempt PR with no bead id and no
-# closing keyword is a no-op. An id that is already closed is left closed.
+# A merged pull request closes the bead of each issue it links with a closing
+# keyword (Fixes/Closes #N) in the title or body, then pushes refs/dolt/data.
+# A bead id merely named in the title, body, or branch never closes a bead.
+# --force is passed only when every open blocker is an intake-hold gate. Any
+# other open blocker leaves the bead open. The linked issue is closed in the
+# same job: a squash commit often drops the keyword, and an issue left open
+# would make the daily sync reopen the bead. A pull request with no closing
+# keyword is a no-op. An id that is already closed is left closed.
 # MERGE_CLOSE_SKIP in scripts/beads/beads.py lists the (PR, bead) pairs a
 # merge never closes.
 #

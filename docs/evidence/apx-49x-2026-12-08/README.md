@@ -77,7 +77,7 @@ managed store service.
 Disposable App `apx-855-scratch-app-2fa6924c`, deployed with the repo's Apps
 API path (`[tool.apx.deploy] backend = "apps_api"`, dedicated MEDIUM, one
 instance, flags `--no-readyz-gate --no-auto-experiment --no-register-uc
---no-registry`). Deployment `01f1f349c26013b8850912ce5d7a9620`. APX wheel
+--no-registry`). Deployment `<deployment-id>`. APX wheel
 `0.7.8.dev102+g9aaff002b.d20261208` built from base commit `9aaff002` plus
 this probe fix.
 
