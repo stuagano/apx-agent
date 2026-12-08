@@ -188,3 +188,45 @@ existing file. Its generated text alone contains no hand-added bindings. Do
 not replace your authored manifest with that output or delete `agent.toml` to
 refresh it: a newly created manifest cannot recover deleted bindings. Use the
 upstream CLI to edit bindings in place.
+
+## #1351 live run record: 2026-12-08
+
+The four checks deferred from #1247 ran live against the operator's workspace
+(profile `fevm-classic-oauth`, U2M OAuth) with only `apx-1351-scratch-`
+resources, each deleted afterward with a readback. Sanitized evidence:
+[`docs/evidence/apx-eh3p-2026-12-08/`](../evidence/apx-eh3p-2026-12-08/README.md).
+Packages: `apx-agent` 0.7.8.dev104+g5a470383f (commit `5a470383`),
+`databricks-agentbricks` 0.12.0, `databricks-sdk` 0.146.0, `mlflow` 3.14.0.
+No model was called anywhere.
+
+- **Pinned load at startup — VERIFIED.** Two scratch prompts (one plain, one
+  a `{{placeholder}}` template) registered in a scratch UC schema and pinned
+  at `/1`. `load_pinned_prompts` and `apply_pinned_prompts` (default loader,
+  the real registry) returned version 1 with the registered text; the plain
+  pin replaced the agent's instructions; `apx.prompt.*` recorded. Inside two
+  deployed scratch Apps (dedicated and App Space), the packaged lifespan
+  loaded the same pins as each app's service principal (probe read back from
+  the App logs, `readyz` 200). A pin on a nonexistent version raised
+  `PromptLoadError` — no silent fallback.
+- **`mlflow.linkedPrompts` stored — VERIFIED.** One real trace through
+  `safe_span` (no LLM) in a scratch experiment: `mlflow.get_trace` and
+  `search_traces` read back the `mlflow.linkedPrompts` tag naming both
+  prompts at version 1, plus the `apx.prompt.*` tags and root-span
+  attributes.
+- **Grants and doctor — VERIFIED.** On the Apps API dedicated path the
+  deploy granted the app SP exactly `USE SCHEMA`, `EXECUTE`,
+  `CREATE FUNCTION`, `MANAGE` on the scratch schema (direct-assignment
+  readback; the extra `READ_METADATA` in the effective set is inherited from
+  the catalog, not granted by the deploy). Doctor: OK after the grant, FAIL
+  naming the missing privilege after a revoke (restored afterward). On the
+  App Space path a scratch space + app deployed and granted the same four;
+  the first attempt stopped at space validation until the scratch space's own
+  `ai-gateway` scope was set. Found defect: `apx-agent destroy` cannot tear
+  down a space-deployed app — filed as #1356.
+- **Promotion — PARTIAL.** `promote_instruction_pin` registered the winner
+  as version 2 of the bound prompt in the real registry (read back; v1
+  untouched); the pin bump, PR text, and git steps ran for real against a
+  local bare remote; `open_prompt_pin_pr`'s failure path restored state as
+  documented. Not exercised: the real `gh pr create` (a public side effect)
+  and the optimizer's model-driven candidate generation (needs model
+  serving). #1351 stays open for those two.
