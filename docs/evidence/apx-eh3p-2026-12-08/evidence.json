@@ -1,0 +1,122 @@
+{
+  "bead": "apx-eh3p",
+  "issue": 1351,
+  "date": "2026-12-08",
+  "workspace": "<workspace>",
+  "profile": "fevm-classic-oauth",
+  "operator_identity": "U2M OAuth",
+  "local_packages": {
+    "apx-agent": "0.7.8.dev104+g5a470383f",
+    "databricks-agentbricks": "0.12.0",
+    "databricks-sdk": "0.146.0",
+    "mlflow": "3.14.0",
+    "python": "3.12.15"
+  },
+  "no_model_call": "no model was invoked and no serving endpoint was created in any check",
+  "cases": {
+    "check1_pinned_load_at_startup": {
+      "outcome": "VERIFIED",
+      "schema": "<catalog>.apx_1351_scratch_<random>",
+      "prompts": {
+        "apx_1351_instructions": {"version": 1, "kind": "plain (no placeholders)"},
+        "apx_1351_writer": {"version": 1, "kind": "template", "variables": ["tone", "task"]}
+      },
+      "registered_with": "mlflow.genai.register_prompt against databricks-uc, real registry",
+      "startup_path": "load_pinned_prompts / apply_pinned_prompts with the default loader (mlflow.genai.load_prompt); no injected loader",
+      "observed": {
+        "templates_match_registered_text": true,
+        "versions": "both pins resolved version 1",
+        "instructions_replaced": "plain pin keyed 'instructions' replaced LlmAgent instructions with the registered text",
+        "resolved_tags": {
+          "apx.prompt.key": "instructions,writer",
+          "apx.prompt.uri": "prompts:/…apx_1351_instructions/1,prompts:/…apx_1351_writer/1",
+          "apx.prompt.version": "1,1"
+        },
+        "negative_nonexistent_version": "pin /999 raised PromptLoadError naming the pin and the registry NOT_FOUND; no silent fallback"
+      },
+      "in_app": {
+        "apps": ["apx-1351-scratch-app-<random> (dedicated)", "apx-1351-scratch-sa-<random> (App Space)"],
+        "identity": "each app's service principal",
+        "probe": "scratch entrypoint ran create_app (compile_agent -> apply_pinned_prompts), entered the ASGI lifespan, GET /readyz, printed loaded_prompts to the App logs, then served the unchanged ASGI app",
+        "observed": "readyz 200; agent_instructions = registered plain text; both prompts at version 1 with registered templates; instruction_pin at /1; Application startup complete"
+      }
+    },
+    "check2_linked_prompts_on_trace": {
+      "outcome": "VERIFIED",
+      "experiment": "/Users/<user>/apx-1351-scratch-<random>",
+      "backend": "workspace MLflow tracking backend (UC trace storage not required)",
+      "path": "load_pinned_prompts -> safe_span(span_type=AGENT) deterministic span, no LLM -> mlflow.get_trace and search_traces readbacks",
+      "observed": {
+        "mlflow.linkedPrompts": [
+          {"name": "<catalog>.apx_1351_scratch_<random>.apx_1351_instructions", "version": "1"},
+          {"name": "<catalog>.apx_1351_scratch_<random>.apx_1351_writer", "version": "1"}
+        ],
+        "trace_tags": {"apx.prompt.key": "instructions,writer", "apx.prompt.version": "1,1"},
+        "root_span_attributes": "same apx.prompt.* triple",
+        "search_traces_filter_on_apx_prompt_key": "matched"
+      }
+    },
+    "check3_grants_and_doctor": {
+      "outcome": "VERIFIED",
+      "dedicated": {
+        "app": "apx-1351-scratch-app-<random>",
+        "deploy": "Apps API path, backend apps_api, dedicated, instances 1, --no-readyz-gate --no-auto-experiment --no-register-uc --no-registry",
+        "deploy_log": "granted CREATE FUNCTION, EXECUTE, MANAGE, USE SCHEMA on prompt schema <catalog>.apx_1351_scratch_<random> to the app principal",
+        "grant_readback": {
+          "direct_assignments": [["CREATE_FUNCTION", "EXECUTE", "MANAGE", "USE_SCHEMA"]],
+          "nothing_beyond": true,
+          "effective_extra": ["READ_METADATA (inherited from a catalog-level grant, not granted by the deploy)"]
+        },
+        "doctor_after_grant": {"row": "Prompt grants (<schema>)", "status": "OK"},
+        "doctor_after_revoke_execute": {
+          "status": "FAIL",
+          "detail": "app SP <app-sp> is missing EXECUTE on prompt schema <schema>",
+          "fix": "documented redeploy / GRANT text",
+          "grant_restored_afterwards": true
+        },
+        "doctor_cli_post_deploy": "Prompt registry (instructions) OK; Prompt registry (writer) OK; Prompt grants (<schema>) OK"
+      },
+      "app_space": {
+        "space": "apx-1351-scratch-sp-<random> (created and deleted by this run)",
+        "app": "apx-1351-scratch-sa-<random>",
+        "first_attempt": "app created and prompt-schema grant applied (logged); deploy then stopped at space validation: fresh scratch space lacked the ai-gateway user API scope the declared chat model needs",
+        "remedy": "added ai-gateway to the scratch space's user_api_scopes (the run's own space; no workspace setting touched)",
+        "redeploy": "completed; 'App Space: inherited authorization checked; no app grant update sent'; compute=ACTIVE app=RUNNING",
+        "grant_readback": "space app SP holds exactly CREATE_FUNCTION, EXECUTE, MANAGE, USE_SCHEMA as direct assignments on the scratch schema",
+        "in_app_probe": "same pin-load probe passed in the space app's logs as its service principal"
+      },
+      "defect_filed": "apx-agent destroy does not handle space-deployed apps; issue #1356"
+    },
+    "check4_promotion_and_pin_bump_pr": {
+      "outcome": "PARTIAL",
+      "winner_registration": {
+        "outcome": "VERIFIED",
+        "path": "promote_instruction_pin with the default register (mlflow.genai.register_prompt against databricks-uc)",
+        "observed": "version 2 of the bound prompt created with the winner text; read back from the registry; version 1 untouched"
+      },
+      "pin_bump_and_pr_text": {
+        "outcome": "VERIFIED (local git, local bare remote, no GitHub)",
+        "observed": "branch pin-instructions-v2 carries the bump commit pinning /2; main still pins /1; branch pushed to the local bare remote; PR title 'Pin instructions to prompts:/…/2' and the documented body captured exactly as pin_pull_request produces them"
+      },
+      "open_prompt_pin_pr_failure_path": {
+        "outcome": "VERIFIED",
+        "observed": "with the default runner the real gh pr create failed (no GitHub remote); restore held: back on main, main's agent.toml unchanged, bump commit preserved on pin-instructions-v3, error names gh and the branch"
+      },
+      "gh_pr_create_real": "NOT EXERCISED — a public side effect, out of scope",
+      "optimizer_candidate_generation": "BLOCKED — optimize_prompts_and_models calls the compiled model for every eval record (GEPA); model serving out of scope"
+    }
+  },
+  "teardown": {
+    "dedicated_app": "apx-agent destroy; apps.get NotFound; platform SP gone",
+    "space_app": "cleanup_app_runtime + apps.delete; NotFound; platform SP gone",
+    "app_space": "delete_space; get_space gone",
+    "session_store": "apx-1351-scratch-sessions-<random> deleted; NOT_FOUND after waited readback",
+    "experiment": "deleted (lifecycle deleted); 2 traces hard-deleted; search_traces returns 0",
+    "prompts": "versions then prompts deleted; get_prompt raises",
+    "schema": "<catalog>.apx_1351_scratch_<random> deleted; schemas.get gone",
+    "upload_dirs": "removed (ResourceDoesNotExist)",
+    "deploy_state_dirs": "removed (ResourceDoesNotExist)",
+    "local_scratch": "scratch projects, git repos and probe scripts removed",
+    "preexisting_resources": "none modified; grant changes only on the run's own scratch schema (grant, revoke+restore), each read back"
+  }
+}
