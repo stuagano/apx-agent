@@ -6,6 +6,30 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Pinned Prompt Registry templates are filled from `Agent(prompt_variables=...)`
+  (#1350).** A version-pinned `[experimental.prompts]` binding that points at a
+  template now interpolates its `{{ name }}` placeholders from the new
+  `prompt_variables` constructor argument: the outer key is the binding key,
+  the inner mapping the placeholder name to a `str`/`int`/`float`/`bool` value.
+  Only double braces fill — single-brace `{name}` text is left exactly as
+  written, and `doctor` warns when it looks like a placeholder — and values
+  substitute literally in one pass, so a value containing `{{ other }}` or
+  backslashes is never re-expanded. A fully supplied template is eligible as
+  the instructions pin under the unchanged selection rule (the `instructions`
+  key, else the single pin) and its filled text becomes the agent's
+  instructions; the trace and eval tags still record the unfilled pinned URI
+  and version, and the loaded record exposes both the raw `template` and the
+  `filled` text. Startup fails with a `PromptPinError` naming the placeholder
+  when a value is missing, naming the key and variable when a supplied name is
+  not a placeholder, and naming the key when `prompt_variables` has no matching
+  pin; a template pin that is not the instructions source keeps loading
+  unfilled. Online `doctor` runs the same missing/extra validation (offline
+  still SKIPs without registry contact; when the agent cannot be loaded the
+  values warn as unverified). Template pins are never promoted: the dev UI
+  offers no **Promote** for them and `promote_instruction_pin` refuses before
+  any registry call or git branch. No new `agent.toml` key, no env override,
+  no per-request filling.
+
 - **Scaffold aux files follow the native shape for every Apps API project
   (#1363).** The `_materialize_agent` aux-file selection now uses the shared
   `is_native_durable_project()` predicate instead of keying off `deploy.space`

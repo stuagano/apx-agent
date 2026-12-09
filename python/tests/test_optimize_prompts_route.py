@@ -212,7 +212,7 @@ def _texts(uri: str):
     return SimpleNamespace(template=f"text for {uri}", version=int(uri.rsplit("/", 1)[-1]))
 
 
-def _app_with_agent(tmp_path, monkeypatch, *, pinned: bool) -> FastAPI:
+def _app_with_agent(tmp_path, monkeypatch, *, pinned: bool, template: bool = False) -> FastAPI:
     """Dev app whose root agent has the pinned (or unpinned) manifest applied."""
     from apx_agent._agents import LlmAgent
     from apx_agent._prompt_pins import apply_pinned_prompts
@@ -220,9 +220,15 @@ def _app_with_agent(tmp_path, monkeypatch, *, pinned: bool) -> FastAPI:
     path = tmp_path / "agent.py"
     path.write_text(_SOURCE)
     (tmp_path / "agent.toml").write_text(_PINNED_TOML)
-    agent = LlmAgent(instructions="local")
-    if pinned:
-        apply_pinned_prompts(agent, tmp_path, loader=_texts)
+    if template:
+        agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal"}})
+        apply_pinned_prompts(
+            agent, tmp_path, loader=lambda uri: SimpleNamespace(template="Say it {{ tone }}", version=7)
+        )
+    else:
+        agent = LlmAgent(instructions="local")
+        if pinned:
+            apply_pinned_prompts(agent, tmp_path, loader=_texts)
     module = ModuleType("agent")
     module.__file__ = str(path)
     module.agent = agent
@@ -279,6 +285,36 @@ async def test_optimize_without_a_pin_reports_no_pin(tmp_path, monkeypatch):
     assert status == 200, body
     assert body["candidate"] == "BETTER INSTRUCTIONS"
     assert "pin" not in body
+
+
+@pytest.mark.asyncio
+async def test_optimize_with_a_template_pin_offers_no_promote(tmp_path, monkeypatch):
+    """A filled template pin supplies the instructions, but Promote would strip its placeholders (#1350)."""
+    app = _app_with_agent(tmp_path, monkeypatch, pinned=True, template=True)
+    optimize = MagicMock(return_value=_upgrade_result("BETTER INSTRUCTIONS"))
+    p_upgrade, p_register, p_scorer, p_client, register, client = _mlflow_mocks(optimize=optimize)
+    with patch("apx_agent._dev._load_optimize_eval_rows", return_value=[{"question": "q"}]), \
+         p_upgrade, p_register, p_scorer, p_client:
+        status, body = await _post(app, {"judge_name": "my_judge"})
+    assert status == 200, body
+    assert body["candidate"] == "BETTER INSTRUCTIONS"
+    assert "pin" not in body  # no Promote button for a template pin
+
+
+@pytest.mark.asyncio
+async def test_promote_with_a_template_pin_is_refused(tmp_path, monkeypatch):
+    app = _app_with_agent(tmp_path, monkeypatch, pinned=True, template=True)
+    register = MagicMock()
+    opened = MagicMock()
+    monkeypatch.setattr("mlflow.genai.register_prompt", register)
+    monkeypatch.setattr("apx_agent._prompt_pins.open_prompt_pin_pr", opened)
+    monkeypatch.setattr("apx_agent._ui_grounding.resolve_project_root", lambda: tmp_path)
+    status, body = await _promote(app, {"node": "agent", "candidate": "WINNER TEXT"})
+    assert status == 409
+    assert body["ok"] is False
+    assert "strip its placeholders: tone" in body["error"]
+    register.assert_not_called()
+    opened.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -303,8 +303,9 @@ numbered version** of the same prompt and pins only the preview deploy to it
 (`APX_PROMPT_PINS`, read at app startup). The committed pin stands, an alias
 is never created or followed, and a registration or load failure fails the
 preview loudly — a silently unpinned preview would test the wrong prompt.
-Non-literal instructions and template pins (placeholders) keep the committed
-pin.
+Non-literal instructions and template pins (`{{ }}` placeholders) keep the
+committed pin. A pin whose only placeholder-looking text is single-brace
+`{name}` is plain text to APX and overrides like any other plain pin.
 
 ## Promote on merge
 

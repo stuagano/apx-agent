@@ -152,6 +152,8 @@ class BaseAgent:
     """Deploy-time constants seeded as ``app:<key>`` on every invoke (#1233)."""
     tenant_sql: TenantSqlConfig | None = None
     """Bring-your-own per-tenant SQL credentials for row-level filtering."""
+    _prompt_variables: dict[str, dict[str, str | int | float | bool]] | None = None
+    """Values for the ``{{ name }}`` placeholders of pinned prompt templates, keyed by binding key (#1350)."""
     _description: str | None = None
     _overrides: Mapping[str, Any] = MappingProxyType({})
     """Per-agent values that differ from the app's; written by resolve_settings."""
@@ -239,6 +241,34 @@ class BaseAgent:
         return []
 
 
+def _normalized_prompt_variables(
+    declared: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, dict[str, str | int | float | bool]] | None:
+    """Constructor shape check for pinned-template values (#1350).
+
+    Placeholder names are checked against the pinned templates at pin load,
+    not here: the constructor cannot see the registry.
+    """
+    if declared is None:
+        return None
+    normalized: dict[str, dict[str, str | int | float | bool]] = {}
+    for key, values in declared.items():
+        if not isinstance(key, str) or not isinstance(values, Mapping):
+            raise TypeError(
+                "prompt_variables must map an [experimental.prompts] binding key "
+                "to a mapping of placeholder name to value"
+            )
+        checked: dict[str, str | int | float | bool] = {}
+        for name, value in values.items():
+            if not isinstance(name, str) or not isinstance(value, (str, int, float, bool)):
+                raise TypeError(
+                    f"prompt_variables[{key!r}] must map placeholder names to str, int, float, or bool values"
+                )
+            checked[name] = value
+        normalized[key] = checked
+    return normalized if normalized else None
+
+
 def _validated_session_budget(session_budget: Mapping[str, Any] | None) -> dict[str, int | float] | None:
     """A cumulative per-session ``tokens`` and/or ``usd`` cap (#768, #836), validated; None = uncapped."""
     if session_budget is None:
@@ -322,6 +352,12 @@ class LlmAgent(BaseAgent):
     When omitted, falls back to the project's declared ``instructions`` setting. Use the constructor param to override per-agent within a
     ``SequentialAgent`` or ``ParallelAgent`` composition.
 
+    ``prompt_variables`` supplies values for the ``{{ name }}`` placeholders of
+    a pinned Prompt Registry template (#1350): the outer key is the
+    ``[experimental.prompts]`` binding key, the inner mapping the placeholder
+    name to a str/int/float/bool value. A fully supplied template pin can
+    become the agent's instructions; a missing or extra value fails startup.
+
     ``output_schema`` declares a Pydantic model for the final JSON answer.
     ``input_schema`` and ``input_key`` declare a bounded native domain object
     and its keyed-state slot, available to tools through ``Dependencies.State``.
@@ -372,6 +408,7 @@ class LlmAgent(BaseAgent):
         sub_agents: list[str] | None = None,
         instructions: str = "",
         instruction: str = "",
+        prompt_variables: Mapping[str, Mapping[str, Any]] | None = None,
         description: str = "",
         temperature: float | None = None,
         max_tokens: int | None = None,
@@ -426,6 +463,7 @@ class LlmAgent(BaseAgent):
         # fetch failed at startup; repaired lazily on first use (#440).
         self._degraded_sub_agents: dict[str, AgentTool] = {}
         self._instructions = instructions or instruction
+        self._prompt_variables = _normalized_prompt_variables(prompt_variables)
         # G3: when set, the agent's final text is written to the shared state
         # channel under this key (readable by later steps via {key} templating).
         self._output_key = output_key

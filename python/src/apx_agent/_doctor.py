@@ -213,12 +213,12 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
     ]
     from ._inspection import _load_agent_config
 
+    agent: BaseAgent | None = None
     try:
         agent_config = _load_agent_config(pyproject_path=cwd / "pyproject.toml")
     except (ValueError, OSError) as exc:
         project.append(Check("Agent prerequisites", Status.FAIL, type(exc).__name__, "Fix the agent configuration."))
     else:
-        agent: BaseAgent | None = None
         agent_rows: list[Check] = []
         if agent_config is None or agent_config.target == "durable_agent_server":
             from contextlib import chdir  # noqa: PLC0415
@@ -289,7 +289,12 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
     project.extend(check_declared_tools(cwd, auth_ok=auth.status is Status.OK, online=online))
     from ._prompt_pins import check_prompt_grants, check_prompt_pins
 
-    project.extend(check_prompt_pins(cwd, online=online, auth_ok=auth.status is Status.OK))
+    # The loaded agent's declared template values (#1350); None when the agent
+    # did not load — template rows then warn "unverified" instead of failing.
+    project.extend(check_prompt_pins(
+        cwd, online=online, auth_ok=auth.status is Status.OK,
+        prompt_variables=agent._prompt_variables if agent is not None else None,
+    ))
     project.extend(check_prompt_grants(cwd, online=online, auth_ok=auth.status is Status.OK))
     sub_agents_check = check_sub_agents(cwd)
     if sub_agents_check is not None:
