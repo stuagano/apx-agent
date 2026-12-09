@@ -585,6 +585,38 @@ def test_promote_instruction_noops_when_the_pin_is_current(tmp_path: Path) -> No
     )
 
 
+def test_promote_instruction_refuses_a_template_pin(tmp_path: Path) -> None:
+    """#1350: promotion would register the branch text and strip the placeholders."""
+    _project(tmp_path, prompt_pin=True)
+
+    def register(name: str, template: str) -> SimpleNamespace:
+        raise AssertionError("a template pin must never reach the registry")
+
+    def runner(cmd: list[str], cwd: Path) -> str:
+        raise AssertionError("a template pin must never reach git/gh")
+
+    with pytest.raises(click.ClickException, match="strip"):
+        pgenie.promote_instruction(
+            tmp_path,
+            loader=lambda uri: SimpleNamespace(template="Old {{ tone }} text.", version=3),
+            register=register,
+            runner=runner,
+        )
+
+
+def test_prepare_prompt_override_treats_single_brace_text_as_plain(tmp_path: Path) -> None:
+    """#1350: a {name} lookalike is literal text, so the pin is overridable like any plain prompt."""
+    _project(tmp_path, prompt_pin=True)
+    registered: list[str] = []
+    env = pgenie.prepare_prompt_override(
+        tmp_path,
+        loader=lambda uri: SimpleNamespace(template="Old text. {json_example}", version=3),
+        register=lambda name, template: registered.append(template) or SimpleNamespace(version=4),
+    )
+    assert registered == ["Be helpful."]
+    assert json.loads(env["APX_PROMPT_PINS"]) == {"instructions": "prompts:/main.prompts.writer/4"}
+
+
 def test_pr_is_merged(tmp_path: Path) -> None:
     calls: list[list[str]] = []
 

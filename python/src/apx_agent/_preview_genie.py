@@ -361,9 +361,9 @@ def prepare_prompt_override(
         loaded = _prompt_pins.load_prompt_uri(plan.key, plan.uri, loader=loader)
     except _prompt_pins.PromptLoadError as exc:
         raise click.ClickException(str(exc)) from exc
-    if loaded.variables:
+    if loaded.template_variables:
         click.echo(
-            f"# prompts: {plan.key} is a template (placeholders: {', '.join(loaded.variables)}); "
+            f"# prompts: {plan.key} is a template (placeholders: {', '.join(loaded.template_variables)}); "
             "not an instructions pin — the preview keeps the committed pin",
             err=True,
         )
@@ -407,8 +407,14 @@ def promote_instruction(
         raise click.ClickException(str(exc)) from exc
     if loaded.template == plan.instructions:
         return None
+    if loaded.template_variables:
+        raise click.ClickException(
+            f"prompts: {plan.key} is a template (placeholders: {', '.join(loaded.template_variables)}); "
+            "promotion would register filled text and strip them. Promote a plain pin, "
+            "or edit the template in the registry."
+        )
     return _prompt_pins.promote_instruction_pin(
-        cwd, plan.key, plan.instructions, register=register, runner=runner
+        cwd, plan.key, plan.instructions, register=register, runner=runner, pin=loaded
     )
 
 

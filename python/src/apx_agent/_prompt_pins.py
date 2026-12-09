@@ -24,6 +24,16 @@ Every deploy path grants the app service principal ``USE SCHEMA``, ``EXECUTE``,
 ``CREATE FUNCTION``, and ``MANAGE`` on each bound prompt schema: ``agentbricks
 deploy`` grants upstream, and the Apps API paths (dedicated app and App Space)
 grant after the app exists, re-granting only missing privileges.
+
+A pinned template is filled from the agent's ``prompt_variables`` (#1350): the
+outer key is the binding key, the inner mapping the placeholder name to a
+str/int/float/bool value. Only ``{{ name }}`` is filled; single-brace
+``{name}`` text stays as written (it may be JSON or literal text). A fully
+supplied template is eligible as the instructions pin under the unchanged
+selection rule (the ``instructions`` key, else the single pin); the recorded
+URI and version stay the unfilled pin. A missing or extra value, a key with no
+pinned prompt, and an unfilled template selected as instructions all fail
+startup with ``PromptPinError``. Template pins are never promoted.
 """
 
 from __future__ import annotations
@@ -32,8 +42,8 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
@@ -44,9 +54,11 @@ if TYPE_CHECKING:
     from ._agents import BaseAgent
     from ._doctor import Check
 
-# ponytail: placeholders are detected and left unfilled. How a caller supplies
-# template variables is an open question on #1245; the text stays a named template.
+# ``{{ name }}`` is MLflow's placeholder syntax and the only kind APX fills;
+# ``{name}`` may be JSON or literal text, so it is detected (doctor warns) but
+# never substituted. Values interpolate once, literally.
 _PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}|\{(\w+)\}")
+_TEMPLATE_VARIABLE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 _URI_TOKEN = re.compile(r"prompts:/(\S+)")
 _BINDING_LINE = re.compile(
     r"""^(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<quote>['"])(?P<value>.*?)(?P=quote)\s*(?P<comment>#.*)?$"""
@@ -92,7 +104,14 @@ class PromptBinding:
 
 @dataclass(frozen=True)
 class LoadedPrompt:
-    """A pin resolved by ``mlflow.genai.load_prompt``."""
+    """A pin resolved by ``mlflow.genai.load_prompt``.
+
+    ``template`` is the raw registry text and ``uri``/``version`` the pinned
+    (unfilled) coordinates, filled or not. ``variables`` keeps its original
+    meaning — every placeholder-looking token, both ``{{ name }}`` and
+    ``{name}`` — for the consumers that predate filling. ``filled`` is the
+    interpolated text, set only when every ``{{ }}`` placeholder had a value.
+    """
 
     key: str
     name: str
@@ -100,6 +119,12 @@ class LoadedPrompt:
     version: int
     template: str
     variables: tuple[str, ...]
+    template_variables: tuple[str, ...] = ()
+    """The ``{{ name }}`` placeholders APX fills from ``prompt_variables``."""
+    lookalikes: tuple[str, ...] = ()
+    """Single-brace ``{name}`` text that looks like a placeholder; never filled."""
+    filled: str | None = None
+    """The interpolated text; None for plain prompts and unfilled templates."""
 
 
 @dataclass(frozen=True)
@@ -160,25 +185,107 @@ def apply_pinned_prompts(
     *,
     loader: Callable[[str], Any] | None = None,
 ) -> list[LoadedPrompt]:
-    """Load every version pin and, when one plain prompt is selected, use it as instructions.
+    """Load every version pin and, when one prompt is selected, use it as instructions.
 
-    Name-only and alias bindings are ignored. A second call with the same URIs
-    does not contact the registry again. Startup calls this from ``compile_agent``
-    (when ``project_root`` is set) and from ``setup_agent``.
+    Name-only and alias bindings are ignored. The agent's ``prompt_variables``
+    fill pinned templates (#1350); a bad declaration fails here, before any
+    instructions are set. A second call with the same URIs does not contact the
+    registry again. Startup calls this from ``compile_agent`` (when
+    ``project_root`` is set) and from ``setup_agent``.
     """
     pins = _pins(project_root)
     current = loaded_prompts(agent)
     if not pins or [prompt.uri for prompt in current] == [binding.uri for binding in pins]:
+        if not pins:
+            _validate_variables([], _declared_variables(agent))
         _record(current)
         return current
     load = loader if loader is not None else _default_loader
-    loaded = [_load_one(binding, load) for binding in pins]
-    _APPLIED[agent] = {prompt.key: prompt for prompt in loaded}
+    loaded = _validate_variables(
+        [_load_one(binding, load) for binding in pins], _declared_variables(agent)
+    )
     chosen = _choose_instructions(loaded)
+    _APPLIED[agent] = {prompt.key: prompt for prompt in loaded}
     if chosen is not None and "_instructions" in vars(agent):
-        setattr(agent, "_instructions", chosen.template)
+        setattr(agent, "_instructions", chosen.filled if chosen.filled is not None else chosen.template)
     _record(loaded)
     return loaded
+
+
+def _declared_variables(agent: BaseAgent) -> Mapping[str, Mapping[str, Any]]:
+    declared = agent._prompt_variables
+    return declared if declared is not None else {}
+
+
+def _validate_variables(
+    loaded: list[LoadedPrompt],
+    declared: Mapping[str, Mapping[str, Any]],
+) -> list[LoadedPrompt]:
+    """Fill each pin whose binding key has declared values; refuse bad declarations.
+
+    A key no pinned prompt has, a value for a name the template does not
+    declare, a missing value on a key the author started to fill, and values
+    for a placeholder-free pin are all ``PromptPinError``. A template pin with
+    no entry stays unfilled; ``_choose_instructions`` refuses it only when it
+    is the instructions candidate.
+    """
+    by_key = {prompt.key: prompt for prompt in loaded}
+    unknown = sorted(key for key in declared if key not in by_key)
+    if unknown:
+        raise PromptPinError(
+            f"prompt_variables names {', '.join(unknown)} but no pinned prompt has that key. "
+            "The outer key is the [experimental.prompts] binding key."
+        )
+    filled: list[LoadedPrompt] = []
+    for prompt in loaded:
+        values = declared.get(prompt.key)
+        if not prompt.template_variables:
+            if values:
+                raise PromptPinError(
+                    f"{prompt.key}: prompt_variables {sorted(values)} but {prompt.uri} "
+                    "has no {{ }} placeholders."
+                )
+            filled.append(prompt)
+            continue
+        if values is None:
+            filled.append(prompt)
+            continue
+        missing = [name for name in prompt.template_variables if name not in values]
+        if missing:
+            raise PromptPinError(
+                f"{prompt.key}: no value for placeholder(s) {', '.join(missing)} of {prompt.uri}. "
+                "Every {{ }} placeholder needs a value in Agent(prompt_variables=...)."
+            )
+        extra = sorted(name for name in values if name not in prompt.template_variables)
+        if extra:
+            raise PromptPinError(
+                f"{prompt.key}: {', '.join(extra)} are not placeholders of {prompt.uri} "
+                f"(placeholders: {', '.join(prompt.template_variables)})."
+            )
+        filled.append(replace(prompt, filled=_fill(prompt.template, values, key=prompt.key, uri=prompt.uri)))
+    return filled
+
+
+def _fill(template: str, values: Mapping[str, Any], *, key: str, uri: str) -> str:
+    """Interpolate each ``{{ name }}`` once, literally.
+
+    ``re.sub`` with a function replacement never re-scans the replacement text
+    (a value holding ``{{ other }}`` stays as written) and never interprets
+    backslashes. Single-brace ``{name}`` text is not a match. Callers check
+    ``missing`` first, so every matched name has a value.
+    """
+
+    def replacement(match: re.Match[str]) -> str:
+        name = match.group(1)
+        value = values[name]
+        if not isinstance(value, (str, int, float, bool)):
+            raise PromptPinError(
+                f"{key}: prompt_variables value for {name!r} must be a str, int, float, or bool, "
+                f"got {type(value).__name__} ({uri})."
+            )
+        return str(value)
+
+    return _TEMPLATE_VARIABLE.sub(replacement, template)
 
 
 def load_pinned_prompts(
@@ -306,12 +413,17 @@ def check_prompt_pins(
     online: bool,
     auth_ok: bool,
     loader: Callable[[str], Any] | None = None,
+    prompt_variables: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[Check]:
     """Doctor rows for ``[experimental.prompts]``.
 
     Offline, or when Databricks auth is not configured, pinned rows are reported
     and the registry is not contacted. Name-only and alias rows warn that APX
-    does not load them.
+    does not load them. Online, a template row runs the same missing/extra
+    validation as startup against ``prompt_variables`` — the agent's declared
+    values when doctor loaded it; when doctor did not load the agent (deploy
+    preflight, an unimportable agent) the row warns the values are unverified
+    instead.
     """
     from ._doctor import Check, Status
 
@@ -321,9 +433,25 @@ def check_prompt_pins(
         return [Check("Prompt registry", Status.FAIL, str(exc), "Fix [experimental.prompts] in agent.toml.")]
     if not bindings:
         return []
+    pinned = [binding for binding in bindings if binding.uri is not None and binding.version is not None]
+    candidate = next((binding.key for binding in pinned if binding.key == "instructions"), None)
+    if candidate is None and len(pinned) == 1:
+        candidate = pinned[0].key
     rows: list[Check] = []
     for binding in bindings:
-        rows.append(_check_one(binding, online=online, auth_ok=auth_ok, loader=loader))
+        rows.append(_check_one(
+            binding, online=online, auth_ok=auth_ok, loader=loader,
+            prompt_variables=prompt_variables, selected=binding.key == candidate,
+        ))
+    if prompt_variables is not None:
+        orphans = sorted(key for key in prompt_variables if key not in {binding.key for binding in pinned})
+        if orphans:
+            rows.append(Check(
+                "Prompt registry (prompt_variables)",
+                Status.FAIL,
+                f"prompt_variables names {', '.join(orphans)} but no pinned prompt has that key.",
+                "The outer key is the [experimental.prompts] binding key of a version-pinned prompt.",
+            ))
     return rows
 
 
@@ -610,9 +738,10 @@ def _run_command(command: list[str], cwd: Path) -> str:
 def instruction_pin(agent: BaseAgent) -> LoadedPrompt | None:
     """The applied pin that supplies ``agent``'s instructions, if one does.
 
-    The same rule ``apply_pinned_prompts`` uses: the single plain pin, or the
-    plain pin whose key is ``instructions``. Reads the prompts applied at
-    startup; the registry is not contacted.
+    The same rule ``apply_pinned_prompts`` uses: the pin whose key is
+    ``instructions``, else the single pin — plain, or a template whose
+    placeholders were all filled. Reads the prompts applied at startup; the
+    registry is not contacted.
     """
     return _choose_instructions(loaded_prompts(agent))
 
@@ -624,17 +753,27 @@ def promote_instruction_pin(
     *,
     register: Callable[..., Any] | None = None,
     runner: Callable[[list[str], Path], str] | None = None,
+    pin: LoadedPrompt | None = None,
 ) -> str:
     """Register ``winner`` as a new version of the prompt ``key`` is bound to, then open the pin-bump pull request.
 
     The explicit promotion step after a human accepts an optimizer candidate.
     The binding must already be an exact version pin: an ``@alias`` or a
     name-only binding is refused before the registry is contacted, and no
-    binding is created. The new version's template is the winner text only. A
-    failed registration leaves ``agent.toml`` untouched; a failed ``git`` or
-    ``gh`` step restores the tree (see ``open_prompt_pin_pr``). Returns the
-    pull request URL.
+    binding is created. ``pin`` is the prompt applied at startup when the
+    caller has it; a template pin is refused before anything is contacted or
+    created, because promotion would register filled text and strip the
+    placeholders. The new version's template is the winner text only. A failed
+    registration leaves ``agent.toml`` untouched; a failed ``git`` or ``gh``
+    step restores the tree (see ``open_prompt_pin_pr``). Returns the pull
+    request URL.
     """
+    if pin is not None and pin.template_variables:
+        raise PromptPinError(
+            f"{pin.key} is pinned to the template {pin.uri}; promotion would register filled "
+            f"text and strip its placeholder(s): {', '.join(pin.template_variables)}. "
+            "Promote a plain pin, or edit the template in the registry."
+        )
     binding = _require_pin(project_root, key)
     reg = register if register is not None else _default_register
     registered = reg(name=binding.name, template=winner)
@@ -685,6 +824,8 @@ def _check_one(
     online: bool,
     auth_ok: bool,
     loader: Callable[[str], Any] | None,
+    prompt_variables: Mapping[str, Mapping[str, Any]] | None,
+    selected: bool,
 ) -> Check:
     from ._doctor import Check, Status
 
@@ -712,14 +853,92 @@ def _check_one(
         loaded = _load_one(binding, load)
     except PromptLoadError as exc:
         return Check(name, Status.FAIL, str(exc), _GRANT_FIX.format(schema=_schema(binding.name)))
-    if loaded.variables:
-        detail = (
-            f"{binding.key} loaded {loaded.uri} as a template "
-            f"(placeholders: {', '.join(loaded.variables)}); not applied as instructions"
+    return _variables_row(name, binding, loaded, prompt_variables=prompt_variables, selected=selected)
+
+
+def _variables_row(
+    name: str,
+    binding: PromptBinding,
+    loaded: LoadedPrompt,
+    *,
+    prompt_variables: Mapping[str, Mapping[str, Any]] | None,
+    selected: bool,
+) -> Check:
+    """The online row for a loaded pin: filled, missing, or extra ``{{ }}`` values, and ``{ }`` lookalikes."""
+    from ._doctor import Check, Status
+
+    base = f"{binding.key} loaded {loaded.uri}"
+    supplied = prompt_variables.get(binding.key) if prompt_variables is not None else None
+    if not loaded.template_variables:
+        if supplied:
+            return Check(
+                name,
+                Status.FAIL,
+                f"{base}; prompt_variables for {binding.key} but the pinned prompt has no {{{{ }}}} placeholders.",
+                f"Remove the {binding.key} entry from Agent(prompt_variables=...); the pin is plain text.",
+            )
+        if loaded.lookalikes:
+            return Check(
+                name,
+                Status.WARN,
+                f"{base}; single-brace text ({', '.join(loaded.lookalikes)}) looks like a placeholder — "
+                "APX fills only {{ name }}, so it stays as written.",
+                None,
+            )
+        return Check(name, Status.OK, base, None)
+    shown = ", ".join(loaded.template_variables)
+    lookalike_note = (
+        f"; single-brace text ({', '.join(loaded.lookalikes)}) looks like a placeholder — "
+        "APX fills only {{ name }}, so it stays as written"
+        if loaded.lookalikes
+        else ""
+    )
+    if prompt_variables is None:
+        return Check(
+            name,
+            Status.WARN,
+            f"{base} as a template (placeholders: {shown}); doctor did not load the agent here, "
+            "so its prompt_variables are unverified — startup fails when a placeholder has no value"
+            f"{lookalike_note}.",
+            "Run `apx-agent doctor` from the project so the agent loads, or check the values in code.",
         )
-    else:
-        detail = f"{binding.key} loaded {loaded.uri}"
-    return Check(name, Status.OK, detail, None)
+    if supplied is None:
+        if selected:
+            return Check(
+                name,
+                Status.FAIL,
+                f"{base} as a template (placeholders: {shown}) and it supplies the instructions, "
+                f"but no prompt_variables fill it; startup fails the same way{lookalike_note}.",
+                f"Declare Agent(prompt_variables={{{binding.key!r}: {{...}}}}) with a value per placeholder.",
+            )
+        return Check(
+            name,
+            Status.WARN if loaded.lookalikes else Status.OK,
+            f"{base} as a template (placeholders: {shown}); not the instructions pin, so it stays "
+            f"unfilled{lookalike_note}.",
+            None,
+        )
+    problems: list[str] = []
+    missing = [variable for variable in loaded.template_variables if variable not in supplied]
+    if missing:
+        problems.append(f"no value for placeholder(s) {', '.join(missing)}")
+    extra = sorted(variable for variable in supplied if variable not in loaded.template_variables)
+    if extra:
+        problems.append(f"{', '.join(extra)} are not placeholders of {loaded.uri}")
+    if problems:
+        return Check(
+            name,
+            Status.FAIL,
+            f"{base} as a template (placeholders: {shown}): {'; '.join(problems)}{lookalike_note}.",
+            "Every {{ }} placeholder needs a value and every supplied name must be a placeholder; "
+            "startup fails the same way.",
+        )
+    note = f"{base} as a template (placeholders: {shown}); filled from prompt_variables"
+    if selected:
+        note += "; applied as instructions"
+    if loaded.lookalikes:
+        return Check(name, Status.WARN, note + lookalike_note + ".", None)
+    return Check(name, Status.OK, note + ".", None)
 
 
 def _load_one(binding: PromptBinding, loader: Callable[[str], Any]) -> LoadedPrompt:
@@ -737,6 +956,14 @@ def _load_one(binding: PromptBinding, loader: Callable[[str], Any]) -> LoadedPro
         raise PromptLoadError(
             f"Pinned {binding.uri} loaded version {version}, not {binding.version}."
         )
+    template_variables: list[str] = []
+    lookalikes: list[str] = []
+    for jinja, python in _PLACEHOLDER.findall(template):
+        if jinja:
+            if jinja not in template_variables:
+                template_variables.append(jinja)
+        elif python not in lookalikes:
+            lookalikes.append(python)
     return LoadedPrompt(
         key=binding.key,
         name=binding.name,
@@ -744,6 +971,8 @@ def _load_one(binding: PromptBinding, loader: Callable[[str], Any]) -> LoadedPro
         version=version,
         template=template,
         variables=tuple(_placeholders(template)),
+        template_variables=tuple(template_variables),
+        lookalikes=tuple(lookalikes),
     )
 
 
@@ -800,13 +1029,27 @@ def _placeholders(template: str) -> list[str]:
 
 
 def _choose_instructions(loaded: list[LoadedPrompt]) -> LoadedPrompt | None:
-    plain = [prompt for prompt in loaded if not prompt.variables]
-    for prompt in plain:
-        if prompt.key == "instructions":
-            return prompt
-    if len(loaded) == 1 and len(plain) == 1:
-        return plain[0]
-    return None
+    """The instructions candidate: the pin keyed ``instructions``, else the single pin.
+
+    A plain candidate applies as before. A template candidate applies only when
+    every ``{{ }}`` placeholder was filled; without values it is a startup
+    error naming the placeholders, not a silent skip. A template that is not
+    the candidate (another pin is keyed ``instructions``, or several pins have
+    no ``instructions`` key) stays available unfilled in ``loaded_prompts``.
+    """
+    candidate = next((prompt for prompt in loaded if prompt.key == "instructions"), None)
+    if candidate is None:
+        if len(loaded) != 1:
+            return None
+        candidate = loaded[0]
+    if candidate.template_variables and candidate.filled is None:
+        raise PromptPinError(
+            f"{candidate.key} is pinned to the template {candidate.uri}, which supplies the "
+            f"instructions, but no prompt_variables fill its placeholder(s): "
+            f"{', '.join(candidate.template_variables)}. Declare Agent(prompt_variables=...) "
+            "or pin a plain prompt."
+        )
+    return candidate
 
 
 def _upstream_name(name: str) -> bool:

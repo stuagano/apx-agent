@@ -177,7 +177,9 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             from apx_agent._prompt_pins import instruction_pin
 
             pin = instruction_pin(ctx.agent)
-            if pin is not None:
+            # A template pin offers no Promote: registering the filled text
+            # would strip its placeholders (#1350).
+            if pin is not None and not pin.template_variables:
                 result["pin"] = {"key": pin.key, "name": pin.name, "version": pin.version, "uri": pin.uri}
         return result
 
@@ -216,6 +218,15 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
                 {"ok": False, "error": "No version-pinned prompt supplies the instructions; nothing to promote."},
                 status_code=409,
             )
+        if pin.template_variables:
+            return JSONResponse(
+                {"ok": False, "error": (
+                    f"{pin.key} is pinned to a template ({pin.uri}); promotion would register filled text "
+                    f"and strip its placeholders: {', '.join(pin.template_variables)}. Promote a plain pin, "
+                    "or edit the template in the registry."
+                )},
+                status_code=409,
+            )
 
         path = _find_agent_router_path()
         if path is None or not path.exists():
@@ -230,7 +241,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         if root is None:
             return JSONResponse({"ok": False, "error": "No project root (pyproject.toml) found for the pin bump."}, status_code=422)
         try:
-            url = await _asyncio.to_thread(promote_instruction_pin, root, pin.key, candidate)
+            url = await _asyncio.to_thread(promote_instruction_pin, root, pin.key, candidate, pin=pin)
         except Exception as exc:  # noqa: BLE001 — registration/git/gh failure → clear error; tree already restored
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
         return {"ok": True, "pr": url, "key": pin.key, "name": pin.name}

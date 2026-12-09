@@ -443,9 +443,10 @@ def test_instruction_pin_follows_the_startup_rule(tmp_path: Path) -> None:
     assert pin is not None and pin.key == "instructions"
 
     _write(tmp_path, 'note = "main.prompts.note" # prompts:/main.prompts.note/2\n')
-    agent = LlmAgent(instructions="local")
+    agent = LlmAgent(instructions="local", prompt_variables={"note": {"name": "Ada"}})
     apply_pinned_prompts(agent, tmp_path, loader=lambda uri: _Version("Hello {{ name }}", 2))
-    assert instruction_pin(agent) is None  # a template never supplies instructions
+    pin = instruction_pin(agent)
+    assert pin is not None and pin.filled == "Hello Ada"  # a filled template supplies instructions
 
     agent = LlmAgent(instructions="local")
     assert instruction_pin(agent) is None  # nothing applied
@@ -738,3 +739,389 @@ def test_deploy_preflight_without_bindings_adds_no_prompt_rows(tmp_path: Path) -
     config = AgentConfig(name="proof", target="durable_agent_server")
     names = [row.name for row in check_agent_prerequisites(config, online=True, ws=_grants_ws(), project_root=tmp_path)]
     assert names == ["AgentKit SDK"]
+
+
+# --- Filling {{ }} template placeholders from prompt_variables (#1350) --------
+
+_TEMPLATE_PIN = 'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n'
+
+
+def _template_loader(template: str):
+    def load(uri: str) -> _Version:
+        return _Version(template, int(uri.rsplit("/", 1)[-1]))
+
+    return load
+
+
+def test_filled_template_becomes_the_instructions(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal", "task": "summary"}})
+    loaded = apply_pinned_prompts(agent, tmp_path, loader=_template_loader("Write a {{tone}} {{ task }}."))
+    assert agent._instructions == "Write a formal summary."
+    prompt = loaded[0]
+    assert prompt.template == "Write a {{tone}} {{ task }}."  # the raw text is kept
+    assert prompt.filled == "Write a formal summary."
+    assert (prompt.uri, prompt.version) == ("prompts:/main.prompts.writer/7", 7)  # the unfilled pin
+    assert prompt.template_variables == ("tone", "task")
+    pin = instruction_pin(agent)
+    assert pin is not None and pin.filled == "Write a formal summary."
+
+
+def test_fill_only_double_braces_once_and_literally(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    template = "Write {{ tone }}. JSON: {json_example}. Again {{tone}}."
+    agent = LlmAgent(
+        instructions="local",
+        prompt_variables={"writer": {"tone": "a {{ json_example }} \\d $1"}},
+    )
+    loaded = apply_pinned_prompts(agent, tmp_path, loader=_template_loader(template))
+    prompt = loaded[0]
+    assert prompt.template_variables == ("tone",)
+    assert prompt.lookalikes == ("json_example",)
+    assert prompt.variables == ("tone", "json_example")  # unchanged combined view
+    filled = prompt.filled
+    assert filled is not None
+    # single-brace text is untouched; the value's own {{ }} is not re-expanded;
+    # backslashes and regex tokens in the value stay literal; each occurrence fills
+    assert filled == "Write a {{ json_example }} \\d $1. JSON: {json_example}. Again a {{ json_example }} \\d $1."
+
+
+def test_scalar_values_fill_as_text(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(
+        instructions="local",
+        prompt_variables={"writer": {"count": 3, "ratio": 1.5, "flag": True}},
+    )
+    loaded = apply_pinned_prompts(agent, tmp_path, loader=_template_loader("{{count}} {{ratio}} {{flag}}"))
+    assert loaded[0].filled == "3 1.5 True"
+
+
+def test_constructor_checks_the_prompt_variables_shape() -> None:
+    with pytest.raises(TypeError, match="binding key"):
+        LlmAgent(instructions="x", prompt_variables={"writer": "formal"})  # type: ignore[dict-item]
+    with pytest.raises(TypeError, match="str, int, float, or bool"):
+        LlmAgent(instructions="x", prompt_variables={"writer": {"tone": ["formal"]}})  # type: ignore[dict-item]
+    assert LlmAgent(instructions="x", prompt_variables={})._prompt_variables is None
+    assert LlmAgent(instructions="x")._prompt_variables is None
+
+
+def test_missing_value_fails_naming_the_placeholder(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal"}})
+    with pytest.raises(PromptPinError) as raised:
+        apply_pinned_prompts(agent, tmp_path, loader=_template_loader("Write a {{tone}} {{task}}."))
+    assert "no value for placeholder(s) task" in str(raised.value)
+    assert "prompts:/main.prompts.writer/7" in str(raised.value)
+
+
+def test_extra_variable_fails_naming_it(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal", "mood": "sunny"}})
+    with pytest.raises(PromptPinError) as raised:
+        apply_pinned_prompts(agent, tmp_path, loader=_template_loader("Write a {{tone}}."))
+    assert "mood" in str(raised.value)
+    assert "are not placeholders of prompts:/main.prompts.writer/7" in str(raised.value)
+
+
+def test_prompt_variables_key_without_a_pin_fails(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local", prompt_variables={"ghost": {"tone": "formal"}})
+    with pytest.raises(PromptPinError) as raised:
+        apply_pinned_prompts(agent, tmp_path, loader=_texts)
+    assert "ghost" in str(raised.value)
+    assert "no pinned prompt has that key" in str(raised.value)
+
+
+def test_prompt_variables_without_any_binding_fail(tmp_path: Path) -> None:
+    _write(tmp_path, 'writer = "main.prompts.writer"\n')  # name-only: nothing is pinned
+    agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal"}})
+    with pytest.raises(PromptPinError, match="no pinned prompt has that key"):
+        apply_pinned_prompts(agent, tmp_path, loader=_texts)
+
+
+def test_prompt_variables_for_a_plain_pin_fail(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal"}})
+    with pytest.raises(PromptPinError) as raised:
+        apply_pinned_prompts(agent, tmp_path, loader=_texts)  # plain text, no placeholders
+    assert "has no {{ }} placeholders" in str(raised.value)
+    assert "tone" in str(raised.value)
+
+
+def test_non_scalar_value_fails_at_fill_time(tmp_path: Path) -> None:
+    """A value set directly on the agent (past the constructor check) is refused by the fill."""
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local")
+    agent._prompt_variables = {"writer": {"tone": None}}  # type: ignore[dict-item]
+    with pytest.raises(PromptPinError, match="must be a str, int, float, or bool"):
+        apply_pinned_prompts(agent, tmp_path, loader=_template_loader("Write {{tone}}."))
+
+
+def test_unfilled_template_selected_as_instructions_fails(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)  # a single template pin is the instructions candidate
+    agent = LlmAgent(instructions="local")
+    with pytest.raises(PromptPinError) as raised:
+        apply_pinned_prompts(agent, tmp_path, loader=_template_loader("Write a {{tone}} {{task}}."))
+    assert "tone, task" in str(raised.value)
+    assert "supplies the instructions" in str(raised.value)
+    assert agent._instructions == "local"
+
+
+def test_unfilled_template_keyed_instructions_fails_with_other_pins(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        'note = "main.prompts.note" # prompts:/main.prompts.note/2\n'
+        'instructions = "main.prompts.system" # prompts:/main.prompts.system/3\n',
+    )
+    agent = LlmAgent(instructions="local")
+
+    def load(uri: str) -> _Version:
+        version = int(uri.rsplit("/", 1)[-1])
+        return _Version("System {{ tone }}" if version == 3 else "plain", version)
+
+    with pytest.raises(PromptPinError) as raised:
+        apply_pinned_prompts(agent, tmp_path, loader=load)
+    assert "tone" in str(raised.value)
+    assert "instructions" in str(raised.value)
+
+
+def test_unfilled_unselected_template_stays_named(tmp_path: Path) -> None:
+    """#1351 behavior: a template that is not the instructions source loads unfilled."""
+    _write(
+        tmp_path,
+        'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n'
+        'instructions = "main.prompts.system" # prompts:/main.prompts.system/3\n',
+    )
+    agent = LlmAgent(instructions="local")
+
+    def load(uri: str) -> _Version:
+        version = int(uri.rsplit("/", 1)[-1])
+        return _Version("Hello {{ name }}" if version == 7 else "system text", version)
+
+    loaded = apply_pinned_prompts(agent, tmp_path, loader=load)
+    assert agent._instructions == "system text"
+    by_key = {prompt.key: prompt for prompt in loaded}
+    assert by_key["writer"].filled is None
+    assert by_key["writer"].template_variables == ("name",)
+
+
+def test_instructions_keyed_template_wins(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        'note = "main.prompts.note" # prompts:/main.prompts.note/2\n'
+        'instructions = "main.prompts.system" # prompts:/main.prompts.system/3\n',
+    )
+    agent = LlmAgent(instructions="local", prompt_variables={"instructions": {"tone": "formal"}})
+
+    def load(uri: str) -> _Version:
+        version = int(uri.rsplit("/", 1)[-1])
+        return _Version("System {{ tone }}" if version == 3 else "plain", version)
+
+    apply_pinned_prompts(agent, tmp_path, loader=load)
+    assert agent._instructions == "System formal"
+
+
+def test_filled_template_keeps_the_unfilled_pin_on_traces(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from apx_agent._resolved_versions import stamp_resolved_versions
+
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal"}})
+    apply_pinned_prompts(agent, tmp_path, loader=_template_loader("Write {{tone}}."))
+    span = MagicMock()
+    with patch("apx_agent._mlflow_tracing.set_trace_tags") as tags:
+        stamp_resolved_versions(span)
+    tags.assert_called_once_with({
+        "apx.prompt.key": "writer",
+        "apx.prompt.uri": "prompts:/main.prompts.writer/7",
+        "apx.prompt.version": "7",
+    })
+
+
+def test_promote_refuses_a_template_pin_before_any_side_effect(tmp_path: Path) -> None:
+    path = _write(tmp_path, _TEMPLATE_PIN)
+    original = path.read_text(encoding="utf-8")
+    agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal"}})
+    apply_pinned_prompts(agent, tmp_path, loader=_template_loader("Write {{tone}}."))
+    pin = instruction_pin(agent)
+    assert pin is not None and pin.template_variables == ("tone",)
+
+    def register(name: str, template: str) -> _Version:
+        raise AssertionError("a template pin must never reach the registry")
+
+    def runner(command: list[str], cwd: Path) -> str:
+        raise AssertionError("a template pin must never reach git/gh")
+
+    with pytest.raises(PromptPinError) as raised:
+        promote_instruction_pin(tmp_path, "writer", "WINNER TEXT", register=register, runner=runner, pin=pin)
+    assert "strip its placeholder(s): tone" in str(raised.value)
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_promote_with_a_plain_pin_still_registers(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    agent = LlmAgent(instructions="local")
+    apply_pinned_prompts(agent, tmp_path, loader=_texts)
+    pin = instruction_pin(agent)
+    registered: list[tuple[str, str]] = []
+
+    def register(name: str, template: str) -> _Version:
+        registered.append((name, template))
+        return _Version(template, 8)
+
+    def runner(command: list[str], cwd: Path) -> str:
+        if command[0] == "gh":
+            return "https://example.invalid/pull/8\n"
+        return ""
+
+    url = promote_instruction_pin(tmp_path, "writer", "WINNER TEXT", register=register, runner=runner, pin=pin)
+    assert url == "https://example.invalid/pull/8"
+    assert registered == [("main.prompts.writer", "WINNER TEXT")]
+
+
+# --- Doctor rows for template variables (#1350) -------------------------------
+
+
+def test_doctor_online_filled_template_is_ok(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    rows = check_prompt_pins(
+        tmp_path, online=True, auth_ok=True, loader=_template_loader("Write {{tone}}."),
+        prompt_variables={"writer": {"tone": "formal"}},
+    )
+    assert rows[0].status is Status.OK
+    assert "filled from prompt_variables" in rows[0].detail
+    assert "applied as instructions" in rows[0].detail
+
+
+def test_doctor_online_missing_value_fails_naming_the_placeholder(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    rows = check_prompt_pins(
+        tmp_path, online=True, auth_ok=True, loader=_template_loader("Write a {{tone}} {{task}}."),
+        prompt_variables={"writer": {"tone": "formal"}},
+    )
+    assert rows[0].status is Status.FAIL
+    assert "no value for placeholder(s) task" in rows[0].detail
+    assert rows[0].fix is not None
+
+
+def test_doctor_online_extra_variable_fails(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    rows = check_prompt_pins(
+        tmp_path, online=True, auth_ok=True, loader=_template_loader("Write {{tone}}."),
+        prompt_variables={"writer": {"tone": "formal", "mood": "sunny"}},
+    )
+    assert rows[0].status is Status.FAIL
+    assert "mood" in rows[0].detail
+    assert "are not placeholders" in rows[0].detail
+
+
+def test_doctor_online_orphan_prompt_variables_key_fails(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    rows = check_prompt_pins(
+        tmp_path, online=True, auth_ok=True, loader=_texts,
+        prompt_variables={"ghost": {"tone": "formal"}},
+    )
+    orphan = next(row for row in rows if row.name == "Prompt registry (prompt_variables)")
+    assert orphan.status is Status.FAIL
+    assert "ghost" in orphan.detail
+    assert "writer" not in orphan.detail
+
+
+def test_doctor_online_values_for_a_plain_pin_fail(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    rows = check_prompt_pins(
+        tmp_path, online=True, auth_ok=True, loader=_texts,
+        prompt_variables={"writer": {"tone": "formal"}},
+    )
+    assert rows[0].status is Status.FAIL
+    assert "no {{ }} placeholders" in rows[0].detail
+
+
+def test_doctor_online_unfilled_selected_template_fails(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)  # single template pin: the instructions candidate
+    rows = check_prompt_pins(
+        tmp_path, online=True, auth_ok=True, loader=_template_loader("Write a {{tone}} {{task}}."),
+        prompt_variables={},
+    )
+    assert rows[0].status is Status.FAIL
+    assert "tone, task" in rows[0].detail
+    assert "supplies the instructions" in rows[0].detail
+
+
+def test_doctor_online_unselected_template_stays_unfilled(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        'writer = "main.prompts.writer" # prompts:/main.prompts.writer/7\n'
+        'instructions = "main.prompts.system" # prompts:/main.prompts.system/3\n',
+    )
+
+    def load(uri: str) -> _Version:
+        version = int(uri.rsplit("/", 1)[-1])
+        return _Version("Hello {{ name }}" if version == 7 else "system text", version)
+
+    rows = check_prompt_pins(tmp_path, online=True, auth_ok=True, loader=load, prompt_variables={})
+    by_name = {row.name: row for row in rows}
+    assert by_name["Prompt registry (writer)"].status is Status.OK
+    assert "not the instructions pin, so it stays unfilled" in by_name["Prompt registry (writer)"].detail
+    assert by_name["Prompt registry (instructions)"].status is Status.OK
+
+
+def test_doctor_warns_on_single_brace_lookalikes(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+    rows = check_prompt_pins(
+        tmp_path, online=True, auth_ok=True, loader=_template_loader("Reply with {json_example}."),
+        prompt_variables={},
+    )
+    assert rows[0].status is Status.WARN
+    assert "json_example" in rows[0].detail
+    assert "looks like a placeholder" in rows[0].detail
+
+
+def test_doctor_template_values_unverified_without_the_agent(tmp_path: Path) -> None:
+    """Deploy preflight never instantiates the agent, so the values cannot be checked there."""
+    _write(tmp_path, _TEMPLATE_PIN)
+    rows = check_prompt_pins(tmp_path, online=True, auth_ok=True, loader=_template_loader("Write {{tone}}."))
+    assert rows[0].status is Status.WARN
+    assert "unverified" in rows[0].detail
+
+
+def test_doctor_offline_template_skips_without_loading(tmp_path: Path) -> None:
+    _write(tmp_path, _TEMPLATE_PIN)
+
+    def deny(uri: str) -> _Version:
+        raise AssertionError(uri)
+
+    rows = check_prompt_pins(
+        tmp_path, online=False, auth_ok=True, loader=deny,
+        prompt_variables={"writer": {"tone": "formal"}},
+    )
+    assert rows[0].status is Status.SKIP
+    assert "registry not contacted" in rows[0].detail
+
+
+def test_run_checks_passes_the_agent_prompt_variables_to_the_pin_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Doctor hands the loaded agent's declared values to the pin check."""
+    import sys
+    from types import ModuleType
+
+    import apx_agent._prompt_pins as pins_module
+    from apx_agent._doctor import run_checks
+
+    _write(tmp_path, _TEMPLATE_PIN)
+    (tmp_path / "pyproject.toml").write_text('[tool.apx.deploy]\nname = "proof"\n')
+    module = ModuleType("agent")
+    module.agent = LlmAgent(instructions="local", prompt_variables={"writer": {"tone": "formal"}})
+    monkeypatch.setitem(sys.modules, "agent", module)
+    seen: dict[str, Any] = {}
+    real = pins_module.check_prompt_pins
+
+    def spy(project_root: Path, *, online: bool, auth_ok: bool, loader: Any = None, prompt_variables: Any = None) -> Any:
+        seen["prompt_variables"] = prompt_variables
+        return real(project_root, online=online, auth_ok=auth_ok, loader=loader, prompt_variables=prompt_variables)
+
+    monkeypatch.setattr("apx_agent._prompt_pins.check_prompt_pins", spy)
+    run_checks(tmp_path, online=False)
+    assert seen["prompt_variables"] == {"writer": {"tone": "formal"}}
