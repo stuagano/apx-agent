@@ -1338,6 +1338,11 @@ __pycache__/
 mlruns/
 .databricks/
 .apx-builder.json
+# `agents run` (agentbricks dev) artifacts — uv.lock stays tracked; the run
+# path re-points it at public PyPI on exit when a recognized proxy leaked in.
+app.agentbricksdev.yaml
+.agentbricks/mlflow.db
+.agentbricks/mlflow-server.log
 """
 
 
@@ -5834,7 +5839,12 @@ def _identify_port_occupant(port: int, host: str) -> dict:
     except Exception:
         pass
 
-    is_apx = any(kw in cmd for kw in ("apx-agent", "apx_agent", "uvicorn", "start_server"))
+    # The native dev run's listener is `databricks apps run-local …` under a
+    # `python -m databricks_agentbricks.cli dev` parent (#1371).
+    is_apx = any(kw in cmd for kw in (
+        "apx-agent", "apx_agent", "uvicorn", "start_server",
+        "apps run-local", "databricks_agentbricks", "agentbricks",
+    ))
 
     # Try reading the agent name from a live /info endpoint.
     agent_name: str | None = None
@@ -6067,6 +6077,23 @@ def run(spec: str | None, module: str | None, port: int, host: str, reload: bool
             _preflight_databricks_auth()
             from ._agentbricks_deploy import run_agentbricks_dev
 
+            # The dev tool fails with its own "already in use" message that names
+            # `agentbricks dev --app-port`; check first so the error names the
+            # command the user actually ran (#1371).
+            if not _port_is_free(port, host):
+                free = next(
+                    (p for p in range(port + 1, port + 20) if _port_is_free(p, host)),
+                    None,
+                )
+                hint = (
+                    f"apx-agent agents run --port {free}"
+                    if free is not None
+                    else "apx-agent agents run --port <free-port>"
+                )
+                raise click.ClickException(
+                    f"Port {port} is already in use (possibly a previous `agents run` — "
+                    f"stop it with `apx-agent agents stop --port {port}`). Run: {hint}"
+                )
             click.echo("serving on agentbricks dev (from the declared durable runtime)", err=True)
             raise SystemExit(run_agentbricks_dev(Path.cwd(), runtime_config, port=port))
         click.echo(f"serving {module} (from the project layout)", err=True)
@@ -6424,7 +6451,11 @@ def stop(agent_name: str | None, port: int | None, host: str, stop_all: bool) ->
     else:
         candidates = _scan_apx_ports(host)
         if not candidates:
-            raise click.ClickException("No apx-agent processes found on ports 8000-8019.")
+            raise click.ClickException(
+                "No apx-agent processes found on ports 8000-8019. "
+                "If you ran `agents run --port <port>`, stop it with "
+                "`apx-agent agents stop --port <port>`."
+            )
 
     # Filter by name when given.
     if agent_name:
