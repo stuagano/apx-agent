@@ -42,6 +42,7 @@ import tempfile
 import time
 import warnings
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, cast
 
@@ -2125,12 +2126,63 @@ def _scaffold_databricks_host_resolves(profile: str | None) -> bool:
     return completed.returncode == 0
 
 
+def _scrub_sensitive(text: str) -> str:
+    """Replace email-looking and ``https://`` tokens with ``<redacted>``."""
+    text = re.sub(r"\S+@\S+", "<redacted>", text)
+    return re.sub(r"https://\S+", "<redacted>", text)
+
+
+def _sanitize_exc_message(exc: BaseException, *, limit: int = 200) -> str:
+    """Reduce an exception to a safe one-line summary for CLI output.
+
+    The Databricks SDK appends a ``Config:``/``Env:`` dump (workspace host,
+    account/workspace ids, token audience, discovery URL, signed-in user) to
+    error messages; scaffold output must never leak those. Keeps the first
+    message line up to the first such marker, scrubs any surviving
+    email-looking or ``https://`` token, and bounds the length.
+    """
+    text = str(exc).strip()
+    first = text.splitlines()[0] if text else ""
+    cut = len(first)
+    for marker in ("Config:", "Env:"):
+        idx = first.find(marker)
+        if idx != -1:
+            cut = min(cut, idx)
+    first = first[:cut]
+    first = _scrub_sensitive(first)
+    first = first.strip()
+    if not first:
+        first = type(exc).__name__
+    if len(first) > limit:
+        first = first[: limit - 1].rstrip() + "…"
+    return first
+
+
+# Per-scaffold-run guard so the "could not connect to the workspace" warning
+# prints once per run even though catalog detection, the grounding bake, and
+# the governance receipt each probe the workspace. The scaffold command sets a
+# fresh set for the run; outside a run (None) every failure warns, preserving
+# the direct-call behaviour other commands rely on.
+_scaffold_connect_warned: ContextVar[set[str] | None] = ContextVar(
+    "_scaffold_connect_warned", default=None,
+)
+
+
 def _make_ws_for_scaffold(profile: str | None):
     """Build a WorkspaceClient for scaffold-time introspection, or None."""
     try:
         return _make_scaffold_workspace_client(profile)
     except Exception as exc:
-        click.echo(f"  (warning: could not connect to the workspace — {exc})", err=True)
+        warned = _scaffold_connect_warned.get()
+        key = profile if isinstance(profile, str) and profile.strip() else "<default>"
+        if warned is None or key not in warned:
+            if warned is not None:
+                warned.add(key)
+            click.echo(
+                "  (warning: could not connect to the workspace — "
+                f"{_sanitize_exc_message(exc)})",
+                err=True,
+            )
         return None
 
 
@@ -3263,14 +3315,18 @@ def _scaffold_from_coworker_toml(
 class _GovernanceReceipt(NamedTuple):
     """Claim-vs-reality outcome after materializing a project.
 
-    ``ok`` is True only when required files exist and, for UC-grounded
-    projects, the CLI identity can list the declared schema. Grounding
-    bake is surfaced in the printed receipt but does not block ``ok`` —
-    the agent can still introspect live UC when ``.apx/schema.json`` is
-    missing. ``--deploy`` refuses unless ``ok`` is True.
+    ``ok`` is True when no blockers were found; blockers are only missing
+    project files (``agent.py`` / ``pyproject.toml``) — an incomplete project.
+    UC access problems (no workspace connection, an inaccessible or missing
+    catalog/schema) are warnings: the project was created and runs ungrounded
+    until auth/access is fixed. Grounding bake is surfaced in the printed
+    receipt but does not affect ``ok``. ``--deploy`` refuses unless the
+    receipt is green — ``ok`` and no warnings — because the identity check
+    could not confirm access.
     """
     ok: bool
     blockers: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
 
 
 def _emit_governance_receipt(
@@ -3289,6 +3345,7 @@ def _emit_governance_receipt(
     receipt so ``--deploy`` can fail closed when the receipt is not green.
     """
     blockers: list[str] = []
+    receipt_warnings: list[str] = []
     click.echo()
     click.echo("## Governance receipt")
     click.echo(f"  project:   {target}")
@@ -3353,7 +3410,7 @@ def _emit_governance_receipt(
     if cat and sch:
         ws = _make_ws_for_scaffold(profile)
         if ws is None:
-            blockers.append("no workspace connection for identity smoke")
+            receipt_warnings.append("no workspace connection for identity smoke")
             click.echo(
                 "  identity:  skipped (no workspace connection) — "
                 "run `uv run apx-agent doctor` after auth"
@@ -3365,6 +3422,8 @@ def _emit_governance_receipt(
                 who = getattr(me, "user_name", None) or getattr(me, "name", None) or who
             except Exception:
                 pass
+            # The user name is commonly an email — never print it (#1367).
+            who = _scrub_sensitive(str(who))
             try:
                 names = [
                     t.name for t in ws.tables.list(catalog_name=cat, schema_name=sch)
@@ -3375,15 +3434,29 @@ def _emit_governance_receipt(
                     f"{cat}.{sch} as {who}"
                 )
             except Exception as e:
-                blockers.append(f"identity cannot list {cat}.{sch}: {e}")
+                summary = _sanitize_exc_message(e)
+                receipt_warnings.append(f"identity cannot list {cat}.{sch}: {summary}")
                 click.echo(
-                    f"  identity:  FAILED listing {cat}.{sch} as {who}: {e}"
+                    f"  identity:  FAILED listing {cat}.{sch} as {who}: {summary}"
                 )
-    receipt = _GovernanceReceipt(ok=not blockers, blockers=tuple(blockers))
-    if receipt.ok:
-        click.echo("  status:    green")
+    receipt = _GovernanceReceipt(
+        ok=not blockers, blockers=tuple(blockers),
+        warnings=tuple(receipt_warnings),
+    )
+    if receipt.blockers:
+        click.echo(
+            f"  status:    blocked ({len(receipt.blockers)}) — project incomplete:"
+        )
+        for blocker in receipt.blockers:
+            click.echo(f"  - {blocker}")
+    elif receipt.warnings:
+        for warning in receipt.warnings:
+            click.echo(f"  warning:   {warning}")
+        click.echo(
+            f"  Project created; receipt has {len(receipt.warnings)} warning(s)"
+        )
     else:
-        click.echo(f"  status:    blocked ({len(receipt.blockers)})")
+        click.echo("  status:    green")
     click.echo(
         f"  next:      cd {target.name} && uv sync && uv run apx-agent doctor"
     )
@@ -3399,9 +3472,11 @@ def _deploy_receipt_gated(
 ) -> str:
     """Run Apps deploy only when the governance receipt is green.
 
-    Returns the live app URL (empty when the app was not started). Extends
-    the printed receipt with app URL + readyz outcome. Raises on a red
-    receipt, non-apps target, or deploy/readyz failure.
+    Green means no blockers (missing project files) and no warnings (the
+    identity check could not confirm workspace access). Returns the live app
+    URL (empty when the app was not started). Extends the printed receipt
+    with app URL + readyz outcome. Raises on a non-green receipt, non-apps
+    target, or deploy/readyz failure.
     """
     if scaffold_target != "apps":
         raise click.UsageError(
@@ -3411,10 +3486,19 @@ def _deploy_receipt_gated(
     if not receipt.ok:
         detail = "\n".join(f"  • {b}" for b in receipt.blockers)
         raise click.ClickException(
-            "--deploy refused: governance receipt is not green:\n"
+            "--deploy refused: the project is incomplete:\n"
             f"{detail}\n"
-            "Fix the blockers (auth, UC access, missing files), then re-run "
-            "with --deploy, or deploy later via `uv run apx-agent agents deploy`."
+            "Fix the blockers (missing project files), then re-run with "
+            "--deploy, or deploy later via `uv run apx-agent agents deploy`."
+        )
+    if receipt.warnings:
+        detail = "\n".join(f"  • {w}" for w in receipt.warnings)
+        raise click.ClickException(
+            "--deploy refused: the identity check could not confirm workspace "
+            f"access:\n{detail}\n"
+            "The project was created. Authenticate (`databricks auth login`) "
+            "or pick a catalog/schema you can read, then deploy later with "
+            "`uv run apx-agent agents deploy`."
         )
     click.echo()
     click.echo("## Deploy (receipt-gated)")
@@ -3561,7 +3645,10 @@ def onboard(profile: "str | None", directory: str, force: bool) -> None:
     "--deploy", is_flag=True, default=False,
     help="After a green governance receipt, deploy to Databricks Apps "
          "(bundle-target=dev) and append the live app URL + readyz to the "
-         "receipt. Refuses when the receipt is blocked. Default is local only.",
+         "receipt. Refuses when the receipt has blockers (missing files) or "
+         "warnings (the identity check could not confirm access); the project "
+         "is still created and can be deployed later with `agents deploy`. "
+         "Default is local only.",
 )
 def generate(
     description: "str | None", profile: "str | None",
@@ -3682,7 +3769,11 @@ def _ws_list_schemas(ws: "Any", catalog: str, limit: int | None = None) -> list[
         names.sort()
         return names if limit is None else names[:limit]
     except Exception as exc:
-        click.echo(f"  (warning: could not list schemas in {catalog} — {exc})", err=True)
+        click.echo(
+            f"  (warning: could not list schemas in {catalog} — "
+            f"{_sanitize_exc_message(exc)})",
+            err=True,
+        )
         return []
 
 
@@ -3690,7 +3781,11 @@ def _ws_list_tables(ws: "Any", catalog: str, schema: str, limit: int = 100) -> l
     try:
         return list(ws.tables.list(catalog_name=catalog, schema_name=schema))[:limit]
     except Exception as exc:
-        click.echo(f"  (warning: could not list tables in {catalog}.{schema} — {exc})", err=True)
+        click.echo(
+            f"  (warning: could not list tables in {catalog}.{schema} — "
+            f"{_sanitize_exc_message(exc)})",
+            err=True,
+        )
         return []
 
 
@@ -3698,7 +3793,11 @@ def _ws_list_functions(ws: "Any", catalog: str, schema: str, limit: int = 100) -
     try:
         return list(ws.functions.list(catalog_name=catalog, schema_name=schema))[:limit]
     except Exception as exc:
-        click.echo(f"  (warning: could not list functions in {catalog}.{schema} — {exc})", err=True)
+        click.echo(
+            f"  (warning: could not list functions in {catalog}.{schema} — "
+            f"{_sanitize_exc_message(exc)})",
+            err=True,
+        )
         return []
 
 
@@ -4427,8 +4526,10 @@ def _echo_scaffold_next_steps(
     "--deploy", is_flag=True, default=False,
     help="After a green governance receipt, deploy to Databricks Apps "
          "(bundle-target=dev) and append the live app URL + readyz to the "
-         "receipt. Requires --target apps. Refuses when the receipt is "
-         "blocked. Default is local only.",
+         "receipt. Requires --target apps. Refuses when the receipt has "
+         "blockers (missing files) or warnings (the identity check could not "
+         "confirm access); the project is still created and can be deployed "
+         "later with `agents deploy`. Default is local only.",
 )
 @click.option(
     "--ci",
@@ -4473,6 +4574,28 @@ def scaffold(
 
     Pass ``--deploy`` to receipt-gate an Apps deploy after scaffold.
     """
+    # One connect warning per scaffold run (#1367): catalog detection, the
+    # grounding bake, and the governance receipt each probe the workspace.
+    guard_token = _scaffold_connect_warned.set(set())
+    try:
+        _scaffold_impl(
+            name, directory, scaffold_target, force, here, catalog, schema,
+            profile, scaffold_template, coworker_spec, use_data, lakebase,
+            interactive, deploy, ci_provider, runtime,
+            genie_scope, vector_search_scope,
+        )
+    finally:
+        _scaffold_connect_warned.reset(guard_token)
+
+
+def _scaffold_impl(
+    name: str, directory: str, scaffold_target: str | None, force: bool, here: bool,
+    catalog: str | None, schema: str | None, profile: str | None,
+    scaffold_template: str | None, coworker_spec: str | None, use_data: bool,
+    lakebase: bool | None, interactive: bool | None, deploy: bool,
+    ci_provider: str | None, runtime: str | None,
+    genie_scope: bool, vector_search_scope: bool,
+) -> None:
     if lakebase:
         from ._memory_wiring import LAKEBASE_DEPRECATION  # noqa: PLC0415
 

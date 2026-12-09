@@ -8070,7 +8070,8 @@ def test_scaffold_deploy_receipt_gated(tmp_path: Path) -> None:
     deploy_mock.assert_called_once()
 
 
-def test_emit_governance_receipt_blocks_identity_failure(tmp_path: Path) -> None:
+def test_emit_governance_receipt_warns_on_identity_failure(tmp_path: Path) -> None:
+    """#1367: an inaccessible catalog/schema is a warning, not a blocker."""
     import apx_agent.cli as cli
 
     project = tmp_path / "ag"
@@ -8086,8 +8087,300 @@ def test_emit_governance_receipt_blocks_identity_failure(tmp_path: Path) -> None
         receipt = cli._emit_governance_receipt(
             project, catalog="main", schema="sales", profile=None,
         )
-    assert not receipt.ok
-    assert any("identity cannot list" in b for b in receipt.blockers)
+    assert receipt.ok
+    assert not receipt.blockers
+    assert any("identity cannot list" in w for w in receipt.warnings)
+
+
+# ---------------------------------------------------------------------------
+# #1367: receipt warnings (not blockers) for UC access, no Config dump
+# ---------------------------------------------------------------------------
+
+
+def _receipt_project(tmp_path: Path, *, with_files: bool = True) -> Path:
+    project = tmp_path / "ag"
+    project.mkdir(exist_ok=True)
+    if with_files:
+        (project / "agent.py").write_text("agent = None\n")
+        (project / "pyproject.toml").write_text('[project]\nname = "ag"\n')
+    return project
+
+
+class TestSanitizeExcMessage:
+    def test_first_line_only(self) -> None:
+        from apx_agent.cli import _sanitize_exc_message
+
+        exc = RuntimeError("boom happened\nstack-ish detail\nmore detail")
+        assert _sanitize_exc_message(exc) == "boom happened"
+
+    def test_config_dump_cut(self) -> None:
+        from apx_agent.cli import _sanitize_exc_message
+
+        exc = RuntimeError(
+            "Catalog 'c' is not accessible in current workspace. "
+            "Config: host=https://<workspace-host>, account_id=acct-1, "
+            "workspace_id=ws-1, token_audience=aud-1 "
+            "Env: DATABRICKS_HOST"
+        )
+        assert (
+            _sanitize_exc_message(exc)
+            == "Catalog 'c' is not accessible in current workspace."
+        )
+
+    def test_env_marker_cut_without_config(self) -> None:
+        from apx_agent.cli import _sanitize_exc_message
+
+        exc = RuntimeError("auth failed. Env: DATABRICKS_HOST, DATABRICKS_TOKEN")
+        assert _sanitize_exc_message(exc) == "auth failed."
+
+    def test_email_scrubbed(self) -> None:
+        from apx_agent.cli import _sanitize_exc_message
+
+        exc = RuntimeError("token for user@example.com expired")
+        assert _sanitize_exc_message(exc) == "token for <redacted> expired"
+
+    def test_host_scrubbed(self) -> None:
+        from apx_agent.cli import _sanitize_exc_message
+
+        exc = RuntimeError("cannot reach https://<workspace-host>/api/2.0")
+        assert _sanitize_exc_message(exc) == "cannot reach <redacted>"
+
+    def test_length_bounded(self) -> None:
+        from apx_agent.cli import _sanitize_exc_message
+
+        exc = RuntimeError("x" * 500)
+        summary = _sanitize_exc_message(exc)
+        assert len(summary) <= 200
+        assert summary.endswith("…")
+
+    def test_empty_message_falls_back_to_class_name(self) -> None:
+        from apx_agent.cli import _sanitize_exc_message
+
+        assert _sanitize_exc_message(RuntimeError("")) == "RuntimeError"
+
+
+class TestGovernanceReceiptWarnings:
+    def test_config_dump_never_reaches_receipt_output(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        """An SDK exception carrying a Config dump leaks nothing (#1367)."""
+        import apx_agent.cli as cli
+
+        project = _receipt_project(tmp_path)
+        bad_ws = MagicMock()
+        bad_ws.current_user.me.return_value = SimpleNamespace(
+            user_name="user@example.com"
+        )
+        bad_ws.tables.list.side_effect = RuntimeError(
+            "Catalog 'no_such_catalog' is not accessible in current workspace. "
+            "Config: host=https://<workspace-host>, account_id=acct-1, "
+            "workspace_id=ws-1, token_audience=aud-1, "
+            "discovery_url=https://<workspace-host>/oidc/.well-known, "
+            "profile=prof-1, user=user@example.com "
+            "Env: DATABRICKS_HOST, DATABRICKS_CONFIG_PROFILE"
+        )
+
+        with patch.object(cli, "_make_ws_for_scaffold", return_value=bad_ws):
+            receipt = cli._emit_governance_receipt(
+                project, catalog="no_such_catalog", schema="s", profile=None,
+            )
+
+        out = capsys.readouterr().out
+        assert receipt.ok
+        assert len(receipt.warnings) == 1
+        warning = receipt.warnings[0]
+        assert "identity cannot list no_such_catalog.s" in warning
+        assert (
+            "Catalog 'no_such_catalog' is not accessible in current workspace."
+            in warning
+        )
+        for leaked in (
+            "Config:", "Env:", "<workspace-host>", "acct-1", "ws-1", "aud-1",
+            "user@example.com", "discovery",
+        ):
+            assert leaked not in out, leaked
+            assert leaked not in warning, leaked
+        # The identity line scrubs the email-shaped user name too.
+        assert "as <redacted>" in out
+        assert "Project created; receipt has 1 warning(s)" in out
+
+    def test_missing_catalog_warns_and_project_created(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        import apx_agent.cli as cli
+
+        project = _receipt_project(tmp_path)
+        bad_ws = MagicMock()
+        bad_ws.current_user.me.return_value = SimpleNamespace(user_name="<user>")
+        bad_ws.tables.list.side_effect = RuntimeError(
+            "Catalog 'cat' is not accessible in current workspace."
+        )
+
+        with patch.object(cli, "_make_ws_for_scaffold", return_value=bad_ws):
+            receipt = cli._emit_governance_receipt(
+                project, catalog="cat", schema="s", profile=None,
+            )
+
+        out = capsys.readouterr().out
+        assert receipt.ok
+        assert len(receipt.warnings) == 1
+        assert "Project created; receipt has 1 warning(s)" in out
+        assert "status:    green" not in out
+        assert "blocked" not in out
+
+    def test_no_workspace_connection_is_a_warning(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        import apx_agent.cli as cli
+
+        project = _receipt_project(tmp_path)
+        with patch.object(cli, "_make_ws_for_scaffold", return_value=None):
+            receipt = cli._emit_governance_receipt(
+                project, catalog="cat", schema="s", profile=None,
+            )
+
+        out = capsys.readouterr().out
+        assert receipt.ok
+        assert receipt.warnings == ("no workspace connection for identity smoke",)
+        assert "Project created; receipt has 1 warning(s)" in out
+
+    def test_green_path_unchanged(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        import apx_agent.cli as cli
+
+        project = _receipt_project(tmp_path)
+        good_ws = MagicMock()
+        good_ws.current_user.me.return_value = SimpleNamespace(user_name="<user>")
+        good_ws.tables.list.return_value = [SimpleNamespace(name="t1")]
+
+        with patch.object(cli, "_make_ws_for_scaffold", return_value=good_ws):
+            receipt = cli._emit_governance_receipt(
+                project, catalog="cat", schema="s", profile=None,
+            )
+
+        out = capsys.readouterr().out
+        assert receipt.ok
+        assert receipt.warnings == ()
+        assert "status:    green" in out
+
+    def test_missing_files_stay_blockers(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        import apx_agent.cli as cli
+
+        project = _receipt_project(tmp_path, with_files=False)
+        receipt = cli._emit_governance_receipt(project, profile=None)
+
+        out = capsys.readouterr().out
+        assert not receipt.ok
+        assert set(receipt.blockers) == {
+            "agent.py missing", "pyproject.toml missing",
+        }
+        assert "project incomplete" in out
+        assert "Project created" not in out
+
+    def test_deploy_refused_on_warning_says_project_created(
+        self, tmp_path: Path
+    ) -> None:
+        """--deploy fails closed on an unconfirmed identity check (#1367)."""
+        import apx_agent.cli as cli
+
+        project = _receipt_project(tmp_path)
+        bad_ws = MagicMock()
+        bad_ws.current_user.me.return_value = SimpleNamespace(user_name="<user>")
+        bad_ws.tables.list.side_effect = RuntimeError(
+            "Catalog 'cat' is not accessible in current workspace. "
+            "Config: host=https://<workspace-host>, account_id=acct-1 "
+            "Env: DATABRICKS_HOST"
+        )
+        deploy_mock = MagicMock()
+
+        with patch.object(cli, "_make_ws_for_scaffold", return_value=bad_ws), \
+             patch.object(cli, "_bake_schema_into_project", return_value=False), \
+             patch.object(cli, "_discover_default_data", return_value=None), \
+             patch.object(cli, "_probe_first_table", return_value=None), \
+             patch.object(cli, "_deploy_apps", deploy_mock):
+            result = CliRunner().invoke(
+                main,
+                [
+                    "agents", "scaffold", "my-agent",
+                    "--template", "data",
+                    "--catalog", "cat", "--schema", "s",
+                    "--dir", str(tmp_path),
+                    "--no-interactive",
+                    "--deploy",
+                ],
+            )
+        assert result.exit_code != 0
+        assert "--deploy refused" in result.output
+        assert "could not confirm workspace access" in result.output
+        assert "The project was created" in result.output
+        assert "agents deploy" in result.output
+        assert "blocked" not in result.output
+        for leaked in ("Config:", "<workspace-host>", "acct-1", "Env:"):
+            assert leaked not in result.output, leaked
+        deploy_mock.assert_not_called()
+        assert (tmp_path / "my-agent" / "agent.py").is_file()
+
+
+def test_scaffold_connect_warning_printed_once_per_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1367: catalog detection, grounding bake, and the receipt all probe the
+    workspace; the connect warning must print once per scaffold run."""
+    import apx_agent.cli as cli
+
+    def _failing_factory(profile):
+        raise RuntimeError("no prof-x profile configured")
+
+    monkeypatch.setattr(cli, "_make_scaffold_workspace_client", _failing_factory)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "agents", "scaffold", "warn-once",
+            "--template", "data",
+            "--catalog", "cat", "--schema", "s",
+            "--dir", str(tmp_path),
+            "--no-interactive",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    occurrences = result.output.count("could not connect to the workspace")
+    assert occurrences == 1, result.output
+    assert "no prof-x profile configured" in result.output
+    # The receipt still records the warning and the run still succeeds.
+    assert "Project created; receipt has 1 warning(s)" in result.output
+
+
+def test_scaffold_connect_warning_resets_between_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-run guard must not leak into a second run or direct calls."""
+    import apx_agent.cli as cli
+
+    def _failing_factory(profile):
+        raise RuntimeError("no prof-x profile configured")
+
+    monkeypatch.setattr(cli, "_make_scaffold_workspace_client", _failing_factory)
+
+    def _args(name: str) -> list[str]:
+        return [
+            "agents", "scaffold", name,
+            "--template", "data", "--catalog", "cat", "--schema", "s",
+            "--dir", str(tmp_path), "--no-interactive",
+        ]
+
+    first = CliRunner().invoke(main, _args("warn-once-a"))
+    second = CliRunner().invoke(main, _args("warn-once-b"))
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert first.output.count("could not connect to the workspace") == 1
+    assert second.output.count("could not connect to the workspace") == 1
+    # Outside a scaffold run the guard is unset: every failure warns.
+    assert cli._make_ws_for_scaffold("prof-x") is None
+    assert cli._make_ws_for_scaffold("prof-x") is None
 
 
 def test_generate_sanitizes_llm_authored_name_before_building_path(tmp_path: Path) -> None:
