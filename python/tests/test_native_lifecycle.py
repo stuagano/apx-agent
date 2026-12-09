@@ -183,6 +183,55 @@ def test_space_bundle_resolves_target_before_cleanup(
         clear.assert_called_once_with(ws, name, "prod")
 
 
+@pytest.mark.parametrize("space", [None, "shared-space"])
+def test_apps_api_destroy_uses_native_teardown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, space: str | None,
+) -> None:
+    """Apps API apps — dedicated or in an App Space — tear down natively (#1356).
+
+    The project has no databricks.yml (the Apps API deploy never uses one), so
+    destroy must not demand one, must not call `bundle destroy`, and must never
+    delete the App Space itself.
+    """
+    import apx_agent.cli as cli
+    from apx_agent._project_gen import _build_pyproject
+
+    deploy = {"backend": "apps_api", "entrypoint": "app"}
+    if space is not None:
+        deploy["space"] = space
+    config = AgentConfig(name="proof", target="durable_agent_server", deploy=deploy)
+    (tmp_path / "pyproject.toml").write_text(_build_pyproject(config))
+    (tmp_path / "agent.py").write_text("agent = None\n")
+    monkeypatch.chdir(tmp_path)
+    name = "proof"
+    ws = MagicMock()
+    ws.apps.get.return_value = App(name=name, space=space, service_principal_client_id="sp")
+    events = []
+
+    def api(method, path, **kwargs):
+        assert path.endswith(f"/runtime-stores/{name}")
+        events.append(method)
+        if method == "GET":
+            return {"name": f"runtime-stores/{name}",
+                    "owner": {"app": {"name": name, "service_principal_id": "sp"}}}
+        return {}
+
+    ws.api_client.do.side_effect = api
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda **kw: ws)
+    monkeypatch.setattr(cli, "load_deploy_state", lambda *a: None)
+    clear = MagicMock()
+    monkeypatch.setattr(cli, "delete_deploy_state", clear)
+    bundle = MagicMock(side_effect=AssertionError("Apps API teardown must not call Bundle"))
+    monkeypatch.setattr(cli, "_run_databricks_cmd", bundle)
+    result = CliRunner().invoke(main, ["destroy", "--profile", "chosen", "--yes", "--json-output"])
+    assert result.exit_code == 0, result.output
+    assert events == ["GET", "DELETE"]
+    ws.apps.delete.assert_called_once_with(name)
+    clear.assert_called_once_with(ws, name, "dev")
+    ws.apps.delete_space.assert_not_called()
+    bundle.assert_not_called()
+
+
 def test_orphaned_store_is_not_deleted_without_app_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     import click
     from apx_agent._agentbricks_deploy import cleanup_app_runtime
