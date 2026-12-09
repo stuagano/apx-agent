@@ -11422,7 +11422,14 @@ def destroy(
     cwd = Path.cwd()
     config = _load_agent_config(pyproject_path=cwd / "pyproject.toml")
     native = config is not None and config.target == "durable_agent_server"
-    native_cli = native and config is not None and (config.deploy is None or config.deploy.space is None)
+    # Apps API apps deploy without a Bundle, so a declared App Space does not
+    # route teardown to `bundle destroy` (#1356); only Bundle-managed space
+    # deploys (the Agent Bricks backend) take the Bundle path.
+    native_cli = native and config is not None and (
+        config.deploy is None
+        or config.deploy.space is None
+        or config.deploy.backend == "apps_api"
+    )
     _preflight_apps(cwd, native=native_cli)
     with _json_cli_errors(json_output):
         if native and not profile:

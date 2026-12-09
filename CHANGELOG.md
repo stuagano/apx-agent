@@ -6,6 +6,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent destroy` tears down Apps API apps deployed into an App Space
+  (#1356).** A `backend = "apps_api"` project with `deploy.space` declared no
+  longer routes to `databricks bundle destroy` (which does not exist for Apps
+  API deployments and failed preflight demanding `databricks.yml`); destroy
+  now cleans the app-owned Runtime Store, deletes the App, and clears the
+  deploy state — the same native teardown as a dedicated app. The shared App
+  Space itself is never touched, and Bundle-managed App Space projects keep
+  the Bundle destroy path.
+
 - **Agent Bricks extra now installs 0.12.x.** The `agentbricks` extra and every
   place that named the range — the durable-doctor fix hint, the readiness
   sweep, the langgraph migration skill, its example, and its test fixture —

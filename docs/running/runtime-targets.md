@@ -120,9 +120,11 @@ manual ownership investigation.
 
 The same cleanup guard applies to `agents delete` and its `--purge` canaries.
 Those commands stop before deleting model or registry records if App teardown
-fails. Native projects do not need Bundle teardown; existing named App Space
-projects resolve the selected Bundle target and clean its Runtime Store before
-running Bundle destroy. For a deployment made with an explicit App-name override,
+fails. Native projects do not need Bundle teardown; the same native teardown
+removes an Apps API App deployed into an App Space, and the shared space
+itself is left untouched. Bundle-managed App Space projects resolve the
+selected Bundle target and clean its Runtime Store before running Bundle
+destroy. For a deployment made with an explicit App-name override,
 use `agents logs --app NAME` and `agents delete --app NAME --uc-name MODEL` to
 select that deployment explicitly.
 
