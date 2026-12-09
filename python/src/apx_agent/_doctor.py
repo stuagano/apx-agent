@@ -517,7 +517,7 @@ def check_pypi_index(cwd: Path) -> Check:
 
     A `uv.lock` pinned to a recognized organization proxy fails ``uv sync``
     for external users and deployed Apps (the blocking case) — FAIL, and
-    ``apx-agent deploy`` sanitizes it. Any *other* non-public registry/download
+    ``apx-agent agents deploy`` sanitizes it. Any *other* non-public registry/download
     host may be reachable for the target environment, so it is a WARN. A
     non-public index environment variable is also a WARN: local proxy access
     is valid, but the committed lock must remain portable.
@@ -536,7 +536,7 @@ def check_pypi_index(cwd: Path) -> Check:
                     "external users and "
                     "deployed Apps, so `uv sync`/deploy will fail off the corp network",
                     "Use the organization-approved proxy only for local resolution "
-                    "and keep the committed uv.lock on public PyPI (`apx-agent deploy` "
+                    "and keep the committed uv.lock on public PyPI (`apx-agent agents deploy` "
                     "also sanitizes recognized mirrors before bundling).",
                 )
             if lock_hosts:
@@ -545,7 +545,7 @@ def check_pypi_index(cwd: Path) -> Check:
                     Status.WARN,
                     "uv.lock resolves packages from non-public host(s): "
                     f"{', '.join(lock_hosts)} — a deployed container's `uv sync` "
-                    "will fail unless it can reach them, and `apx-agent deploy` "
+                    "will fail unless it can reach them, and `apx-agent agents deploy` "
                     "only rewrites recognized mirrors",
                     "Re-point the lock at public PyPI: unset any custom index "
                     "env vars, then `uv lock` to re-resolve.",
@@ -579,7 +579,7 @@ def check_databricks_cli() -> Check:
         return Check(
             "Databricks CLI",
             Status.WARN,
-            "not found — needed for `apx-agent deploy`",
+            "not found — needed for `apx-agent agents deploy`",
             "brew install databricks/tap/databricks  "
             "(or see docs.databricks.com/dev-tools/cli)",
         )
@@ -604,7 +604,7 @@ def check_uvicorn() -> Check:
         return Check(
             "uvicorn",
             Status.WARN,
-            "not importable — required by `apx-agent run`",
+            "not importable — required by `apx-agent agents run`",
             "uv add 'uvicorn[standard]'",
         )
 
@@ -1211,7 +1211,7 @@ def check_apps_m2m_federation() -> Check | None:
 def check_apps_enabled(*, auth_ok: bool) -> Check | None:
     """Verify Databricks Apps is enabled in this workspace.
 
-    `apx-agent deploy --target apps` will fail immediately if Apps isn't
+    `apx-agent agents deploy --target apps` will fail immediately if Apps isn't
     enabled, but nothing warns you until deploy time. This check probes the
     Apps API early so `apx-agent doctor` can catch it before any code is
     bundled or uploaded. Returns None when auth isn't available.
@@ -1346,7 +1346,7 @@ def check_project_layout(cwd: Path) -> Check:
             "Project layout",
             Status.SKIP,
             f"{cwd} is not an apx project",
-            "Run `apx-agent scaffold my-agent` to create one, then cd into it.",
+            "Run `apx-agent agents scaffold my-agent` to create one, then cd into it.",
         )
     from apx_agent.cli import _declares_durable, _detect_target, _run_module_for_layout
 
@@ -1364,7 +1364,7 @@ def check_project_layout(cwd: Path) -> Check:
         "Project layout",
         Status.FAIL,
         f"pyproject declares an agent but {marker} is missing",
-        "Re-run `apx-agent scaffold` or restore the agent entrypoint.",
+        "Re-run `apx-agent agents scaffold` or restore the agent entrypoint.",
     )
 
 
@@ -1444,8 +1444,8 @@ def check_databricks_yml(cwd: Path) -> Check:
     return Check(
         "databricks.yml",
         Status.WARN,
-        "missing — `apx-agent deploy --target apps` needs it",
-        "Re-run `apx-agent scaffold <name> --target apps`.",
+        "missing — `apx-agent agents deploy --target apps` needs it",
+        "Re-run `apx-agent agents scaffold <name> --target apps`.",
     )
 
 

@@ -1,6 +1,6 @@
 # Deploy via CI/CD (scaffolded Apps projects)
 
-`apx scaffold --target apps` (default `--ci github`) emits pipelines that
+`apx-agent agents scaffold --target apps` (default `--ci github`) emits pipelines that
 mirror agent-foundry's three-stage branch flow. `dev` is laptop-only; CI
 never deploys it.
 
@@ -9,8 +9,8 @@ never deploys it.
 | Trigger | Jobs |
 |---------|------|
 | PR → `main` | unit tests (`pytest`) |
-| PR → `release` | unit tests + `apx deploy --target apps --bundle-target staging --no-run` |
-| Push to `release` | gated `apx deploy --target apps --bundle-target prod` |
+| PR → `release` | unit tests + `apx-agent agents deploy --target apps --bundle-target staging --no-run` |
+| Push to `release` | gated `apx-agent agents deploy --target apps --bundle-target prod` |
 
 ```text
 feature/* ──PR──► main ──PR──► release ──push──► prod deploy
@@ -71,15 +71,15 @@ The Databricks SDK auto-detects `DATABRICKS_HOST` / `CLIENT_ID` /
 ```bash
 uv sync --group dev
 uv run pytest -q
-uv run apx deploy --target apps --bundle-target staging --no-run
-uv run apx status --bundle-target staging
-uv run apx destroy --bundle-target staging --yes
-uv run apx deploy --target apps --bundle-target prod
+uv run apx-agent agents deploy --target apps --bundle-target staging --no-run
+uv run apx-agent status --bundle-target staging
+uv run apx-agent destroy --bundle-target staging --yes
+uv run apx-agent agents deploy --target apps --bundle-target prod
 ```
 
 ## Workspace deploy state
 
-Successful `apx deploy --target apps` writes a JSON record to the
+Successful `apx-agent agents deploy --target apps` writes a JSON record to the
 workspace (best-effort; deploy still succeeds if the write fails):
 
 ```text
@@ -88,7 +88,7 @@ workspace (best-effort; deploy still succeeds if the write fails):
 
 Fields include `app_url`, `experiment_id`, framework pin / SHA, wheel
 name, `deployed_at`, and a capped `_audit` trail. Read it with
-`apx status`; remove the App + clear the file with `apx destroy`.
+`apx-agent status`; remove the App + clear the file with `apx-agent destroy`.
 
 ## Native App release history and rollback
 
@@ -96,8 +96,8 @@ Independent of the Bundle UC ledger, the platform keeps native App deployment
 history for any existing App:
 
 ```bash
-uv run apx releases history --app-name my-app --profile prod
-uv run apx releases rollback --app-name my-app --deployment-id <exact-id> --profile prod
+uv run apx-agent releases history --app-name my-app --profile prod
+uv run apx-agent releases rollback --app-name my-app --deployment-id <exact-id> --profile prod
 ```
 
 `history` reports exact deployment IDs, the active deployment ID, state/mode, and
@@ -115,16 +115,16 @@ governance applies; historical permissions are not restored.
 
 ## Release ledger
 
-`apx deploy --target apps` records each release as a Unity Catalog model-version
+`apx-agent agents deploy --target apps` records each release as a Unity Catalog model-version
 manifest under the configured `registered_model`, tagged with the App name, role,
 git SHA, Bundle target, dirty-tree flag, and lockfile SHA-256. These commands apply
 to **Bundle (`responses_agent`) projects only**; native Agent Bricks deployments do
 not use this ledger.
 
 ```bash
-uv run apx canary history --profile prod          # recorded releases, newest first
-uv run apx canary history --profile prod --json   # structured metadata
-uv run apx canary status --target apps --profile prod
+uv run apx-agent canary history --profile prod          # recorded releases, newest first
+uv run apx-agent canary history --profile prod --json   # structured metadata
+uv run apx-agent canary status --target apps --profile prod
 ```
 
 Promote selects the canary recorded for the exact deploy label you pass
@@ -135,7 +135,7 @@ an immutable artifact. A rebuild can differ if dependencies, Bundle variables, o
 workspace state moved.
 
 The ledger is **recorded deploy metadata, not proof of the live App's runtime or
-health**. Verify the deployed App with `apx status`, the App URL, and
+health**. Verify the deployed App with `apx-agent status`, the App URL, and
 `databricks apps logs <name>` before trusting a version claim in CI.
 
 ## Preview environments

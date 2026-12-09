@@ -27,7 +27,7 @@ python --version   # or python3 --version
 # uv — Python package and project manager
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# Databricks CLI v2 (not the legacy pip-installable databricks-cli)
+# A current Databricks CLI (not the legacy pip-installable databricks-cli)
 brew tap databricks/tap && brew install databricks
 # or: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
 ```
@@ -49,7 +49,7 @@ export DATABRICKS_CONFIG_PROFILE=<name>
 
 Before continuing, confirm your workspace has:
 
-- A model serving endpoint accessible to your user (e.g. `databricks-claude-sonnet-4-6`). Check under **Serving**.
+- Access to the LLM the agent calls — the scaffold defaults to `system.ai.claude-sonnet-4-6` on Foundation Model API. Check under **Serving** that it's available to your user.
 - A SQL warehouse (Classic, Pro, or Serverless) — needed for `DataAgent` queries.
 - Databricks Apps enabled — check under **Workspace Settings → Apps**. Without this, `apx-agent agents deploy` will fail.
 
@@ -68,7 +68,7 @@ This adds `apx-agent` to your PATH so you can run `apx-agent agents list`, `apx-
 > uv add apx-agent
 > ```
 
-To pin a specific version: `uv tool install "apx-agent==0.3.4"`. To track `main`: `uv tool install "apx-agent @ git+https://github.com/stuagano/apx-agent.git@main#subdirectory=python"`.
+To pin a specific version: `uv tool install "apx-agent==<version>"`. To track `main`: `uv tool install "apx-agent @ git+https://github.com/stuagano/apx-agent.git@main#subdirectory=python"`.
 
 > **Using `uv run` instead?** All commands in this guide also work as `uv run apx-agent <cmd>` from inside your project directory — `uv run` picks up the project's venv automatically.
 
@@ -98,9 +98,14 @@ uv run apx-agent agents scaffold my-agent
 uv run apx-agent generate "an agent that answers questions about my sales data"
 ```
 
-`scaffold` writes `my-agent/` with `agent.py`, `pyproject.toml`, `databricks.yml`,
-`agent_server/`, and scripts — grounded against a `data` template with your
-catalog/schema (auto-detected, or pass `--catalog`/`--schema` explicitly).
+`scaffold` writes `my-agent/` in the native Apps shape: `agent.py` (the agent
+declaration), `pyproject.toml`, `agent.toml` and `app.yaml` (compiled from the
+declaration), `server.py` (the Agent Bricks entrypoint), `.gitignore`,
+`README.md`, and a `.agentbricks/` project file. The `data` and `coworker`
+templates also write `.apx/sql/apx_agent_timeline.sql` (trace-timeline SQL) —
+grounded against your catalog/schema (auto-detected, or pass
+`--catalog`/`--schema` explicitly). There is no `databricks.yml`: native
+projects deploy through Agent Bricks, not a Bundle.
 `generate` does the same, but an LLM infers the template kind, persona, and
 data source from your description and only asks follow-up questions for
 whatever it couldn't confidently fill in.
@@ -122,7 +127,7 @@ _SCHEMA = "nyctaxi"
 agent = DataAgent(
     os.environ.get("APX_CATALOG", _CATALOG),
     os.environ.get("APX_SCHEMA", _SCHEMA),
-    name="my-agent",
+    name="my-agent", model='system.ai.claude-sonnet-4-6', target='durable_agent_server',
 )
 ```
 
@@ -135,11 +140,26 @@ so a fresh `apx-agent agents run` can answer a real question immediately.
 
 ```bash
 cd my-agent && uv sync
-uv run apx-agent agents deploy --target apps
+uv run apx-agent agents deploy --profile <name>
 ```
 
-This bundles the project directory, creates the App, and prints the URL when
-it finishes.
+Native projects deploy through Agent Bricks: `agents deploy` validates the
+declaration, stages the image inputs, hands the rollout to
+`agentbricks deploy` (which builds and starts the app together), then polls
+readiness and runs a `/readyz` gate. It prints the app URL when it finishes.
+The app is named `agent-bricks-my-agent` (native deploys add the
+`agent-bricks-` prefix). `--profile` is required for the native path — the
+same profile you authenticated in Step 2.
+
+Preview the plan without touching the workspace:
+
+```bash
+uv run apx-agent agents deploy --dry-run   # prints target, names, step list — "deployment: Agent Bricks"
+```
+
+(Only legacy `responses_agent` Bundle projects and App Space projects deploy
+through a `databricks.yml` Bundle; see
+[../deploy/overview.md](../deploy/overview.md) for how the path is chosen.)
 
 ---
 
@@ -150,7 +170,9 @@ cd my-agent && uv sync
 uv run apx-agent agents run
 ```
 
-FastAPI starts on `:8000` with file-watch reload; leave it running in one terminal and edit `agent.py` in your IDE in the other.
+The scaffolded `durable_agent_server` project serves locally on `agentbricks
+dev` (other layouts via uvicorn) on `:8000` — leave it running in one terminal
+and edit `agent.py` in your IDE in the other.
 
 ### Walk through the dev UI
 
@@ -162,19 +184,20 @@ The scaffolded agent is grounded against `samples.nyctaxi` by default. Walk thro
 
 3. **Click Traces** to open `/_apx/traces`. Click a row to drill into the span tree — LLM call, tool call, SQL execution, response. Production traces look identical, stored in your workspace's MLflow experiment.
 
-4. **Open `agent.py` in your IDE.** Change `instructions=` to something specific to your data, save. The server reloads; ask another question and watch the new behavior.
+4. **Open `agent.py` in your IDE.** Change `instructions=` to something specific to your data, save, and restart the server (or run it with `--reload` to pick up edits automatically). Ask another question and watch the new behavior.
 
 > **Connect your own data:** Click **Open Setup** in the chat panel (or go to `/_apx/setup`) — pick a catalog, schema, and SQL warehouse. Setup writes values to `.env` and can rewrite `agent.py` grounded in the real columns.
 
 > **SQL query returns nothing?** The SQL warehouse is probably stopped. Open the **Probe** tab at `/_apx/probe/checks` to confirm and start it.
 
-From inside `my-agent/`, deploy the project directory with:
+From inside `my-agent/`, deploy with:
 
 ```bash
-uv run apx-agent agents deploy
+uv run apx-agent agents deploy --profile <name>
 ```
 
-This bundles the project and creates a Databricks App. `apx-agent agents deploy` prints the URL when it finishes.
+`agents deploy` hands the native project to Agent Bricks, which builds and
+starts the Databricks App, and prints the URL when the readiness gate passes.
 
 ---
 
@@ -190,17 +213,34 @@ If the app shows a 502 or `/readyz` returns an error, run `uv run apx-agent doct
 
 ## Updating your agent
 
-Edit `agent.py` locally and rerun `apx-agent agents deploy --target apps` to
-push the change. `apx-agent agents deploy` uploads your code to a path in
-your Databricks workspace, so you can also update it without redeploying
-from the CLI:
+Edit `agent.py` locally and redeploy from the project directory:
 
-1. Go to your workspace → **Apps** → select your app
-2. Click **Edit source** to open `agent.py` in the workspace editor
-3. Make your changes and save
-4. Click **Restart** — the app re-reads `agent.py` and starts fresh at the same URL
+```bash
+uv run apx-agent agents deploy --profile <name>
+```
 
-No new deployment, no URL change.
+The redeploy goes out under the same App name, so the URL does not change.
+(From the machine that first deployed the agent, `apx-agent agents redeploy
+<catalog.schema.name>` reruns the deploy from the remembered project
+directory.)
+
+---
+
+## Teardown
+
+Remove the deployed App and everything apx-agent owns for it:
+
+```bash
+uv run apx-agent destroy --profile <name>
+```
+
+Native teardown requires the explicit `--profile` (without it, `destroy`
+exits with `Native teardown requires an explicit --profile.`). It verifies
+ownership, deletes the App and its owned Runtime Store, clears the apx
+deploy-state record, and removes the per-app state folder under
+`/Shared/apx-agent`. Shared session and memory stores are kept, so other
+agents that use them are unaffected. Details:
+[../running/runtime-targets.md](../running/runtime-targets.md#start-with-an-apps-project).
 
 ---
 

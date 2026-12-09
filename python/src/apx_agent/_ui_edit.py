@@ -988,7 +988,7 @@ def _render_edit_ui(
     Right panel — live tool schemas (what the model sees) updated on debounce.
     New Tool modal — structured form that generates correct function boilerplate.
 
-    Cmd/Ctrl+S saves the file; restart `apx-agent run` to load the new agent code.
+    Cmd/Ctrl+S saves the file; restart `apx-agent agents run` to load the new agent code.
     """
     import json as _json
     import re as _re
@@ -1008,7 +1008,7 @@ def _render_edit_ui(
         not_found_banner = (
             '<div id="apx-banner"><strong>read-only</strong> — this agent has no '
             "<code>agent.py</code> on disk; the view below is generated from its live "
-            "config. Scaffold it as Python (<code>apx-agent scaffold</code>) to edit here.</div>"
+            "config. Scaffold it as Python (<code>apx-agent agents scaffold</code>) to edit here.</div>"
         )
     elif not_found:
         not_found_banner = (

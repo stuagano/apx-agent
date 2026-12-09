@@ -956,7 +956,7 @@ document.querySelectorAll('.pcard').forEach(card => {{
       }}
       setActiveCard(d.type);
       status.style.color = 'var(--apx-ok)';
-      status.textContent = d.changed ? 'Saved — restart `apx-agent run` to load' : `Already ${{d.type}}`;
+      status.textContent = d.changed ? 'Saved — restart `apx-agent agents run` to load' : `Already ${{d.type}}`;
       setTimeout(() => {{ status.textContent = ''; }}, 4000);
     }} catch(e) {{
       status.style.color = 'var(--apx-err)';

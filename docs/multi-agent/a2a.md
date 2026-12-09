@@ -179,7 +179,7 @@ remote-agent ABAC](../reference/identity-attribute-abac.md).
 
 Inside the Apps runtime, A2A `POST /` fails closed if neither
 `X-Forwarded-Access-Token` nor `Authorization: Bearer` reaches the handler.
-Local `apx-agent run` remains available for the unauthenticated local
+Local `apx-agent agents run` remains available for the unauthenticated local
 development loop. An operator intentionally serving without gateway user
 identity must explicitly opt into service-principal fallback with
 `APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK=true`.

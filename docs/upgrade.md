@@ -27,25 +27,25 @@ otherwise a release tag like `v0.2.3`, otherwise `main`.
 4. Redeploy:
 
    ```bash
-   uv run apx deploy --target apps
+   uv run apx-agent agents deploy --target apps
    ```
 
 ## Why `uv sync` is mandatory
 
-`apx deploy --target apps` builds a wheel from the **running** `apx-agent`
+`apx-agent agents deploy --target apps` builds a wheel from the **running** `apx-agent`
 install in your environment and stages it into `.build/`. Updating
 `pyproject.toml` / `uv.lock` alone does not change what is installed in
 `.venv`. Skipping `uv sync` silently ships the previous framework.
 
-Prefer `uv run apx …` from the project root so the project pin wins over a
+Prefer `uv run apx-agent …` from the project root so the project pin wins over a
 globally installed CLI.
 
 ## Pin mismatch (hard fail)
 
 On deploy, apx compares the running VCS SHA (when available) against the
 git ref in `pyproject.toml`. A **mismatch aborts the deploy** — typically a
-global `apx` shadowing the project venv would otherwise ship the wrong
-framework wheel into the App. Fix with `uv sync` + `uv run apx`.
+global `apx-agent` shadowing the project venv would otherwise ship the wrong
+framework wheel into the App. Fix with `uv sync` + `uv run apx-agent`.
 
 Editable / local-path / PyPI-wheel installs skip the check (no commit SHA
 to compare).
