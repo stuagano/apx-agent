@@ -5,7 +5,7 @@ Adapted from agent-foundry's ``_meta.py`` for ``apx-agent``.
 Used to:
 
 * Stamp a commit SHA / tag into scaffolded ``pyproject.toml`` pins.
-* Warn at ``apx deploy --target apps`` when the *running* install does
+* Warn at ``apx-agent agents deploy --target apps`` when the *running* install does
   not match the repo's git pin (global CLI shadowing the project
   ``.venv`` — deploy bundles the running wheel into the App).
 """
@@ -210,11 +210,11 @@ def compare_pinned_sha(project_root: Path) -> PinComparison:
         running_sha=running.sha,
         message=(
             f"pinned ref {_short(pinned)} != running build "
-            f"{_short(running.sha)}. `apx deploy --target apps` bundles the "
+            f"{_short(running.sha)}. `apx-agent agents deploy --target apps` bundles the "
             f"running build into the App wheel, so the deploy would ship a "
             f"framework that does not match pyproject.toml. This usually "
-            f"means a globally-installed apx is shadowing the project venv. "
-            f"Fix: run `uv sync` and invoke deploy via `uv run apx` from "
+            f"means a globally-installed apx-agent is shadowing the project venv. "
+            f"Fix: run `uv sync` and invoke deploy via `uv run apx-agent` from "
             f"the project root. See docs/upgrade.md."
         ),
     )

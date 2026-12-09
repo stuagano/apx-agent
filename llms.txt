@@ -1,19 +1,22 @@
 # apx-agent
 
-> Write a Databricks AI agent once. Deploy to Databricks Apps (the default) or Mosaic AI Model Serving with one flag. Per-user OAuth identity passthrough flows through every UC function, Genie space, Vector Search index, and sub-agent call — Unity Catalog enforces *their* grants on *their* data, no auth code at the tool level.
+> Write a Databricks AI agent once. Deploy it to Databricks Apps — native projects deploy through Agent Bricks. Per-user OAuth identity passthrough flows through every UC function, Genie space, Vector Search index, and sub-agent call — Unity Catalog enforces *their* grants on *their* data, no auth code at the tool level.
 
-apx-agent is a Python + TypeScript framework for authoring Databricks AI agents. Author your agent in a single `agent.py` or `agent.ts`; the framework picks the runtime contract (`ChatAgent` for Mosaic AI Model Serving, `ResponsesAgent` for Databricks Apps) and the OBO chain normalizes whichever auth shape the runtime injects. The same agent code, same tools, and same `apx.*` MLflow trace schema apply either way.
+apx-agent is a Python framework for authoring Databricks AI agents. Author your agent in a single `agent.py`; the declared runtime (`durable_agent_server` for new projects) selects the server contract and the OBO chain normalizes whichever auth shape the runtime injects. The same agent code, same tools, and same `apx.*` MLflow trace schema apply either way.
 
-**Use it when** the user is building an AI agent on Databricks that needs (1) per-user identity passthrough so each caller sees only their own UC-governed data, (2) governed primitives (UC functions, Genie spaces, Vector Search) wired as Mosaic AI resources so deploy mints scoped tokens automatically, or (3) the same agent runnable both as a Databricks App and a Model Serving endpoint. Pick **Apps** as the default (FastAPI + `/mcp` + `/_apx/*` dev UI, easier to ship); pick **Model Serving** when registering with Unity Catalog (`--name catalog.schema.agent`) and consuming the endpoint from notebooks, jobs, or AI/BI.
+**Use it when** the user is building an AI agent on Databricks that needs (1) per-user identity passthrough so each caller sees only their own UC-governed data, (2) governed primitives (UC functions, Genie spaces, Vector Search) wired as declared resources, or (3) an agent served as a Databricks App with a built-in chat UI and `/_apx/*` dev UI. Agents deploy to Databricks Apps; Model Serving is not a deploy target.
 
 **Core primitives:** `Agent` (LLM agent with tools and instructions); `uc_function_tool`, `genie_tool`, `vector_search_tool` (governed tool builders that auto-declare as Mosaic AI resources); `SequentialAgent`, `ParallelAgent`, `LoopAgent`, `RouterAgent`, `HandoffAgent` (deterministic workflow composition); `agent_tool` (wrap any local or remote agent as an LLM-callable tool — URL shorthand auto-wraps remote endpoints via A2A discovery); conversation stores (`LakebaseConversationStore`, `DeltaConversationStore`, `InMemoryConversationStore`) plus `MemoryStore` for durable cross-session recall and `ExampleStore` for few-shot retrieval.
 
-**Dev loop:** `apx scaffold my-agent` → edit `agent.py` in your IDE → `apx run --reload` (FastAPI on `localhost:8000`, hot reload, `/_apx/*` dev UI for traces, eval, tool editor, topology graph, setup wizard) → `apx deploy` when ready to share. Local dev runs against *real* Databricks under the developer's own OAuth token, so what works locally works deployed.
+**Dev loop:** `apx-agent agents scaffold my-agent` → edit `agent.py` in your IDE → `apx-agent agents run` (serves on `localhost:8000`, `/_apx/*` dev UI for traces, eval, tool editor, topology graph, setup wizard) → `apx-agent agents deploy --profile <name>` when ready to share. Local dev runs against *real* Databricks under the developer's own OAuth token, so what works locally works deployed.
 
-**Install (from GitHub — not yet on PyPI / npm; the Python package lives in the `python/` subdirectory so the install URL needs `#subdirectory=python`):**
+**Install (from PyPI; to track `main`, use the GitHub URL — the Python package lives in the `python/` subdirectory so the install URL needs `#subdirectory=python`):**
 
 ```bash
-uv add "apx-agent @ git+https://github.com/stuagano/apx-agent.git@v0.2.2#subdirectory=python"
+uv tool install apx-agent        # global CLI
+uv add apx-agent                 # as a project dependency
+# or from GitHub:
+uv add "apx-agent @ git+https://github.com/stuagano/apx-agent.git@main#subdirectory=python"
 ```
 
 **Minimal agent:**
@@ -33,17 +36,16 @@ agent = Agent(
 **Deploy:**
 
 ```bash
-apx deploy                                            # default target: Databricks Apps
-apx deploy --target model-serving --name main.agents.account_lookup
+apx-agent agents deploy --profile <name>              # native projects hand off to Agent Bricks
 ```
 
-**Common pitfalls to flag for users:** (1) Don't pip-install `apx-agent` from PyPI — it isn't published there yet; use the GitHub URL with `#subdirectory=python`. (2) Don't write auth code inside tools — the framework's per-request client already forwards the calling user's OAuth token; if a query returns nothing because the caller lacks `SELECT`, that's governance working, not a bug. (3) Don't hard-code the runtime contract (`ChatAgent` vs `ResponsesAgent`) — write to the `Agent` API and let `apx deploy --target {apps,model-serving}` pick. (4) Sharing an agent with a team takes three steps: share the App, each user consents once to the OBO scopes, then each user's UC grants apply automatically. (5) On private-link / FEVM workspaces, MLflow trace blob storage URLs (`*.storage.cloud.databricks.com`) are blocked — pass `include_spans=False` when reading traces if calls silently return `[]`.
+**Common pitfalls to flag for users:** (1) Don't write auth code inside tools — the framework's per-request client already forwards the calling user's OAuth token; if a query returns nothing because the caller lacks `SELECT`, that's governance working, not a bug. (2) Don't hard-code a server contract — write to the `Agent` API and declare the runtime (`durable_agent_server` for new projects); `apx-agent agents deploy` picks the deploy path from the declaration. (3) Sharing an agent with a team takes three steps: share the App, each user consents once to the OBO scopes, then each user's UC grants apply automatically. (4) On private-link / FEVM workspaces, MLflow trace blob storage URLs are blocked — pass `include_spans=False` when reading traces if calls silently return `[]`.
 
 ## Docs
 
 - [README](https://raw.githubusercontent.com/stuagano/apx-agent/main/README.md): Project overview, full feature matrix, architecture diagram, install, quick start
-- [Getting Started](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/get-started/quickstart.md): Install, first agent, local dev server, deploy to Apps or Model Serving
-- [Apps vs Model Serving](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/deploy/apps-vs-model-serving.md): Decision criteria — when to pick each runtime target
+- [Getting Started](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/get-started/quickstart.md): Install, first agent, local dev server, deploy to Databricks Apps, teardown
+- [Runtime Targets](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/running/runtime-targets.md): The native durable_agent_server runtime, Agent Bricks deploy, status/logs/destroy
 - [Workflow Patterns](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/agents/composition.md): SequentialAgent, ParallelAgent, LoopAgent, RouterAgent, HandoffAgent — decision criteria and full examples
 - [Sessions + Memory + Example Bank](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/running/sessions-and-memory.md): Multi-turn sessions (LakebaseConversationStore, DeltaConversationStore, InMemoryConversationStore), durable MemoryStore, few-shot ExampleStore
 - [Governed Primitives](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/tools/overview.md): uc_function_tool, genie_tool, vector_search_tool — authoring and UC registration
@@ -53,19 +55,19 @@ apx deploy --target model-serving --name main.agents.account_lookup
 - [Dev UI](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/get-started/dev-ui.md): /_apx/* surfaces — traces, eval, tool editor, topology graph, setup wizard
 - [Configuration](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/reference/configuration.md): pyproject.toml [tool.apx.agent] section, env vars, settings
 - [Lakebase Recipe](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/running/lakebase-recipe.md): Provisioning, pgvector, pool tuning, OAuth token rotation
-- [Evaluation](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/evaluate/overview.md): apx eval, evalset.jsonl, MLflow experiments, custom judges
+- [Evaluation](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/evaluate/overview.md): apx-agent eval run, evalset.jsonl, MLflow experiments, custom judges
 - [Compliance](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/safety/compliance.md): GovernanceGuard adapter, audit log schema, local guards (RateLimit, ToolAllowlist, prompt_injection_heuristic)
 - [Cost Tracking + Callbacks](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/reference/cost-tracking.md): Cost callbacks, token tracking, usage hooks
-- [Hub + Agent Publishing](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/reference/hub.md): apx publish, agent registry, AgentHub UI
+- [Hub + Agent Publishing](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/reference/hub.md): apx-agent agents publish, agent registry, AgentHub UI
 - [Ecosystem](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/reference/ecosystem.md): How apx-agent fits among Mosaic AI Agent Framework, MLflow, ai_query, and other Databricks AI tools
 
 ## CLI
 
-- [CLI Reference](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/get-started/cli.md): Full CLI surface — scaffold, run, deploy, eval, publish, memory, examples, trace, cost, topology, list
+- [CLI Reference](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/get-started/cli.md): Full CLI surface — agents (scaffold, run, deploy, list, logs, publish), eval, traces, memory, examples, uc, doctor, status, destroy
 
 ## Deployment
 
-- [Deployment Guide](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/deploy/overview.md): Full deploy workflow, apx deploy flags, MLflow logging, bundle vs apps deploy
+- [Deployment Guide](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/deploy/overview.md): Full deploy workflow, agents deploy flags, how the deploy path is chosen (Agent Bricks, Apps API, Bundle)
 - [Deployment Troubleshooting](https://raw.githubusercontent.com/stuagano/apx-agent/main/docs/deploy/troubleshooting.md): Common deploy failures and fixes (uv.lock hash mismatches, missing apps deploy step, scoped-token failures)
 
 ## Examples

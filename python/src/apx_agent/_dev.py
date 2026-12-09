@@ -1285,7 +1285,7 @@ def _parse_judge_output(text: str) -> _JudgeOutput:
 # write/probe endpoints must not be reachable without a signed-in Apps user.
 #
 # Posture:
-#   * Local ``apx-agent run`` (no DATABRICKS_APP_PORT) → writes allowed (the
+#   * Local ``apx-agent agents run`` (no DATABRICKS_APP_PORT) → writes allowed (the
 #     dev loop).
 #   * Deployed Databricks App (DATABRICKS_APP_PORT set):
 #       - ``X-Forwarded-Access-Token`` present (Apps SSO / OBO) → allow
@@ -1324,7 +1324,7 @@ _DEV_DATA_READ_SEGMENTS = ("/approvals", "/conversations", "/memories", "/traces
 def _is_deployed_app() -> bool:
     """True when running inside a deployed Databricks App.
 
-    Env-only (``DATABRICKS_APP_PORT``) deliberately — a local ``apx-agent run`` that
+    Env-only (``DATABRICKS_APP_PORT``) deliberately — a local ``apx-agent agents run`` that
     happens to sit behind a proxy must not be locked out, so the X-Forwarded-*
     heuristic used elsewhere is not consulted here.
     """
@@ -1390,7 +1390,7 @@ async def _dev_write_guard(request: Request) -> None:
     token — intentional under OBO grants (#629), not an oversight.
     """
     # Two side-effecting GETs need gating too: the SSRF probe and
-    # /_apx/deploy/stream, which spawns ``apx-agent deploy`` as a subprocess
+    # /_apx/deploy/stream, which spawns ``apx-agent agents deploy`` as a subprocess
     # (privileged, state-changing — same threat class as the write endpoints).
     path = request.url.path
     is_side_effecting_get = path.endswith("/setup/probe-json") or path.endswith(
@@ -1413,7 +1413,7 @@ def inject_create_tool_meta(ctx: AgentContext) -> None:
         description=(
             "Create a new tool for this agent from a natural language description. "
             "Call this when the user asks to add a new capability, tool, or function to the agent. "
-            "The tool is appended to agent.py; restart `apx-agent run` (or redeploy) to load it."
+            "The tool is appended to agent.py; restart `apx-agent agents run` (or redeploy) to load it."
         ),
         input_schema={
             "type": "object",
@@ -1432,7 +1432,7 @@ def inject_create_tool_meta(ctx: AgentContext) -> None:
         "\n\n[DEV MODE] You have a special `create_tool` capability. "
         "When the user asks you to add a new tool, capability, or function, "
         "call `create_tool` with a detailed description of what it should do. "
-        "The tool will be generated and inserted into agent_router.py; restart `apx-agent run` to load it."
+        "The tool will be generated and inserted into agent_router.py; restart `apx-agent agents run` to load it."
     )
     ctx.config.instructions = (ctx.config.instructions or "") + _dev_addendum
     logger.info("Dev mode: create_tool meta-tool injected into agent context")

@@ -1954,9 +1954,9 @@ Bump the `@ref` in `pyproject.toml` (tag or commit SHA), then:
 ```bash
 uv lock --upgrade-package apx-agent
 uv sync --group dev
-uv run apx deploy --target apps
+uv run apx-agent agents deploy --target apps
 ```
-Always `uv sync` before deploy — `apx deploy` bundles the *running*
+Always `uv sync` before deploy — `apx-agent agents deploy` bundles the *running*
 install into the App wheel. See the framework's `docs/upgrade.md`.
 
 ## CI/CD

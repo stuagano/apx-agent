@@ -1,7 +1,7 @@
 # Dev UI
 
 Apps-hosted agents include built-in development tooling under the `/_apx/*` path
-(mounted by `mount_mcp_endpoints` in both local `apx run` and deployed Apps).
+(mounted by `mount_mcp_endpoints` in both local `apx-agent agents run` and deployed Apps).
 Each surface is self-contained and styled to a shared dark theme; a fixed header
 (rendered by `_ui_nav.py`) lets you jump between them.
 
@@ -67,7 +67,7 @@ That adds six tools: `graph_summary`, `search_assets`, `get_asset`,
 the caller's credentials and cache it per caller for 10 minutes. Backed by
 `GET /_apx/discover/graph.json?catalogs=a,b&refresh=1` and
 `GET /_apx/discover/impact/{id}`. The tools declare the OBO scopes the connectors need
-(Unity Catalog read, `genie`, `vector-search`, `model-serving`, `apps`, `sql`), so `apx-agent deploy`
+(Unity Catalog read, `genie`, `vector-search`, `model-serving`, `apps`, `sql`), so `apx-agent agents deploy`
 grants them to the App.
 
 ### `/_apx/topology` — Interactive topology graph

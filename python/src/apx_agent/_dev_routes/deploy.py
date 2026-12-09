@@ -32,15 +32,15 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
                 yield "data: ERROR: could not find project root (pyproject.toml)\n\n"
                 yield "data: __EXIT__1\n\n"
                 return
-            apx_bin = shutil.which("apx")
+            apx_bin = shutil.which("apx-agent")
             if apx_bin is None:
-                yield "data: ERROR: apx binary not found in PATH\n\n"
+                yield "data: ERROR: apx-agent binary not found in PATH\n\n"
                 yield "data: __EXIT__1\n\n"
                 return
-            yield f"data: Running: apx-agent deploy {root}\n\n"
+            yield f"data: Running: apx-agent agents deploy {root}\n\n"
             try:
                 proc = await _asyncio.create_subprocess_exec(
-                    apx_bin, "deploy", str(root),
+                    apx_bin, "agents", "deploy", str(root),
                     stdout=_asyncio.subprocess.PIPE,
                     stderr=_asyncio.subprocess.STDOUT,
                 )

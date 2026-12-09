@@ -26,8 +26,8 @@ def test_render_github_workflows_has_four_files() -> None:
         "release-deploy-prod.yml",
         "preview-env.yml",
     }
-    assert "apx deploy --target apps --bundle-target staging" in files["pr-to-release.yml"]
-    assert "apx deploy --target apps --bundle-target prod" in files["release-deploy-prod.yml"]
+    assert "apx-agent agents deploy --target apps --bundle-target staging" in files["pr-to-release.yml"]
+    assert "apx-agent agents deploy --target apps --bundle-target prod" in files["release-deploy-prod.yml"]
     assert "environment:" in files["release-deploy-prod.yml"]
     # GitHub expressions must survive (no accidental .format() collision).
     assert "${{ github.workflow }}" in files["pr-to-main.yml"]

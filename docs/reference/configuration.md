@@ -39,7 +39,7 @@ agent = Agent(name="reader-agent", identity="named-sp:reader")
 
 A Databricks App holds one service-principal credential — the one the platform
 injects as `DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET`. A declared name
-is only honest when it is that service principal, and `apx-agent deploy` reports
+is only honest when it is that service principal, and `apx-agent agents deploy` reports
 it as the App's service principal rather than as a second credential. apx has no
 credential source for any other principal, so declaring a name does not create
 one. The per-tool `identity` and scope ceiling that override this default are

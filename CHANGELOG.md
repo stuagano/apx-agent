@@ -6,6 +6,29 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Quickstart, llms.txt and doctor hints match the CLI that ships (#1369).**
+  `docs/get-started/quickstart.md` now describes the native scaffold output
+  (`agent.py`, `pyproject.toml`, `agent.toml`, `app.yaml`, `server.py`,
+  `.gitignore`, `README.md`, `.agentbricks/`, plus `.apx/sql/` for the data
+  and coworker templates — no `databricks.yml`/`agent_server/`), the real
+  deploy shape (native projects hand off to Agent Bricks; `agents deploy
+  --dry-run` prints `deployment: Agent Bricks`; `--profile` required), a
+  current Databricks CLI prerequisite without the wrong "v2" version claim,
+  an LLM-endpoint prerequisite that is about the model the agent calls (not a
+  hosting dependency), a redeploy-based update flow, and a new teardown step
+  (`apx-agent destroy --profile <profile>` — what it removes, what it keeps).
+  `llms.txt` uses the real dev loop (`apx-agent agents scaffold` / `agents
+  run` / `agents deploy`), drops Model Serving as a deploy target and the
+  retired TypeScript surface, and fixes the stale pinned-version install
+  example. Doctor hints, the `DataAgent` ungrounded warning, dev-UI
+  "restart" hints, the pin-mismatch message, the generated Bundle-scaffold
+  README/CI templates, and the `/_apx/deploy/stream` route (which looked up
+  an `apx` binary that does not exist) now name `apx-agent agents …` — the
+  commands that actually resolve — and a guard test
+  (`test_doctor_hint_commands.py`) asserts every backticked `apx-agent …`
+  command in the message-emitting modules resolves in the real Click tree,
+  with the moved-command map treated as must-not-be-used.
+
 - **Scaffold governance receipt: warnings instead of a misleading "blocked",
   and no SDK config dump (#1367).** `agents scaffold` no longer ends a
   successful run with `status: blocked (1)` when the receipt's table-listing
