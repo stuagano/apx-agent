@@ -6,6 +6,30 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Scaffold aux files follow the native shape for every Apps API project
+  (#1363).** The `_materialize_agent` aux-file selection now uses the shared
+  `is_native_durable_project()` predicate instead of keying off `deploy.space`
+  alone, so an Apps API project that declares an App Space gets the native
+  `README.md`/`.gitignore` set (no Bundle-flavored `.env.example`/quickstart),
+  matching the project `generate_project` writes for it. The native README's
+  generated-files sentence is now accurate per shape: only the dedicated Agent
+  Bricks project claims `server.py`/`app.yaml` and `agentbricks doctor`; the
+  Apps API variant states that APX stages the generated `app.yaml` entrypoint
+  at deploy time. Bundle-managed space deploys (the Agent Bricks backend) and
+  non-durable targets keep their Bundle-flavored aux files.
+
+- **`apx-agent destroy` removes the emptied per-app state folder (#1364).**
+  After the deploy-state file is cleared, the native teardown (dedicated and
+  App Space Apps API) now also removes the `_state` subfolder and then
+  `/Shared/apx-agent/<app>` — only while each lists empty, with list-before-
+  delete, non-recursive deletes, and a guard that validates the exact
+  `/Shared/apx-agent/<app>` shape first. A folder that still holds any file or
+  subfolder (for example another target's state file) is kept, a missing
+  folder is not an error, and a removal failure is a warning that does not
+  change the teardown result. The `/Shared/apx-agent` parent and sibling app
+  folders are never touched, a failed App delete still stops teardown before
+  any folder is removed, and the Bundle path is unchanged.
+
 - **`apx-agent destroy` removes the Apps API upload folder (#1360).** After
   the App delete succeeds, the native teardown now also deletes the app's
   source-upload folder — `/Workspace/Users/<user>/apx_deployments/<app>` — on
