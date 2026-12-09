@@ -1033,7 +1033,9 @@ def test_local_run_uses_declared_native_target(execution: Any, monkeypatch: pyte
     monkeypatch.setattr("apx_agent._agentbricks_deploy.subprocess.run", agentbricks)
     result = CliRunner().invoke(main, ["agents", "run", "--port", "8123"])
     assert result.exit_code == 3, result.output  # agentbricks dev's exit code is ours
-    assert calls[0][1:] == ["-m", "databricks_agentbricks.cli.app", "dev",
+    # `-m databricks_agentbricks.cli` (not `.cli.app`): the documented entry
+    # point; running the submodule double-imports it and runpy warns (#1371).
+    assert calls[0][1:] == ["-m", "databricks_agentbricks.cli", "dev",
                             "--source", str(tmp_path), "--app-port", "8123"]
     assert (tmp_path / "app.yaml").read_text() == generated  # restored for deploy, not deleted
     assert not (tmp_path / "agent_server").exists()

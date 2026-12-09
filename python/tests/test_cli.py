@@ -2466,6 +2466,228 @@ def test_warn_unknown_lock_mirrors_silent_on_public_lock(
     assert capsys.readouterr().err == ""
 
 
+# ---------------------------------------------------------------------------
+# #1371 — `agents run` strays: scaffold .gitignore, lock sanitize on exit,
+# port-in-use error text, `agents stop` process matching
+# ---------------------------------------------------------------------------
+
+
+def test_scaffold_gitignore_covers_dev_run_artifacts(tmp_path: Path) -> None:
+    """#1371: `agents run` (agentbricks dev) writes app.agentbricksdev.yaml and
+    .agentbricks/mlflow artifacts; the scaffolded .gitignore must cover them so
+    a first `git add .` cannot commit dev-run state. uv.lock stays tracked —
+    the run path keeps it clean instead of ignoring it."""
+    result = CliRunner().invoke(
+        main,
+        [
+            "agents", "scaffold", "gitignore-probe",
+            "--catalog", "samples", "--schema", "nyctaxi",
+            "--dir", str(tmp_path),
+            "--no-interactive",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    gitignore = (tmp_path / "gitignore-probe" / ".gitignore").read_text()
+    assert "app.agentbricksdev.yaml" in gitignore
+    assert ".agentbricks/mlflow.db" in gitignore
+    assert ".agentbricks/mlflow-server.log" in gitignore
+    # No ignore rule covers the lock itself — it is meant to be committed.
+    rules = [line.strip() for line in gitignore.splitlines()]
+    assert "uv.lock" not in rules
+    assert "/uv.lock" not in rules
+
+
+def test_run_agentbricks_dev_sanitizes_project_lock_on_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#1371: the dev tool (not apx) resolves the project env at start, and a
+    machine index leaks a recognized proxy host into the lock it writes. On
+    exit `agents run` re-points the project lock at public PyPI — the same
+    rewrite deploy does — so `doctor` passes afterwards."""
+    from apx_agent import AgentConfig
+    from apx_agent._agentbricks_deploy import run_agentbricks_dev
+
+    seen: dict[str, Any] = {}
+
+    def fake_dev(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen["cmd"] = cmd
+        (tmp_path / "uv.lock").write_text(
+            f'source = {{ registry = "https://{_TEST_PROXY_HOST}/simple" }}\n'
+            f'url = "https://{_TEST_PROXY_HOST}/packages/09/7d/abc/scipy-1.17.1.whl"\n'
+        )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_dev)
+    config = AgentConfig(name="probe", target="durable_agent_server")
+    assert run_agentbricks_dev(tmp_path, config, port=18000) == 0
+
+    # The launch uses the package's documented entry point: `-m ...cli.app`
+    # double-imports cli.app (the package __init__ got there first) and runpy
+    # prints a RuntimeWarning before the server starts.
+    assert seen["cmd"][1:3] == ["-m", "databricks_agentbricks.cli"]
+
+    text = (tmp_path / "uv.lock").read_text()
+    assert _TEST_PROXY_HOST not in text
+    assert 'registry = "https://pypi.org/simple"' in text
+    assert (
+        "https://files.pythonhosted.org/packages/09/7d/abc/scipy-1.17.1.whl" in text
+    )
+    # The same predicate doctor's PyPI-index check uses passes afterwards.
+    from apx_agent import _doctor as _doctor_mod
+
+    assert _doctor_mod.nonpublic_lock_hosts(text) == []
+    assert "sanitized uv.lock" in capsys.readouterr().err
+    # The run's compiled app.yaml is cleaned up (the project had none before).
+    assert not (tmp_path / "app.yaml").exists()
+
+
+def test_run_agentbricks_dev_leaves_public_lock_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#1371: a lock that already resolves from public PyPI (or any host with
+    no rewrite rule) is a no-op — the run path must not rewrite it."""
+    from apx_agent import AgentConfig
+    from apx_agent._agentbricks_deploy import run_agentbricks_dev
+
+    clean = (
+        'source = { registry = "https://pypi.org/simple" }\n'
+        'url = "https://files.pythonhosted.org/x/foo-1.0-py3-none-any.whl"\n'
+    )
+
+    def fake_dev(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        (tmp_path / "uv.lock").write_text(clean)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_dev)
+    config = AgentConfig(name="probe", target="durable_agent_server")
+    assert run_agentbricks_dev(tmp_path, config, port=18000) == 0
+    assert (tmp_path / "uv.lock").read_text() == clean
+    assert "sanitized" not in capsys.readouterr().err
+
+
+def _patch_durable_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    """Point `agents run` at a durable project without auth/network/subprocess."""
+    import apx_agent.cli as cli
+    from apx_agent import AgentConfig
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent.py").write_text("agent = None\n")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "probe"\n')
+    monkeypatch.setattr(cli, "_run_module_for_layout", lambda cwd: "agent:agent")
+    monkeypatch.setattr(
+        "apx_agent._inspection._load_agent_config",
+        lambda pyproject_path=None: AgentConfig(name="probe", target="durable_agent_server"),
+    )
+    monkeypatch.setattr(cli, "_preflight_databricks_auth", lambda: None)
+    calls: dict[str, Any] = {}
+
+    def fake_dev_run(project: Path, config: Any, *, port: int) -> int:
+        calls["port"] = port
+        return 0
+
+    monkeypatch.setattr(
+        "apx_agent._agentbricks_deploy.run_agentbricks_dev", fake_dev_run
+    )
+    return calls
+
+
+def test_agents_run_busy_port_error_names_apx_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1371: on a busy port the error must name the command the user ran —
+    `apx-agent agents run --port` — not the underlying tool's --app-port."""
+    import apx_agent.cli as cli
+
+    _patch_durable_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "_port_is_free", lambda port, host: port != 8000)
+
+    result = CliRunner().invoke(main, ["agents", "run"])
+    assert result.exit_code != 0
+    assert "Port 8000 is already in use" in result.output
+    assert "apx-agent agents run --port 8001" in result.output
+    assert "agents stop --port 8000" in result.output
+    assert "app-port" not in result.output
+
+
+def test_agents_run_free_port_starts_dev(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1371: a free port goes straight to the dev tool, no error text."""
+    import apx_agent.cli as cli
+
+    calls = _patch_durable_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "_port_is_free", lambda port, host: True)
+
+    result = CliRunner().invoke(main, ["agents", "run", "--port", "18000"])
+    assert result.exit_code == 0, result.output
+    assert calls["port"] == 18000
+    assert "already in use" not in result.output
+
+
+def test_agents_stop_kills_dev_tool_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1371: the process `agents run` leaves on the port is the dev tool's
+    `databricks apps run-local` listener; `agents stop` must kill that PID."""
+    import apx_agent.cli as cli
+
+    killed: list[int] = []
+    monkeypatch.setattr(
+        cli, "_scan_apx_ports",
+        lambda host: [{
+            "pid": 4321,
+            "name": "probe",
+            "cmd": "databricks apps run-local --port 8000 --app-port 55177 "
+                   "--entry-point app.agentbricksdev.yaml",
+            "is_apx": True,
+            "port": 8000,
+        }],
+    )
+    monkeypatch.setattr(cli, "_kill_pid", lambda pid, name: killed.append(pid) or True)
+
+    result = CliRunner().invoke(main, ["agents", "stop"])
+    assert result.exit_code == 0, result.output
+    assert killed == [4321]
+    assert "8000" in result.output
+
+
+def test_agents_stop_empty_scan_points_at_port_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1371: a run started with `--port` outside 8000-8019 is invisible to a
+    bare `agents stop`; the not-found message must say how to reach it."""
+    import apx_agent.cli as cli
+
+    monkeypatch.setattr(cli, "_scan_apx_ports", lambda host: [])
+    result = CliRunner().invoke(main, ["agents", "stop"])
+    assert result.exit_code != 0
+    assert "No apx-agent processes found" in result.output
+    assert "agents stop --port" in result.output
+
+
+def test_identify_port_occupant_marks_dev_tool_tree_apx(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1371: the dev run's listener cmdline (`databricks apps run-local`, under
+    a `python -m databricks_agentbricks.cli dev` parent) is an apx-launched
+    process; the keyword match must recognise it."""
+    import urllib.request
+
+    import apx_agent.cli as cli
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        if cmd[:2] == ["lsof", "-ti"]:
+            return SimpleNamespace(stdout="4321\n")
+        if cmd[:2] == ["ps", "-p"]:
+            return SimpleNamespace(
+                stdout="databricks apps run-local --port 8000 --app-port 55177 "
+                       "--entry-point app.agentbricksdev.yaml\n"
+            )
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        urllib.request, "urlopen", MagicMock(side_effect=OSError("no listener in test"))
+    )
+    info = cli._identify_port_occupant(8000, "127.0.0.1")
+    assert info["pid"] == 4321
+    assert info["is_apx"] is True
+
+
 def test_stage_build_manifest_no_wheel_stages_and_sanitizes(tmp_path: Path) -> None:
     """git+https install path (no local wheel): the deploy must still stage the
     source pyproject.toml + uv.lock into .build/ so the Apps container has a

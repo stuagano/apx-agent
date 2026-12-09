@@ -6,6 +6,27 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`agents run` leaves no committable strays, keeps the project lock on
+  public PyPI, and names itself in the port-in-use error (#1371).** The
+  scaffold `.gitignore` now covers the dev-run artifacts `agentbricks dev`
+  writes into the project (`app.agentbricksdev.yaml`, and the local trace
+  files `.agentbricks/mlflow.db` / `.agentbricks/mlflow-server.log` found
+  during verification); `uv.lock` stays tracked — most projects should commit
+  a lock — and `agents run` now re-points a recognized non-public proxy host
+  in the project lock at public PyPI on exit, reusing the deploy-time
+  `_sanitize_uv_lock` (the lock is written by the dev tool, not apx, so the
+  rewrite runs when the server stops; a clean lock is a no-op). A busy port
+  no longer surfaces the dev tool's `agentbricks dev --app-port` advice:
+  `agents run` checks the port first and the error names `apx-agent agents
+  run --port <free port>` plus `apx-agent agents stop --port <port>`. `agents
+  stop` recognizes the dev-tool process tree (`databricks apps run-local` /
+  `databricks_agentbricks`) as apx-launched, and its empty-scan message now
+  points at `--port` for runs started on a non-default port — verified live:
+  `agents stop --port <port>` stops the whole `agents run` tree. The dev
+  server is launched via `python -m databricks_agentbricks.cli` (the
+  package's documented entry point), which removes the runpy `RuntimeWarning`
+  that `-m databricks_agentbricks.cli.app` printed at every start.
+
 - **Quickstart, llms.txt and doctor hints match the CLI that ships (#1369).**
   `docs/get-started/quickstart.md` now describes the native scaffold output
   (`agent.py`, `pyproject.toml`, `agent.toml`, `app.yaml`, `server.py`,

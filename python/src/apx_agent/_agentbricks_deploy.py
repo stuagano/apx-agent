@@ -113,7 +113,12 @@ def run_agentbricks_dev(project: Path, config: AgentConfig, *, port: int) -> int
     app_yaml.write_text(MARKER + "\n" + yaml.safe_dump(runtime, sort_keys=False))
     try:
         return subprocess.run(
-            [sys.executable, "-m", "databricks_agentbricks.cli.app", "dev",
+            # ``-m databricks_agentbricks.cli`` is the package's documented
+            # entry point (its ``__main__`` re-exports the console script).
+            # Running ``-m ...cli.app`` double-imports ``cli.app`` — the
+            # package ``__init__`` already imported it — and runpy prints a
+            # RuntimeWarning before the server starts (#1371).
+            [sys.executable, "-m", "databricks_agentbricks.cli", "dev",
              "--source", str(project), "--app-port", str(port)],
             check=False,
         ).returncode
@@ -122,6 +127,15 @@ def run_agentbricks_dev(project: Path, config: AgentConfig, *, port: int) -> int
             app_yaml.unlink(missing_ok=True)
         else:
             app_yaml.write_text(previous)
+        # The dev tool resolves the project's env at start, and a dev machine
+        # index (UV_INDEX_URL & friends) leaks a non-public proxy host into the
+        # lock it writes. The lock is a project file meant to be committed, so
+        # re-point recognized proxies at public PyPI the same way deploy does
+        # (#1371); a clean lock is a no-op.
+        from .cli import _sanitize_uv_lock
+
+        if _sanitize_uv_lock(project / "uv.lock"):
+            click.echo("  sanitized uv.lock → public PyPI", err=True)
 
 
 def refuse_root_manifest(cwd: Path, deployment: str) -> None:
