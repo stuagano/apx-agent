@@ -36,8 +36,9 @@ confirm the WARN row is gone.
 ## What does not move
 
 - **History.** Switching to a managed store doesn't copy existing sessions or
-  memories, which matches upstream behaviour. Old rows stay in your Lakebase
-  database until you drop them.
+  memories, which matches upstream behaviour. This is a recorded decision; see
+  [design/legacy-state-cutover.md](../design/legacy-state-cutover.md). Old rows
+  stay in your Lakebase database until you drop them.
 - **Retention.** Managed memory rejects `retention`, because the platform
   doesn't state a retention period.
 - **Extraction and consolidation.** apx's own memory extraction, strategies

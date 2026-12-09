@@ -2095,8 +2095,13 @@ def check_lakebase_deprecated(cwd: Path) -> Check | None:
              if c is not None and c.type == "lakebase"]
     if not kinds:
         return None
+    fix = LAKEBASE_DEPRECATION
+    if "session" in kinds:
+        fix += (" Existing conversations, session state and pending approvals do not carry "
+                "over to managed stores; plan a new-session cutover "
+                "(docs/design/legacy-state-cutover.md).")
     return Check("Lakebase stores", Status.WARN,
-                 f"{' and '.join(kinds)} type='lakebase' is deprecated", LAKEBASE_DEPRECATION)
+                 f"{' and '.join(kinds)} type='lakebase' is deprecated", fix)
 
 
 def check_preview_lakebase(cwd: Path, *, auth_ok: bool, online: bool) -> Check | None:
