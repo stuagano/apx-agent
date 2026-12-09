@@ -745,9 +745,10 @@ def generate_project(
         for name, source in tool_modules.items():
             (tools_dir / f"{name}.py").write_text(source)
 
-    native = config.target == "durable_agent_server" and (
-        config.deploy is None or config.deploy.space is None
-    )
+    # Apps API projects deploy without a Bundle even into an App Space (#1361).
+    from ._models import is_native_durable_project
+
+    native = is_native_durable_project(config)
     if native:
         # Validate scaling without generating a Bundle just to discard it.
         from ._agentbricks_deploy import compile_native_app

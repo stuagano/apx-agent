@@ -1039,6 +1039,21 @@ class AgentConfig(BaseModel):
         return self
 
 
+def is_native_durable_project(config: AgentConfig) -> bool:
+    """A durable project deployed without a Bundle: dedicated, or any Apps API deploy.
+
+    Apps API apps deploy without a ``databricks.yml`` whether or not they
+    declare an App Space (#1356, #1361); only Bundle-managed space deploys
+    (the Agent Bricks backend) keep the Bundle shape. Generation and teardown
+    share this predicate so the two never disagree about a project's shape.
+    """
+    return config.target == "durable_agent_server" and (
+        config.deploy is None
+        or config.deploy.space is None
+        or config.deploy.backend == "apps_api"
+    )
+
+
 def workflow_prompts(
     config: AgentConfig, workflows: list[ExampleWorkflow] | None = None
 ) -> list[str]:

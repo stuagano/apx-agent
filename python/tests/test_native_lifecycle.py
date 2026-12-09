@@ -181,6 +181,8 @@ def test_space_bundle_resolves_target_before_cleanup(
         clear.assert_not_called()
     else:
         clear.assert_called_once_with(ws, name, "prod")
+    # The Bundle path never touches the Apps API upload folder (#1360).
+    ws.workspace.delete.assert_not_called()
 
 
 @pytest.mark.parametrize("space", [None, "shared-space"])
@@ -217,6 +219,7 @@ def test_apps_api_destroy_uses_native_teardown(
         return {}
 
     ws.api_client.do.side_effect = api
+    ws.current_user.me.return_value = SimpleNamespace(user_name="user")
     monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda **kw: ws)
     monkeypatch.setattr(cli, "load_deploy_state", lambda *a: None)
     clear = MagicMock()
@@ -230,6 +233,108 @@ def test_apps_api_destroy_uses_native_teardown(
     clear.assert_called_once_with(ws, name, "dev")
     ws.apps.delete_space.assert_not_called()
     bundle.assert_not_called()
+    # #1360: the one upload folder the deploy created is removed — never the
+    # apx_deployments parent or a sibling.
+    ws.workspace.delete.assert_called_once_with(f"/Workspace/Users/user/apx_deployments/{name}", recursive=True)
+
+
+@pytest.mark.parametrize("space", [None, "shared-space"])
+def test_apps_api_destroy_tolerates_missing_upload_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, space: str | None,
+) -> None:
+    """A missing upload folder is not an error (#1360); teardown still succeeds."""
+    import apx_agent.cli as cli
+    from apx_agent._project_gen import _build_pyproject
+
+    deploy = {"backend": "apps_api", "entrypoint": "app"}
+    if space is not None:
+        deploy["space"] = space
+    config = AgentConfig(name="proof", target="durable_agent_server", deploy=deploy)
+    (tmp_path / "pyproject.toml").write_text(_build_pyproject(config))
+    (tmp_path / "agent.py").write_text("agent = None\n")
+    monkeypatch.chdir(tmp_path)
+    name = "proof"
+    ws = MagicMock()
+    ws.apps.get.return_value = App(name=name, space=space, service_principal_client_id="sp")
+    ws.api_client.do.return_value = {
+        "name": f"runtime-stores/{name}",
+        "owner": {"app": {"name": name, "service_principal_id": "sp"}},
+    }
+    ws.current_user.me.return_value = SimpleNamespace(user_name="user")
+    ws.workspace.get_status.side_effect = NotFound("gone", error_code="NOT_FOUND")
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda **kw: ws)
+    monkeypatch.setattr(cli, "load_deploy_state", lambda *a: None)
+    monkeypatch.setattr(cli, "delete_deploy_state", MagicMock())
+    monkeypatch.setattr(cli, "_run_databricks_cmd", MagicMock(side_effect=AssertionError("no Bundle")))
+    result = CliRunner().invoke(main, ["destroy", "--profile", "chosen", "--yes", "--json-output"])
+    assert result.exit_code == 0, result.output
+    ws.workspace.delete.assert_not_called()
+
+
+def test_apps_api_destroy_warns_when_upload_folder_delete_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed upload-folder delete is a warning, not a teardown failure (#1360)."""
+    import apx_agent.cli as cli
+    from apx_agent._project_gen import _build_pyproject
+
+    config = AgentConfig(
+        name="proof", target="durable_agent_server",
+        deploy={"backend": "apps_api", "entrypoint": "app"},
+    )
+    (tmp_path / "pyproject.toml").write_text(_build_pyproject(config))
+    (tmp_path / "agent.py").write_text("agent = None\n")
+    monkeypatch.chdir(tmp_path)
+    name = "proof"
+    ws = MagicMock()
+    ws.apps.get.return_value = App(name=name, service_principal_client_id="sp")
+    ws.api_client.do.return_value = {
+        "name": f"runtime-stores/{name}",
+        "owner": {"app": {"name": name, "service_principal_id": "sp"}},
+    }
+    ws.current_user.me.return_value = SimpleNamespace(user_name="user")
+    ws.workspace.delete.side_effect = PermissionDenied("denied")
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda **kw: ws)
+    monkeypatch.setattr(cli, "load_deploy_state", lambda *a: None)
+    monkeypatch.setattr(cli, "delete_deploy_state", MagicMock())
+    result = CliRunner().invoke(main, ["destroy", "--profile", "chosen", "--yes", "--json-output"])
+    assert result.exit_code == 0, result.output
+    assert "could not remove the app upload folder" in result.output
+
+
+def test_apps_api_destroy_keeps_upload_folder_when_app_delete_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed App delete stops teardown before touching the upload folder (#1360)."""
+    import apx_agent.cli as cli
+    from apx_agent._project_gen import _build_pyproject
+
+    config = AgentConfig(
+        name="proof", target="durable_agent_server",
+        deploy={"backend": "apps_api", "entrypoint": "app"},
+    )
+    (tmp_path / "pyproject.toml").write_text(_build_pyproject(config))
+    (tmp_path / "agent.py").write_text("agent = None\n")
+    monkeypatch.chdir(tmp_path)
+    name = "proof"
+    ws = MagicMock()
+    ws.apps.get.return_value = App(name=name, service_principal_client_id="sp")
+    ws.api_client.do.return_value = {
+        "name": f"runtime-stores/{name}",
+        "owner": {"app": {"name": name, "service_principal_id": "sp"}},
+    }
+    ws.apps.delete.side_effect = PermissionDenied("synthetic-secret")
+    ws.current_user.me.return_value = SimpleNamespace(user_name="user")
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda **kw: ws)
+    monkeypatch.setattr(cli, "load_deploy_state", lambda *a: None)
+    clear = MagicMock()
+    monkeypatch.setattr(cli, "delete_deploy_state", clear)
+    result = CliRunner().invoke(main, ["destroy", "--profile", "chosen", "--yes", "--json-output"])
+    assert result.exit_code == 1, result.output
+    assert "retry teardown" in result.output
+    assert "synthetic-secret" not in result.output
+    clear.assert_not_called()
+    ws.workspace.delete.assert_not_called()
 
 
 def test_orphaned_store_is_not_deleted_without_app_identity(monkeypatch: pytest.MonkeyPatch) -> None:

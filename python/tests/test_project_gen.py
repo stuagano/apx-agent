@@ -1211,3 +1211,33 @@ def test_generated_tools_import_only_public_apx_agent_names(tmp_path: Path) -> N
     assert "from apx_agent import genie_tool" in source
     assert "from apx_agent import skill_tool" in source
     assert "apx_agent._" not in source
+
+
+@pytest.mark.parametrize("deploy,expect_bundle", [
+    (None, False),
+    ({"space": "shared-space"}, True),
+    ({"backend": "apps_api", "entrypoint": "app"}, False),
+    ({"backend": "apps_api", "entrypoint": "app", "space": "shared-space"}, False),
+])
+def test_durable_project_shape_matches_deploy_backend(
+    tmp_path: Path, deploy: dict[str, Any] | None, expect_bundle: bool,
+) -> None:
+    """Apps API projects generate the native shape, App Space included (#1361).
+
+    Only Bundle-managed space deploys (the Agent Bricks backend) get
+    ``databricks.yml``, ``app.yml`` and ``agent_server/``; an Apps API deploy
+    never reads them.
+    """
+    config = AgentConfig(name="proof", target="durable_agent_server", deploy=deploy)
+    generate_project(config, tmp_path)
+    for name in ("databricks.yml", "app.yml", "agent_server"):
+        assert (tmp_path / name).exists() is expect_bundle, name
+    assert (tmp_path / "pyproject.toml").is_file()
+    assert (tmp_path / "agent.py").is_file()
+    assert (tmp_path / "agent.toml").is_file()
+
+
+def test_is_native_durable_project_excludes_non_durable_targets() -> None:
+    from apx_agent._models import is_native_durable_project
+
+    assert not is_native_durable_project(AgentConfig(name="proof", target="responses_agent"))
