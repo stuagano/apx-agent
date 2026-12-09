@@ -545,10 +545,17 @@ messages, `custom_inputs` or user tokens into the native input. Check the handle
 ### 4. Establish new sessions and validate before switching traffic
 
 APX does not migrate existing Responses conversation history, checkpoints,
-pending approvals or long-term memory into the managed Session Store. An existing
+pending approvals or long-term memory into the managed Session Store. This is
+a recorded decision, not a gap: the new-session cutover stays
+([design/legacy-state-cutover.md](../design/legacy-state-cutover.md), #1352).
+The managed session append accepts only new item data with no original
+timestamps or ordering control; the durable runtime resumes a conversation
+from the latest LangGraph checkpoint, not from session items; there is no
+supported checkpoint import; and session keys are derived differently on the
+two paths — so copied state would not resume old conversations anyway. An existing
 declared APX memory backend can be retained separately; validate that the
 authenticated principal IDs match its existing scopes. Plan a
-new-session cutover; let existing conversations and pending approvals finish
+new-session cutover; drain pending approvals and let existing conversations finish
 on the original endpoint. Reusing a session ID alone does not transfer state.
 Native session keys also include the agent name, so keep that name stable after
 cutover. With request-user authentication, the SDK isolates invocation/session

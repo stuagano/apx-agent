@@ -81,6 +81,31 @@ def test_doctor_warns_for_lakebase_memory_and_session(tmp_path: Any) -> None:
     assert check is not None
     assert check.status is Status.WARN
     assert check.detail == "memory and session type='lakebase' is deprecated"
+    assert check.fix.startswith(mw.LAKEBASE_DEPRECATION)
+    assert "do not carry over" in check.fix
+    assert "legacy-state-cutover" in check.fix
+
+
+def test_doctor_lakebase_session_adds_cutover_note(tmp_path: Any) -> None:
+    cfg = AgentConfig(name="t", target="responses_agent", model="m", session=_lakebase_session())
+    check = _doctor(tmp_path, cfg)
+    assert check is not None
+    assert check.status is Status.WARN  # never FAIL: the agent keeps working
+    assert check.detail == "session type='lakebase' is deprecated"
+    assert check.fix.startswith(mw.LAKEBASE_DEPRECATION)
+    assert "do not carry over" in check.fix
+    assert "legacy-state-cutover" in check.fix
+
+
+def test_doctor_lakebase_memory_only_keeps_plain_fix(tmp_path: Any) -> None:
+    cfg = AgentConfig(
+        name="t", target="responses_agent", model="m",
+        memory=MemoryBackendConfig(type="lakebase", host="h.example", database="db"),
+    )
+    check = _doctor(tmp_path, cfg)
+    assert check is not None
+    assert check.status is Status.WARN
+    assert check.detail == "memory type='lakebase' is deprecated"
     assert check.fix == mw.LAKEBASE_DEPRECATION
 
 
