@@ -6,6 +6,28 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Scaffold governance receipt: warnings instead of a misleading "blocked",
+  and no SDK config dump (#1367).** `agents scaffold` no longer ends a
+  successful run with `status: blocked (1)` when the receipt's table-listing
+  smoke check fails: an inaccessible or missing catalog/schema and "no
+  workspace connection" are now warnings, and the receipt closes with
+  `Project created; receipt has N warning(s)` (each warning listed above it)
+  or the unchanged `status: green` when there are none. Only missing project
+  files (`agent.py` / `pyproject.toml`) remain blockers, now worded as
+  `status: blocked (N) — project incomplete`. Exception text reaching the
+  receipt's identity line, the receipt warnings, and the "could not connect
+  to the workspace" / "could not list …" warnings is reduced by a shared
+  sanitizer to its first line with everything from the SDK's `Config:`/`Env:`
+  dump onward cut (plus email/host scrubbing and a length bound), so no
+  workspace host, account/workspace id, token audience, discovery URL, or
+  user email can leak into scaffold output. The connect warning also prints
+  once per scaffold run instead of once per probe (catalog detection,
+  grounding bake, receipt) via a per-run guard. `--deploy` is unchanged on a
+  green receipt and still fails closed when the identity check could not
+  confirm access — now with a sanitized one-line reason per warning, no
+  "blocked" wording, and an explicit note that the project was created and
+  can be deployed later with `uv run apx-agent agents deploy`.
+
 - **Pinned Prompt Registry templates are filled from `Agent(prompt_variables=...)`
   (#1350).** A version-pinned `[experimental.prompts]` binding that points at a
   template now interpolates its `{{ name }}` placeholders from the new
