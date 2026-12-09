@@ -112,7 +112,11 @@ uv run apx-agent destroy --profile your-selected-profile
 Status includes the live App even when the optional APX deploy-state record is
 missing. Logs use the native Databricks Apps command. Teardown uses the native
 SDK to check the Runtime Store's App name and service-principal ownership before
-deleting it, then deletes the App. Shared Session Stores and Memory Stores remain.
+deleting it, then deletes the App. An Apps API teardown also removes the App's
+source-upload folder under `apx_deployments` in the deploying user's home
+directory — only that one App's folder; a missing folder is not an error and a
+removal failure is a warning, not a teardown failure. Shared Session Stores and
+Memory Stores remain.
 If ownership cannot be verified or cleanup fails, teardown stops with the App
 and APX deploy-state record retained for a retry. An already-deleted Runtime
 Store is safe to retry; a store left behind without its App identity requires

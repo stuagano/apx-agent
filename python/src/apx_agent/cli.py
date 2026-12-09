@@ -11418,6 +11418,7 @@ def destroy(
     """Tear down the App and its owned Runtime Store, preserving session and memory stores."""
     from ._inspection import _load_agent_config
     from ._agentbricks_deploy import cleanup_app_runtime
+    from ._models import is_native_durable_project
 
     cwd = Path.cwd()
     config = _load_agent_config(pyproject_path=cwd / "pyproject.toml")
@@ -11425,11 +11426,7 @@ def destroy(
     # Apps API apps deploy without a Bundle, so a declared App Space does not
     # route teardown to `bundle destroy` (#1356); only Bundle-managed space
     # deploys (the Agent Bricks backend) take the Bundle path.
-    native_cli = native and config is not None and (
-        config.deploy is None
-        or config.deploy.space is None
-        or config.deploy.backend == "apps_api"
-    )
+    native_cli = config is not None and is_native_durable_project(config)
     _preflight_apps(cwd, native=native_cli)
     with _json_cli_errors(json_output):
         if native and not profile:
@@ -11487,6 +11484,20 @@ def destroy(
         )
     except Exception as exc:
         click.echo(f"# warning: could not clear deploy state ({exc})", err=True)
+
+    # The App is gone at this point (a failed delete raises above and never
+    # reaches this). Remove the upload folder the Apps API deploy created
+    # (#1360); like the state clear, a failure here is a warning, not a
+    # teardown failure.
+    if config is not None and config.deploy is not None and config.deploy.backend == "apps_api":
+        from ._apps_api_deploy import remove_upload_folder
+
+        try:
+            removed = remove_upload_folder(ws, app_name)
+            if removed is not None:
+                click.echo(f"# removed upload folder: {removed}", err=True)
+        except Exception as exc:
+            click.echo(f"# warning: could not remove the app upload folder ({exc})", err=True)
 
     if json_output:
         click.echo(json.dumps({

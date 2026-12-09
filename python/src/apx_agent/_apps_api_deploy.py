@@ -556,16 +556,54 @@ def _stage_lock(build_dir: Path, auto_build_wheel: bool, log: Callable[[str], No
     log("  staged dependency manifest")
 
 
+def upload_destination(workspace: Any, app_name: str) -> str:
+    """The one workspace folder an Apps API deploy uploads to for *app_name*.
+
+    Shared with ``destroy`` so teardown derives the path exactly as the deploy
+    does (#1360); the deploy records it nowhere else.
+    """
+    me = workspace.current_user.me()
+    user = me.user_name
+    if not isinstance(user, str) or not user or "/" in user:
+        raise click.ClickException("Could not resolve the current workspace user for the Apps API source path.")
+    return f"/Workspace/Users/{user}/apx_deployments/{app_name}"
+
+
+def remove_upload_folder(workspace: Any, app_name: str) -> str | None:
+    """Delete the app's upload folder recursively; ``None`` when already absent.
+
+    Only the single ``/Workspace/Users/<user>/apx_deployments/<app_name>``
+    folder is removed — never the parent ``apx_deployments`` directory or a
+    sibling (#1360). The resolved path is validated to exactly that shape
+    before anything is deleted.
+    """
+    destination = upload_destination(workspace, app_name)
+    segments = destination.split("/")  # leading "" for the root
+    if (
+        len(segments) != 6
+        or segments[1:3] != ["Workspace", "Users"]
+        or segments[4] != "apx_deployments"
+        or segments[5] != app_name
+        or not app_name
+        or ".." in segments
+    ):
+        raise click.ClickException(f"Refusing to delete unexpected upload path {destination!r}.")
+    from databricks.sdk.errors import NotFound
+
+    try:
+        workspace.workspace.get_status(destination)
+    except NotFound:
+        return None
+    workspace.workspace.delete(destination, recursive=True)
+    return destination
+
+
 def _upload_and_rollout(build_dir: Path, *, app_name: str, profile: str, workspace: Any, log: Callable[[str], None]) -> None:
     from databricks.sdk.service.workspace import ObjectType
 
     from .cli import _run_databricks_cmd
 
-    me = workspace.current_user.me()
-    user = me.user_name
-    if not isinstance(user, str) or not user or "/" in user:
-        raise click.ClickException("Could not resolve the current workspace user for the Apps API source path.")
-    destination = f"/Workspace/Users/{user}/apx_deployments/{app_name}"
+    destination = upload_destination(workspace, app_name)
     # The backend owns this stage; repository ignore rules commonly exclude .build.
     sync = _run_databricks_cmd(["sync", str(build_dir), destination, "--include", "**",
                                 "--exclude", "uv.lock", "--exclude", ".databricks/**"], profile)

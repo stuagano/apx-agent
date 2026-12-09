@@ -6,6 +6,23 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent destroy` removes the Apps API upload folder (#1360).** After
+  the App delete succeeds, the native teardown now also deletes the app's
+  source-upload folder — `/Workspace/Users/<user>/apx_deployments/<app>` — on
+  both the dedicated and App Space Apps API paths. Only that one app's folder
+  is removed (never the `apx_deployments` parent or a sibling), a missing
+  folder is not an error, and a removal failure is a warning that does not
+  change the teardown result. A failed App delete still stops teardown before
+  the folder is touched. The Bundle path is unchanged.
+
+- **Apps API App Space projects generate the native shape (#1361).**
+  `generate_project` no longer writes `databricks.yml`, `app.yml` and
+  `agent_server/` for a `backend = "apps_api"` project that declares an App
+  Space — an Apps API deploy never reads them. Generation and `destroy` now
+  share one native-vs-Bundle predicate (`is_native_durable_project`), and
+  Bundle-managed space deploys (the Agent Bricks backend) keep their
+  generated Bundle files.
+
 - **`apx-agent destroy` tears down Apps API apps deployed into an App Space
   (#1356).** A `backend = "apps_api"` project with `deploy.space` declared no
   longer routes to `databricks bundle destroy` (which does not exist for Apps

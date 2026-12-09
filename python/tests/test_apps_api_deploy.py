@@ -1094,3 +1094,57 @@ def test_keyed_composite_serves_on_its_agent_toml_store(harness: dict[str, Any])
     env = {item["name"]: item["value"] for item in app_yaml["env"]}
     assert env["AGENT_SESSION_STORE"] == "team-sessions"
     assert ("session.grant", "team-sessions", "sp-1", "WRITE", "SERVICE_PRINCIPAL") in harness["state"]["calls"]
+
+
+def test_remove_upload_folder_deletes_only_the_app_folder() -> None:
+    """#1360: exactly ``/Workspace/Users/<user>/apx_deployments/<app>``, recursively."""
+    from apx_agent._apps_api_deploy import remove_upload_folder
+
+    ws = MagicMock()
+    ws.current_user.me.return_value = SimpleNamespace(user_name="user")
+    removed = remove_upload_folder(ws, "proof")
+    assert removed == "/Workspace/Users/user/apx_deployments/proof"
+    ws.workspace.delete.assert_called_once_with(removed, recursive=True)
+
+
+def test_remove_upload_folder_tolerates_a_missing_folder() -> None:
+    from databricks.sdk.errors import NotFound
+
+    from apx_agent._apps_api_deploy import remove_upload_folder
+
+    ws = MagicMock()
+    ws.current_user.me.return_value = SimpleNamespace(user_name="user")
+    ws.workspace.get_status.side_effect = NotFound("gone", error_code="NOT_FOUND")
+    assert remove_upload_folder(ws, "proof") is None
+    ws.workspace.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("app_name", ["", "..", "a/b"])
+def test_remove_upload_folder_refuses_unexpected_app_names(app_name: str) -> None:
+    """The guard refuses anything that is not the one app folder (#1360)."""
+    from apx_agent._apps_api_deploy import remove_upload_folder
+
+    ws = MagicMock()
+    ws.current_user.me.return_value = SimpleNamespace(user_name="user")
+    with pytest.raises(click.ClickException, match="Refusing"):
+        remove_upload_folder(ws, app_name)
+    ws.workspace.delete.assert_not_called()
+
+
+def test_remove_upload_folder_refuses_a_dotdot_user() -> None:
+    from apx_agent._apps_api_deploy import remove_upload_folder
+
+    ws = MagicMock()
+    ws.current_user.me.return_value = SimpleNamespace(user_name="..")
+    with pytest.raises(click.ClickException, match="Refusing"):
+        remove_upload_folder(ws, "proof")
+    ws.workspace.delete.assert_not_called()
+
+
+def test_upload_destination_requires_a_resolvable_user() -> None:
+    from apx_agent._apps_api_deploy import upload_destination
+
+    ws = MagicMock()
+    ws.current_user.me.return_value = SimpleNamespace(user_name="a/b")
+    with pytest.raises(click.ClickException, match="Could not resolve"):
+        upload_destination(ws, "proof")
