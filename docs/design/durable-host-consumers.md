@@ -8,7 +8,9 @@ Native Apps already compile to `DurableAgentServer` (`python -m apx_agent._serve
 This page records which ChatAgent / Responses / AppKit surfaces still have
 callers, so they are not retired until each caller has a proven native
 equivalent. Local recovery tests in `test_durable_recovery.py` are not live
-worker-loss proof.
+worker-loss proof. The full per-surface consumer/contract inventory with
+dispositions is [legacy-surface-inventory.md](legacy-surface-inventory.md)
+(#1376).
 
 `python/tests/test_durable_host_consumers.py` freezes the production import
 set. If you add a ChatAgent caller, update both that test and this page. If
