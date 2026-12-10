@@ -27,6 +27,7 @@
 
 - [running/eval-datasets.md](running/eval-datasets.md) — build Unity Catalog eval datasets from files and labeled traces, score them by name, and record the digest on the run
 - [running/runtime-targets.md](running/runtime-targets.md) — compile targets, compatibility reports, and native durable host limits
+- [design/legacy-surface-inventory.md](design/legacy-surface-inventory.md) — **legacy surface inventory** (#1376): consumers, contracts and dispositions for ChatAgent, the legacy `/invocations` route, dev-UI/production-host coupling, and the (retired) AppKit bridge
 - [running/endpoint-loadtest.md](running/endpoint-loadtest.md) — `agentbricks endpoint loadtest` against a durable `/api/invocations` host
 - [running/agentbricks-cli-changelog.md](running/agentbricks-cli-changelog.md) — changelog for every published `databricks-agentbricks` release
 - [agents/llm-agent.md#running](agents/llm-agent.md#running) — `agent.run()`, `agent.stream()`, `max_iterations` safety cap
