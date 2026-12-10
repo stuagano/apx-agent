@@ -67,6 +67,55 @@ def test_exempt_author_and_label() -> None:
     assert labeled.ok is True
 
 
+GRADED = (
+    "Fixes #12\n\n"
+    "<!-- ticket-discipline:graded -->\n"
+    "## Acceptance criteria (#12)\n"
+    "2 met, 0 not met, 0 not tested\n"
+    "- [x] a test pins the port error: **met** - python/tests/test_cli.py:10\n"
+    "- [x] the doc names the flag: **met** - docs/a.md:3\n\n"
+    "## Test plan\n- [ ] run the suite\n"
+)
+
+
+def test_closing_pr_needs_a_fully_met_graded_checklist() -> None:
+    plain = beads.evaluate_pr("fix apx-om5", "Fixes #12", "cursor/x", [], "octocat")
+    assert plain.ok is False
+    assert "graded acceptance-criteria checklist" in plain.reason
+    assert plain.bead_ids == ["apx-om5"]
+    graded = beads.evaluate_pr("fix apx-om5", GRADED, "cursor/x", [], "octocat")
+    assert graded.ok is True
+    unmet = GRADED.replace("- [x] the doc names the flag", "- [ ] the doc names the flag")
+    result = beads.evaluate_pr("fix apx-om5", unmet, "cursor/x", [], "octocat")
+    assert result.ok is False
+    assert "1 of 2 acceptance criteria are not marked met" in result.reason
+    empty = beads.evaluate_pr("fix apx-om5", "Fixes #12\n\n## Acceptance criteria\nnone\n", "cursor/x", [], "octocat")
+    assert empty.ok is False
+    assert "no - [x] / - [ ] items" in empty.reason
+
+
+def test_marker_alone_starts_the_checklist() -> None:
+    body = "Closes #3\n<!-- ticket-discipline:graded -->\n- [x] done: **met** - a.py:1\n"
+    assert beads.criteria_gap("t", body) == ""
+
+
+def test_refs_exempt_and_bot_prs_skip_the_criteria_gate() -> None:
+    refs = beads.evaluate_pr("fix apx-om5", "Refs #12", "cursor/x", [], "octocat")
+    assert refs.ok is True
+    labeled = beads.evaluate_pr("fix apx-om5", "Fixes #12", "cursor/x", ["beads:exempt"], "octocat")
+    assert labeled.ok is True
+    bot = beads.evaluate_pr("bump", "Fixes #12", "dependabot/uv", [], "dependabot[bot]")
+    assert bot.ok is True
+
+
+def test_issue_criteria_reads_the_criteria_or_verification_section() -> None:
+    form = "### Context\n\nwhy\n\n### Verification\n\nA test shows X.\n- Y holds\n\n### Notes\n\nn/a\n"
+    assert beads.issue_criteria(form) == "A test shows X.\n- Y holds"
+    assert beads.issue_criteria("## Acceptance criteria\n- [ ] one\n- [ ] two\n") == "- [ ] one\n- [ ] two"
+    assert beads.issue_criteria("### Verification\n\n_No response_\n") == ""
+    assert beads.issue_criteria("no sections here") == ""
+
+
 def test_close_still_sees_an_id_on_an_exempt_pr() -> None:
     ids = beads.referenced_bead_ids("chore apx-om5", "", "dependabot/uv")
     assert ids == ["apx-om5"]

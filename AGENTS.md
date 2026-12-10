@@ -103,6 +103,18 @@ beads check fails the PR otherwise. Trivial and bot PRs can opt out with the
 `beads:exempt` label. `dependabot[bot]` and `github-actions[bot]` are exempt
 by author.
 
+Every bead needs acceptance criteria. Create beads with
+`bd create ... --acceptance "<one verifiable behavior per line>"` (or add them
+later with `bd update <id> --acceptance ...`). A bead created from a GitHub
+issue takes its criteria from the issue's "Acceptance criteria" or
+"Verification" section. A pull request that closes an issue (Fixes/Closes/
+Resolves #N) must carry the graded checklist in its body: an "Acceptance
+criteria" section whose items are all `- [x]`, with the evidence on each line.
+The `ticket-discipline` skill produces it (`grade`), and the beads check fails
+the PR without it. A PR that leaves criteria open uses `Refs #N` and the bead
+stays open. `beads:exempt` skips the check. Do not close a bead by hand
+without its criteria met and the graded checklist posted as a bead comment.
+
 Opening a GitHub issue creates its bead and comments the id. Closing that
 issue closes the bead whose external_ref is the issue URL, and reopening the
 issue reopens that bead. A daily sync imports any open issue that sync missed

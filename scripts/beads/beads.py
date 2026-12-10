@@ -60,6 +60,17 @@ _CLOSING_ISSUE = re.compile(
     r":?[ \t]+(?:#(\d+)|https://github\.com/[^/\s]+/[^/\s]+/issues/(\d+))(?![A-Za-z0-9])"
 )
 _TOKEN = re.compile(r"x-access-token:[^@\s]+")
+# A graded checklist in a pull request body: the ticket-discipline marker, or an
+# "Acceptance criteria" heading, followed by `- [x]` / `- [ ]` items.
+GRADED_MARKER = "<!-- ticket-discipline:graded -->"
+_CRITERIA_HEADING = re.compile(r"(?im)^#{1,6}[ \t]*acceptance criteria\b[^\n]*$")
+_HEADING = re.compile(r"(?m)^#{1,6}[ \t]+\S")
+_CHECKBOX = re.compile(r"(?m)^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+\S")
+# Issue sections that hold a ticket's acceptance criteria (GitHub issue forms
+# render each field as a "### Label" heading).
+_ISSUE_CRITERIA = re.compile(
+    r"(?ims)^#{1,6}[ \t]*(?:acceptance criteria|verification)[ \t]*\n+(.*?)(?=^#{1,6}[ \t]+\S|\Z)"
+)
 PUSH_ATTEMPTS = 5
 # (PR number, bead id) pairs where the PR names a bead without finishing it.
 # A merge never closes the bead in its pair, on any path and any window.
@@ -135,6 +146,50 @@ def referenced_bead_ids(title: str, body: str, branch: str) -> list[str]:
     return found
 
 
+def criteria_gap(title: str, body: str) -> str:
+    """Why a pull request that closes an issue lacks a fully met, graded checklist, or "".
+
+    Only a closing PR (Fixes/Closes/Resolves #N) is held to this, because merging
+    it closes the bead. A PR that says Refs #N or Part of leaves the bead open.
+    """
+    if not closing_issue_numbers(f"{title}\n{body}"):
+        return ""
+    start = _CRITERIA_HEADING.search(body)
+    if start is None and GRADED_MARKER in body:
+        start = re.search(re.escape(GRADED_MARKER), body)
+    if start is None:
+        return (
+            "this PR closes an issue, so its body needs the graded acceptance-criteria "
+            "checklist (an 'Acceptance criteria' section of - [x] items, or the "
+            f"{GRADED_MARKER} block from the ticket-discipline skill). If the ticket has "
+            "no criteria, add them to the bead first. To leave work open, use Refs #N "
+            "instead of Fixes/Closes, or add the beads:exempt label"
+        )
+    rest = body[start.end():]
+    nxt = _HEADING.search(rest)
+    section = rest[: nxt.start()] if nxt is not None else rest
+    boxes = _CHECKBOX.findall(section)
+    if not boxes:
+        return "the acceptance-criteria section has no - [x] / - [ ] items to grade"
+    unmet = [box for box in boxes if box == " "]
+    if unmet:
+        return (
+            f"{len(unmet)} of {len(boxes)} acceptance criteria are not marked met. A PR "
+            "that closes an issue must have every criterion met; otherwise use Refs #N "
+            "and leave the bead open"
+        )
+    return ""
+
+
+def issue_criteria(body: str) -> str:
+    """Acceptance criteria text from an issue body's criteria or Verification section."""
+    match = _ISSUE_CRITERIA.search(body)
+    if match is None:
+        return ""
+    text = match.group(1).strip()
+    return "" if text in ("", "_No response_") else text
+
+
 def evaluate_pr(
     title: str,
     body: str,
@@ -154,6 +209,9 @@ def evaluate_pr(
             "or branch (wt/bead/issue/<id>), or add the beads:exempt label",
             [],
         )
+    gap = criteria_gap(title, body)
+    if gap != "":
+        return PrBeadCheck(False, "acceptance criteria not graded: " + gap, bead_ids)
     return PrBeadCheck(True, "referenced " + ", ".join(bead_ids), bead_ids)
 
 
@@ -276,6 +334,9 @@ def create_bead(cwd: Path, title: str, body: str, url: str) -> str:
     ]
     if body == "":
         cmd.append("--allow-empty-description")
+    criteria = issue_criteria(body)
+    if criteria != "":
+        cmd += ["--acceptance", criteria]
     try:
         result = _run(cmd, cwd=cwd, check=True)
     finally:
