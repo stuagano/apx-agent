@@ -110,3 +110,14 @@ The app, session store, experiment, managed runtime database, and diagnostic
 directory were not deleted. Parked app `agent-bricks-stu-dur-1002` was not
 touched. Inbound trace continuation on the native host remains unsupported, so
 this bead stays open.
+
+## Update 2026-12-10
+
+Inbound trace continuation has been ported to the native host (#1380): the
+durable app middleware stashes the request's W3C trace headers per invocation
+and `compile_durable_handlers.invoke` continues them around the turn
+(`apx_agent._durable_agent`), so a first in-process attempt now joins the
+caller's trace. Recovery and cross-process attempts still start a new root
+trace, as this record observed. The SDK behavior noted above
+(`DurableAgentServer._invoke_request`, `runtime.tracing.start_trace`) is
+unchanged.

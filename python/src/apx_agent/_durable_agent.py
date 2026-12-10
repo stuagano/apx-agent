@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Awaitable
@@ -17,6 +18,7 @@ from fastapi import Request
 from ._agents import BaseAgent, GraphAgent, LlmAgent
 from ._compile import compile_to_langgraph
 from ._graph_turn import run_graph_turn
+from ._mlflow_tracing import continue_trace_from_headers
 from ._platform_tools import ClientFor, platform_tool_leaves
 
 logger = logging.getLogger(__name__)
@@ -95,6 +97,40 @@ def build_native_manifest(
 # The current turn's RequestAuthContext. Genie tools are built once at startup,
 # so their identity resolver reads the request from here at call time.
 _REQUEST_AUTH: contextvars.ContextVar[Any] = contextvars.ContextVar("apx_platform_request_auth")
+
+# Inbound W3C trace headers by client invocation id, so a queued turn can
+# continue the caller's trace as /invocations does. The SDK passes the handler
+# no request headers, so the app middleware stashes them here; an attempt that
+# starts in another process (recovery, another replica) finds nothing and
+# begins a new root trace, as before. Entries are single-use and swept by age.
+_INBOUND_TRACE_TTL_SECONDS = 300.0
+_INBOUND_TRACES: dict[str, tuple[float, dict[str, str]]] = {}
+_TRACE_HEADER_NAMES = frozenset({"traceparent", "tracestate"})
+
+
+def note_inbound_trace(invocation_id: str, headers: Any) -> None:
+    """Stash a request's trace-propagation headers for its invocation's turn.
+
+    Only W3C trace headers are kept, never credentials; a request without them
+    stashes nothing.
+    """
+    trace = {k: v for k, v in dict(headers).items() if k.lower() in _TRACE_HEADER_NAMES}
+    if not trace:
+        return
+    now = time.monotonic()
+    for key, (ts, _) in list(_INBOUND_TRACES.items()):
+        if now - ts > _INBOUND_TRACE_TTL_SECONDS:
+            del _INBOUND_TRACES[key]
+    _INBOUND_TRACES[invocation_id] = (now, trace)
+
+
+def _pop_inbound_trace(invocation_id: Any) -> dict[str, str] | None:
+    if not isinstance(invocation_id, str):
+        return None
+    entry = _INBOUND_TRACES.pop(invocation_id, None)
+    if entry is None or time.monotonic() - entry[0] > _INBOUND_TRACE_TTL_SECONDS:
+        return None
+    return entry[1]
 
 
 def platform_client_for(service_ws: Any) -> ClientFor:
@@ -407,17 +443,21 @@ def compile_durable_handlers(
         invocation_token = _NATIVE_INVOCATION.set(
             {"id": getattr(context, "invocation_id", None), "sender": getattr(agent, "_name", None), "calls": {},
              "emit": emit_native if can_emit else None})
+        # Continue the caller's trace around the turn, as /invocations does;
+        # headerless requests and cross-process attempts start a new root, as before.
+        trace_headers = _pop_inbound_trace(getattr(context, "invocation_id", None))
         try:
             platform = dict(static)
             if project_root is not None and refs:
                 from ._platform_tools import request_platform_tools
 
                 platform.update(await request_platform_tools(project_root, client_for, request_ids))
-            result = await asyncio.to_thread(
-                execute, value, context, auth,
-                emit_message if can_emit and not report.streaming_buffered else None,
-                platform,
-            )
+            with continue_trace_from_headers(trace_headers or {}):
+                result = await asyncio.to_thread(
+                    execute, value, context, auth,
+                    emit_message if can_emit and not report.streaming_buffered else None,
+                    platform,
+                )
         finally:
             _REQUEST_AUTH.reset(token)
             _NATIVE_INVOCATION.reset(invocation_token)
@@ -548,6 +588,9 @@ def compile_to_durable_agent_server(
         except (ValueError, ValidationError):
             # Preserve the SDK/FastAPI's envelope validation response.
             return await call_next(request)
+        # The SDK persists no request headers; stash the trace context for the
+        # queued turn, keyed by the same client id the handler context carries.
+        note_inbound_trace(str(body.id), request.headers)
         auth = None
         try:
             if policy.requires_user:
