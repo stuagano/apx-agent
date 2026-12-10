@@ -277,8 +277,8 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             "_cast_numerics(row) to cast numeric strings. "
             "Use f-strings for SQL. Always check `if rows and 'error' in rows[0]` before returning. "
             "Match the naming and style of the existing tools. "
-            "IMPORTANT: use ONLY the exact table names and column names listed in 'Available tables' below — "
-            "do not invent or guess names. "
+            "Use ONLY the exact table names and column names listed in 'Available tables' below — "
+            "invented table or column names produce SQL that fails. "
             "Output ONLY valid JSON — no markdown fences, no explanation."
         )
         user_content = f"Agent instructions:\n{ctx.config.instructions}\n\n"

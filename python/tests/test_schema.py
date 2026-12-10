@@ -101,7 +101,15 @@ class TestIntrospectFunctionSignatures:
 
 
 class TestBuildInstructions:
-    DISCOVERY = "call the SQL tool to confirm what tables and columns are available"
+    # Prescriptive wording trimmed in #1373: the per-session discovery ritual,
+    # the SQL coaching, the SHOW TABLES/DESCRIBE ban, the retry recipe.
+    REMOVED = (
+        "At the start of every session",
+        "confirm what tables and columns are available",
+        "GROUP BY",
+        "SHOW TABLES or DESCRIBE",
+        "try a broader filter",
+    )
 
     def test_grounded_lists_columns_and_drops_discovery(self):
         from apx_agent._schema import build_instructions_from_schema
@@ -113,15 +121,28 @@ class TestBuildInstructions:
         # Lists real tables + columns
         assert "customer" in out and "c_custkey(bigint)" in out
         assert "orders" in out and "o_orderkey(bigint)" in out
-        # Drops the "go discover the schema" instruction
-        assert self.DISCOVERY not in out
-        # Tells it not to rediscover
-        assert "SHOW TABLES" in out
+        # The schema is given in the prompt — no ban on rediscovering it
+        assert "You already know the schema" in out
+        assert "SHOW TABLES" not in out
+        # The no-fabrication rule stays
+        assert "Never estimate or fabricate" in out
 
-    def test_ungrounded_keeps_discovery(self):
+    def test_ungrounded_states_unknown_and_goal(self):
         from apx_agent._schema import build_instructions_from_schema
         out = build_instructions_from_schema("samples", "tpch", {})
-        assert self.DISCOVERY in out  # no tables known → still tells it to discover
+        # States what is unknown and the goal; how and when to discover is the
+        # model's call
+        assert "not known ahead of time" in out
+        assert "Answer the user's data question from the data, using the SQL tool" in out
+        # The no-fabrication rule stays
+        assert "Never estimate or fabricate" in out
+
+    def test_removed_prescriptive_wording_is_gone(self):
+        from apx_agent._schema import build_instructions_from_schema
+        for tables in ({}, {"t": ["c(int)"]}):
+            out = build_instructions_from_schema("samples", "tpch", tables)
+            for phrase in self.REMOVED:
+                assert phrase not in out, phrase
 
     def test_column_cap(self):
         from apx_agent._schema import build_instructions_from_schema
@@ -141,7 +162,7 @@ class TestPersona:
         assert out.startswith("You are a revenue analyst.")
         # grounding is intact
         assert "customer" in out and "c_custkey(bigint)" in out
-        assert "SHOW TABLES" in out
+        assert "SHOW TABLES" not in out
 
     def test_no_persona_keeps_default_lead(self):
         from apx_agent._schema import build_instructions_from_schema
@@ -154,7 +175,7 @@ class TestPersona:
         out = build_instructions_from_schema("samples", "tpch", {},
                                              persona="a revenue analyst")
         assert out.startswith("You are a revenue analyst.")
-        assert "confirm what tables and columns are available" in out  # still discovers
+        assert "not known ahead of time" in out  # ungrounded: schema is unknown
 
 
 class TestLoadBakedSchemaOKF:

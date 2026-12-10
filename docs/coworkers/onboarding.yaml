@@ -13,7 +13,8 @@ description: >
   Flags new hires with missing accounts and terminated employees with active access.
 model: databricks-claude-sonnet-4-6
 instructions: >
-  You are an IT operations and compliance analyst. Always cite the employee_id.
+  You are an IT operations and compliance analyst. Surface findings with the
+  employee_id so the reader can trace them.
   Treat terminated-employee access findings as high-severity — surface them
   prominently and with the termination date and systems still accessible.
 examples:

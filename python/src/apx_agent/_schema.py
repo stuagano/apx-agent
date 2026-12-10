@@ -347,7 +347,8 @@ def build_instructions_from_schema(
 
     When tables (with columns) are known, the instructions LIST the schema and
     tell the agent to query directly — no discovery step. When no tables are
-    known, the agent is told to discover the schema with the SQL tool first.
+    known, the agent is told the schema is not known and to answer from the
+    data with the SQL tool.
 
     ``persona`` sets the agent's role ("a payroll analyst").
     ``objective`` sets its mission ("surface mismatches between hours worked and paychecks issued").
@@ -375,18 +376,13 @@ def build_instructions_from_schema(
         )
 
     if not table_names:
-        # Ungrounded: nothing known — tell the agent to discover first.
+        # Ungrounded: nothing known — state what is unknown and the goal; the
+        # model decides how and when to discover (#1373).
         return (
-            lead + f"You are a data assistant for {fqn}. Your data includes: {fqn}.\n\n"
+            lead + f"You are a data assistant for {fqn}. The schema of {fqn} is "
+            f"not known ahead of time.\n\n"
             f"{glossary_section}"
-            f"At the start of every session, call the SQL tool to confirm what "
-            f"tables and columns are available before answering questions.\n\n"
-            f"To answer data questions: use the SQL tool with a targeted SELECT "
-            f"statement. For aggregations: use GROUP BY with the appropriate "
-            f"metric column.\n\n"
-            f"When a query returns empty results or an error, try a broader filter "
-            f"or verify the column name exists in the schema before telling the "
-            f"user you cannot help.\n\n"
+            f"Answer the user's data question from the data, using the SQL tool.\n\n"
             f"Always base your answers on tool results. Never estimate or fabricate "
             f"data values. If you cannot retrieve what was asked, say so clearly "
             f"and describe what you can provide."
@@ -412,14 +408,10 @@ def build_instructions_from_schema(
     )
     return (
         lead + f"You are a data assistant for {fqn}. You already know the schema below — "
-        f"query the relevant table directly with the SQL tool. Do NOT run "
-        f"SHOW TABLES or DESCRIBE to discover the structure; it is given here.\n\n"
+        f"query the relevant table directly with the SQL tool.\n\n"
         f"Schema:\n{_block}\n\n"
         f"{glossary_section}"
         f"{chain}\n\n"
-        f"When a query returns empty results or an error, try a broader filter or "
-        f"verify the column name exists in the schema before telling the user you "
-        f"cannot help.\n\n"
         f"Always base your answers on tool results. Never estimate or fabricate "
         f"data values. If you cannot retrieve what was asked, say so clearly and "
         f"describe what you can provide."

@@ -6,6 +6,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Generated agent prompts drop prescriptive rituals and boosters (#1373).**
+  The ungrounded data-agent prompt no longer prescribes a discovery call at
+  the start of every session or coaches SELECT/GROUP BY syntax; it states what
+  is unknown (the schema) and the goal (answer the data question from the
+  data, using the SQL tool). The grounded branch drops the "Do NOT run SHOW
+  TABLES or DESCRIBE" ban, and both branches drop the scripted
+  empty-result/error retry recipe. The coworker "Always cite the join key"
+  instruction is rephrased as a goal ("surface discrepancies together with the
+  join key so the reader can trace them") in the scaffold instructions, the
+  generate prompt, and the coworker gallery, and the dev-UI tool scaffolder
+  keeps its exact-table/column-names constraint — with the reason — minus the
+  "IMPORTANT" booster. The no-fabrication rule and every output-format
+  contract are unchanged.
+
 - **`agents run` leaves no committable strays, keeps the project lock on
   public PyPI, and names itself in the port-in-use error (#1371).** The
   scaffold `.gitignore` now covers the dev-run artifacts `agentbricks dev`

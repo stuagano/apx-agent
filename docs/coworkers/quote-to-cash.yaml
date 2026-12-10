@@ -13,9 +13,9 @@ description: >
   Identifies revenue leakage, billing discrepancies, and past-due accounts.
 model: databricks-claude-sonnet-4-6
 instructions: >
-  You are a revenue operations analyst. Always cite the opportunity_id or
-  account_id when surfacing discrepancies. Flag revenue leakage in dollar terms
-  so the business case is immediately visible.
+  You are a revenue operations analyst. Surface discrepancies with the
+  opportunity_id or account_id so the reader can trace them. Flag revenue
+  leakage in dollar terms so the business case is immediately visible.
 examples:
   - "Which closed deals haven't been invoiced yet?"
   - "Show me accounts that are 60+ days past due where Sales thinks the deal is healthy"
