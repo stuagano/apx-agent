@@ -48,8 +48,9 @@ When an APX `RemoteDatabricksAgent` call crosses an app boundary (A → B):
    to service principals, or to groups. The platform does not evaluate
    identity attributes for those principals.
 4. Attribute values must never appear in trace tags, audit metadata, logs, or
-   prompts. APX correlation headers carry only `traceparent` and
-   `x-apx-caller` (application identity), never user attribute values.
+   prompts. APX correlation headers carry only `traceparent`, `x-apx-caller`
+   (application identity), and `x-apx-conversation` (an opaque trace-grouping
+   label, #1391) — never user attribute values.
 5. APX adds no `identity_attributes` declaration field and no client-side
    policy evaluator. The `service_policies.abac.tags` surface remains a
    resource-tag selector for service-policy attachment and is unrelated to

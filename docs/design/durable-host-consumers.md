@@ -154,8 +154,10 @@ completed**. `search_traces` filtered on `tags.\`apx.invocation.id\`` returned
 `traceparent` trace id `8f50350ad56a5b042a0ce02fdad9ede8` is neither of those.
 `stamp_invocation_correlation` (`apx_agent._audit`) runs inside
 `safe_span("graph.invoke")` in `apx_agent._graph_turn`.
-`continue_trace_from_headers` (`apx_agent._mlflow_tracing`) is called from the
-compatibility host `_invocations._inbound_request_span`.
+`continue_trace_from_headers` (`apx_agent._mlflow_tracing`) was called from the
+compatibility host `_invocations._inbound_request_span` at the time of that
+run; `/invocations` stopped in #1388 and A2A — the last caller — in #1391, so
+only the deprecated ResponsesAgent host calls it now.
 `DurableAgentServer._invoke_request` does not call it. `MlflowClient.get_trace`
 and `agentbricks tracing get` reported missing span data, so the join is the
 trace-tag record. The full sanitized run is

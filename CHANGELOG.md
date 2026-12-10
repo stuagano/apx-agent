@@ -6,6 +6,32 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **One conversation id travels across agent hops so MLflow groups a whole
+  multi-agent conversation (#1391).** Outbound agent-to-agent calls — both
+  remote host types in `_remote.py` (SDK, direct HTTP, the durable contract
+  and the streaming paths) and native child invocations in
+  `_native_remote.py` — now send `x-apx-conversation`: the inbound
+  conversation id when the calling hop received a valid one, else the calling
+  hop's own local session id, so the first hop of a conversation originates
+  the id. Inbound hosts (the native DurableAgentServer host,
+  `POST /invocations`, and A2A) accept only a short opaque token (ASCII
+  letters, digits and `-_.:`, 1–128 characters; anything else is ignored,
+  never an error, never truncated) and stamp it as the `mlflow.trace.session`
+  metadata on their own root trace — on the native host after the graph run,
+  so it survives LangGraph autolog overwriting the value with the checkpoint
+  thread id mid-turn. With no valid header each host falls back to its local
+  session id, unchanged. The id is trace metadata only: never a thread id,
+  checkpoint key, store key, or auth input. **A2A turns are now local root
+  traces** like every other host: A2A no longer continues the inbound trace
+  (#443) — the hosting proxy injects/rewrites `traceparent` and full-trace
+  export drops any span with a remote parent, so a continued A2A hop never
+  exported at all. A valid, sampled inbound `traceparent` is recorded on the
+  A2A turn's root trace (`apx.outbound.trace_id` tag, `apx.traceparent`
+  attribute, gated by `sampled_traceparent` from #1386) exactly as on
+  `/invocations`; correlation across hops is by trace id and the shared
+  conversation session, never shared parentage. The deprecated ResponsesAgent
+  host is unchanged.
+
 - **The legacy `POST /invocations` route exports one root trace per turn and
   records a sampled inbound `traceparent` on it (#1388).** The route no longer
   continues the inbound trace: the hosting proxy injects a `traceparent` on

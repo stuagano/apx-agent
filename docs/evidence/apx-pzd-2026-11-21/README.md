@@ -134,4 +134,9 @@ the same pattern (#1388): its turns are local root traces that always export,
 recording a sampled inbound `traceparent` (`apx.outbound.trace_id` tag,
 `apx.traceparent` attribute) instead of continuing it — so the description
 above of `_invocations._inbound_request_span` as the compatibility host's
-continuation point now applies only to A2A (#443).
+continuation point now applies only to A2A (#443). Later the same day A2A
+dropped that continuation too (#1391): its turns are local root traces with
+the same sampled-`traceparent` recording as `/invocations`, and a validated
+`x-apx-conversation` header is stamped as every host's
+`mlflow.trace.session` (fallback: the turn's local session id), so a whole
+multi-agent conversation groups under one session value.

@@ -45,27 +45,33 @@ If no experiment is set, MLflow uses its currently-active experiment. See [Evalu
 
 ## Distributed tracing across apps
 
-When a logical leaf is bound to another application, APX injects the active
-MLflow tracing context into the outbound request. The receiving
-`/invocations`, `/responses`, or A2A `message/send` handler continues that
-context before it creates the request span and runs the declared root. Direct
-`CompiledResponsesAgent` calls use the AgentServer request-header context in
-the same way.
+When a logical leaf is bound to another application, APX sends trace
+correlation headers on the outbound request: `traceparent` (W3C, derived from
+the caller's active span), `x-apx-caller` (the calling app's name), and
+`x-apx-conversation` (#1391 — the caller's conversation id: the inbound one if
+this hop received a valid header, else its local session id).
 
-The result is real trace lineage: the receiver request span shares the caller's
-trace ID and is parented to the active caller graph span. LangGraph may place
-compiled graph or node spans between the caller ingress and the receiver; that
-intermediate ancestry is part of the trace rather than a tag-only join.
+The receiving `/invocations` or A2A `message/send` handler — like the native
+host (#1384) — does not continue that context: the hosting proxy injects and
+rewrites `traceparent`, and full-trace export drops any span with a remote
+parent, so a continued turn would never export. Each turn is its own local
+root trace (#1388, and A2A since #1391). When the inbound `traceparent` is
+valid and sampled, the receiver records it on that root trace — the
+`apx.outbound.trace_id` tag (the caller's trace id; the caller stamps the same
+tag with the same value) and the `apx.traceparent` span attribute — so the two
+traces join on one tag equality. A validated `x-apx-conversation` header is
+stamped as the trace's `mlflow.trace.session` metadata, falling back to the
+turn's local session id, so MLflow's session grouping shows a whole
+multi-agent conversation in one place.
 
-Streaming handlers keep the continued context active for the body iterator's
-lifetime, so spans created during later events remain descendants of the
-inbound request span.
+Streaming handlers keep the local request span open for the body iterator's
+lifetime, so spans created during later events remain descendants of it.
 
 Propagation and storage are separate concerns. Independently deployed
 applications must all write to the same governed MLflow experiment or trace
-location for the complete cross-app tree to persist as one inspectable trace.
-If the applications write to different destinations, the propagated trace ID
-does not move or merge the stored records afterward.
+location for both sides' traces to be inspectable together (and joinable by
+the tag above). If the applications write to different destinations, the
+recorded trace id does not move or merge the stored records afterward.
 
 Configure the shared destination on every participating application, for
 example:

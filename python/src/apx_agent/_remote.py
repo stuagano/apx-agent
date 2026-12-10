@@ -817,9 +817,12 @@ class RemoteDatabricksAgent(BaseAgent):
 
         ``traceparent`` (W3C — derived from the caller's active span when one
         exists) plus ``x-apx-caller`` (this app's own name, when known from
-        the Databricks Apps runtime env). These carry correlation identity,
-        NOT credentials, so they are sent regardless of the trusted-origin
-        credential gating in ``_obo_headers``.
+        the Databricks Apps runtime env) plus ``x-apx-conversation`` (#1391 —
+        this turn's conversation id: the inbound one if this hop received a
+        valid header, else the local session id, so the first hop originates
+        it). These carry correlation identity, NOT credentials, so they are
+        sent regardless of the trusted-origin credential gating in
+        ``_obo_headers``.
 
         Also stamps ``apx.outbound.trace_id`` on the CALLER's active trace —
         A's trace records the id it sent, B's trace records the id it
@@ -827,16 +830,20 @@ class RemoteDatabricksAgent(BaseAgent):
         """
         from ._audit import (
             CALLER_HEADER,
+            CONVERSATION_HEADER,
             TRACEPARENT_HEADER,
             build_traceparent,
             stamp_outbound_trace_id,
         )
-        from ._mlflow_tracing import inject_tracing_headers
+        from ._mlflow_tracing import current_conversation_id, inject_tracing_headers
 
         headers = {TRACEPARENT_HEADER: build_traceparent()}
         caller = os.environ.get("DATABRICKS_APP_NAME")
         if caller:
             headers[CALLER_HEADER] = caller
+        conversation = current_conversation_id()
+        if conversation:
+            headers[CONVERSATION_HEADER] = conversation
         inject_tracing_headers(headers)
         stamp_outbound_trace_id(headers[TRACEPARENT_HEADER])
         return headers

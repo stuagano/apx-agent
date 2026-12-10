@@ -16,8 +16,10 @@ from typing import TYPE_CHECKING, Any, Callable, Awaitable
 from fastapi import Request
 
 from ._agents import BaseAgent, GraphAgent, LlmAgent
+from ._audit import CONVERSATION_HEADER, valid_conversation_id
 from ._compile import compile_to_langgraph
 from ._graph_turn import run_graph_turn
+from ._mlflow_tracing import set_active_conversation
 from ._platform_tools import ClientFor, platform_tool_leaves
 
 logger = logging.getLogger(__name__)
@@ -106,14 +108,16 @@ _REQUEST_AUTH: contextvars.ContextVar[Any] = contextvars.ContextVar("apx_platfor
 # begins a new root trace, as before. Entries are single-use and swept by age.
 _INBOUND_TRACE_TTL_SECONDS = 300.0
 _INBOUND_TRACES: dict[str, tuple[float, dict[str, str]]] = {}
-_TRACE_HEADER_NAMES = frozenset({"traceparent", "tracestate"})
+# W3C trace context plus the cross-hop conversation id (#1391) — correlation
+# identity only, never credentials.
+_TRACE_HEADER_NAMES = frozenset({"traceparent", "tracestate", CONVERSATION_HEADER})
 
 
 def note_inbound_trace(invocation_id: str, headers: Any) -> None:
-    """Stash a request's trace-propagation headers for its invocation's turn.
+    """Stash a request's trace-correlation headers for its invocation's turn.
 
-    Only W3C trace headers are kept, never credentials; a request without them
-    stashes nothing.
+    Only W3C trace headers and the cross-hop conversation id (#1391) are
+    kept, never credentials; a request without them stashes nothing.
     """
     trace = {k: v for k, v in dict(headers).items() if k.lower() in _TRACE_HEADER_NAMES}
     if not trace:
@@ -393,6 +397,17 @@ def compile_durable_handlers(
         input_messages = [HumanMessage(content=m["content"]) for m in messages]
         if parts is not None:
             input_messages.append(HumanMessage(content="Declared domain input", additional_kwargs={"apx_data_parts": parts}))
+        # Recorded on the turn's root span, never continued (#1384); a
+        # cross-process attempt finds nothing and starts a new root.
+        inbound_trace_headers = _pop_inbound_trace(getattr(context, "invocation_id", None))
+        # The conversation id groups the whole multi-agent conversation in
+        # MLflow (#1391): the caller's when a valid one arrived, else this
+        # turn's own session. Trace metadata only — never a thread id,
+        # checkpoint key, store key, or auth input.
+        set_active_conversation(
+            valid_conversation_id((inbound_trace_headers or {}).get(CONVERSATION_HEADER))
+            or context.session_id
+        )
         turn = run_graph_turn(
             graph, agent, input_messages,
             config=config, resume=resume, read_interrupt=_pending,
@@ -400,9 +415,7 @@ def compile_durable_handlers(
             invocation_id=context.invocation_id if recovery else None,
             recovery=recovering,
             domain_input=domain_input,
-            # Recorded on the turn's root span, never continued (#1384); a
-            # cross-process attempt finds nothing and starts a new root.
-            inbound_trace_headers=_pop_inbound_trace(getattr(context, "invocation_id", None)),
+            inbound_trace_headers=inbound_trace_headers,
         )
         if state_thread is not None and turn.approval_required is None:
             from ._composite_session import save_session_state

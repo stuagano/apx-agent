@@ -103,12 +103,19 @@ async def invoke_native_leaf(agent: Any, binding: _RemoteLeafBinding, state: dic
             "input": {"messages": messages, "apx_data_parts": [part], "correlation": correlation}}
     path = f"{binding.card_url.rstrip('/')}/api/invocations"
     child_url = f"{path}/{child_id}"
+    # The cross-hop conversation id (#1391) — correlation identity, not a
+    # credential; the child stamps it as its trace session.
+    from ._audit import CONVERSATION_HEADER
+    from ._mlflow_tracing import current_conversation_id
+
+    conversation = current_conversation_id()
+    post_headers = {**headers, CONVERSATION_HEADER: conversation} if conversation else headers
 
     async def request() -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=binding.timeout_s, follow_redirects=False) as client:
             if scope["emit"] is not None:
                 scope["emit"]({"type": "agent.child.requested", "id": child_id, "correlation": correlation})
-            response = await client.post(path, json=body, headers=headers)
+            response = await client.post(path, json=body, headers=post_headers)
             response.raise_for_status()
             accepted = response.json()
             if not isinstance(accepted, dict) or accepted.get("id") != child_id:
