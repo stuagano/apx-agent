@@ -6,6 +6,24 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **The legacy `POST /invocations` route exports one root trace per turn and
+  records a sampled inbound `traceparent` on it (#1388).** The route no longer
+  continues the inbound trace: the hosting proxy injects a `traceparent` on
+  header-less requests and rewrites the parent span id on requests that carry
+  one, and full-trace export drops any span with a remote parent — so a
+  continued turn exported nothing at all, the same regression #1384 fixed on
+  the native host. Every turn is now a local root trace — sampled header,
+  unsampled header, malformed header, or no header alike. A valid, sampled
+  `traceparent` is recorded on that root trace exactly as on the native host —
+  the `apx.outbound.trace_id` trace tag (the caller's trace id) and the
+  `apx.traceparent` span attribute (the raw header), via the same
+  `stamp_caller_correlation` gated by `sampled_traceparent` (#1386) — so
+  correlation is by trace id plus the recorded attributes, never shared
+  parentage. An unsampled, malformed or missing header records nothing. A2A
+  keeps its documented shared-trace continuation (#443); it has the same
+  export exposure behind the proxy. The deprecated ResponsesAgent host is
+  unchanged.
+
 - **The native DurableAgentServer host exports one root trace per turn and
   records inbound trace context on it (#1380, #1384, #1386).** A caller that
   sends a sampled W3C `traceparent` to `POST /api/invocations` gets it stamped

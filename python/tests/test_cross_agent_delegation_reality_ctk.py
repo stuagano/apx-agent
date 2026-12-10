@@ -610,14 +610,21 @@ def test_structured_schema_propagates_and_args_cross_the_wire(
 def test_cross_agent_traces_join_on_one_tag(
     two_agents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """REALITY (#443): during a real A→B delegation, A's trace is tagged with
-    the trace-id it SENT and B's trace with the trace-id it RECEIVED — and
-    they are the same value under the same tag (apx.outbound.trace_id), so
-    the two traces join on one tag equality. B also learns WHO called
-    (apx.caller) and keeps the raw traceparent for debugging."""
+    """REALITY (#443, #1388): during a real A→B delegation, A's trace is
+    tagged with the trace-id it SENT and B's trace with the trace-id it
+    RECEIVED — and they are the same value under the same tag
+    (apx.outbound.trace_id), so the two traces join on one tag equality.
+    Both sides are LOCAL ROOT traces: ``/invocations`` turns no longer
+    continue the inbound trace (#1388) — the hosting proxy injects/rewrites
+    ``traceparent`` and full-trace export drops remote-parented spans — so
+    correlation is by trace id plus the recorded attributes, never shared
+    parentage. B also learns WHO called (apx.caller) and keeps the raw
+    traceparent for debugging."""
+    import uuid
+
     import mlflow
 
-    from apx_agent import _audit, inject_tracing_headers
+    from apx_agent import _audit
 
     _, client_a = two_agents
     # A knows its own name from the Apps runtime env — that's what crosses
@@ -626,102 +633,65 @@ def test_cross_agent_traces_join_on_one_tag(
     # via the documented service-principal escape hatch.
     monkeypatch.setenv("DATABRICKS_APP_NAME", "agent-a")
     monkeypatch.setenv("APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK", "true")
+    # Synchronous export so the read-back needs no flush:
+    # search_traces(flush=True) / flush_trace_async_logging join MLflow's
+    # process-wide async export queue and hang xdist workers.
+    monkeypatch.setenv("MLFLOW_ENABLE_ASYNC_TRACE_LOGGING", "false")
+    mlflow.tracing.reset()
 
     tag_calls: list[dict[str, str]] = []
     monkeypatch.setattr(
         _audit, "set_trace_tags", lambda tags: tag_calls.append(dict(tags))
     )
 
-    from mlflow.tracing.trace_manager import InMemoryTraceManager
+    sender_traceparent = f"00-{uuid.uuid4().hex}-{uuid.uuid4().hex[:16]}-01"
+    resp = client_a.post(
+        "/invocations",
+        json={"messages": [{"role": "user", "content": "What is the secret word?"}]},
+        headers={"traceparent": sender_traceparent},
+    )
+    assert resp.status_code == 200, resp.text
+    assert SENTINEL in _final_texts(resp.json())  # the delegation really ran
 
-    # Keep the export barrier open after the POST so A/B child spans stay in
-    # InMemoryTraceManager. search_traces(flush=True) / flush_trace_async_logging
-    # join MLflow's process-wide async export queue and hang xdist workers.
-    # Snapshot at root-span-end is too early: that fires when external-sender
-    # closes, before A/B children exist.
-    with mlflow.start_span("external-sender") as sender:
-        export_barrier = mlflow.start_span_no_context(
-            "receiver-export-barrier", parent_span=sender
-        )
-        headers = inject_tracing_headers({})
-    try:
-        resp = client_a.post(
-            "/invocations",
-            json={
-                "messages": [
-                    {"role": "user", "content": "What is the secret word?"}
-                ]
-            },
-            headers=headers,
-        )
-        assert resp.status_code == 200, resp.text
-        assert SENTINEL in _final_texts(resp.json())  # the delegation really ran
+    from apx_agent._mlflow_tracing import search_traces_for_experiment
 
-        deadline = time.monotonic() + 4.0
-        observed: list[dict[str, Any]] = []
-        trace = None
+    def _exported_root_trace(agent_name: str) -> Any:
+        deadline = time.monotonic() + 8.0
         while True:
-            tm = InMemoryTraceManager.get_instance()
-            with tm.get_trace(sender.trace_id) as live:
-                if live is not None:
-                    snapshot = live.to_mlflow_trace()
-                    observed = [
-                        {
-                            "name": span.name,
-                            "parent_id": span.parent_id,
-                            "agent_name": (span.attributes or {}).get(
-                                "apx.agent.name"
-                            ),
-                        }
-                        for span in snapshot.data.spans
-                    ]
-                    if any(
-                        item["name"] == "POST /invocations"
-                        and item["agent_name"] == "agent-a"
-                        for item in observed
-                    ) and any(
-                        item["name"] == "POST /invocations"
-                        and item["agent_name"] == "agent-b"
-                        for item in observed
-                    ):
-                        trace = snapshot
-                        break
+            for trace in search_traces_for_experiment(
+                "cross-agent-parentage-reality", return_type="list"
+            ):
+                roots = [s for s in trace.data.spans if s.parent_id is None]
+                if [s.name for s in roots] == ["POST /invocations"] and (
+                    roots[0].attributes or {}
+                ).get("apx.agent.name") == agent_name:
+                    return trace
             if time.monotonic() >= deadline:
                 raise AssertionError(
-                    "cross-agent live trace never contained A/B request "
-                    f"spans; observed={observed!r}"
+                    f"no exported root trace for {agent_name} after 8.0s"
                 )
             time.sleep(0.05)
-    finally:
-        export_barrier.end()
-    assert trace is not None
 
-    spans = trace.data.spans
-    caller_request = next(
+    trace_a = _exported_root_trace("agent-a")
+    root_a = next(s for s in trace_a.data.spans if s.parent_id is None)
+
+    # #1388: A's /invocations turn is its own exported root trace — the
+    # external sender's trace context is recorded, never continued.
+    # The sampled external header is stamped on A's root (#1386 gating).
+    assert (root_a.attributes or {})["apx.traceparent"] == sender_traceparent
+
+    # B's request span: in-process the ASGI transport propagates the otel
+    # context via contextvars, so B's span lands in A's exported trace with a
+    # LOCAL parent (export keeps it). Across processes — where the proxy
+    # rewrites traceparent — B's turn is its own root trace instead
+    # (test_invocations_tracing.py proves that path). Either way the join is
+    # the tag, never the parentage.
+    span_b = next(
         s
-        for s in spans
-        if s.name == "POST /invocations"
-        and (s.attributes or {}).get("apx.agent.name") == "agent-a"
-    )
-    assert caller_request.parent_id == sender.span_id
-    remote_request = next(
-        s
-        for s in spans
+        for s in trace_a.data.spans
         if s.name == "POST /invocations"
         and (s.attributes or {}).get("apx.agent.name") == "agent-b"
     )
-    by_id = {span.span_id: span for span in spans}
-    assert (remote_request.attributes or {})["apx.traceparent"].split("-")[
-        2
-    ] == remote_request.parent_id
-    parent = by_id[remote_request.parent_id]
-    ancestor_ids: list[str] = []
-    while parent is not None:
-        ancestor_ids.append(parent.span_id)
-        if parent.span_id == caller_request.span_id:
-            break
-        parent = by_id.get(parent.parent_id)
-    assert caller_request.span_id in ancestor_ids
 
     # Caller side (A): stamped when the delegate fired — trace-id only.
     caller_stamps = [
@@ -742,3 +712,13 @@ def test_cross_agent_traces_join_on_one_tag(
     assert f"-{sent}-" in received["apx.traceparent"]
     # …and B knows who called.
     assert received["apx.caller"] == "agent-a"
+
+    # The exported trace carries the join end to end: A's delegate injects
+    # from A's own active span, so the sent trace id IS A's root trace id,
+    # and B's recorded traceparent names the same trace id and the
+    # delegate-side parent span. (Trace tags are intercepted above, so the
+    # tag reality is the tag_calls assertions, not the exported info.tags.)
+    assert sent == trace_a.info.trace_id.removeprefix("tr-")
+    traceparent_b = (span_b.attributes or {})["apx.traceparent"]
+    assert traceparent_b.split("-")[1] == sent
+    assert traceparent_b.split("-")[2] == span_b.parent_id
