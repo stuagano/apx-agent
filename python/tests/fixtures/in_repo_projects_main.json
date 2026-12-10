@@ -341,7 +341,7 @@
  "python/hello-world": {
   "description": "An apx-agent on Databricks Apps.",
   "examples": [],
-  "instructions_sha256": "a01b5bc2ca178e171955ce342ce4cd3a53bb3c736ce76ae0dfb879b58d6956d1",
+  "instructions_sha256": "e9e81c85e44d677858f7536141427ecf08ca78862bcfc12931640716777f0327",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,
@@ -365,7 +365,7 @@
    "Show me a few sample rows from the data you can access",
    "What questions can you answer?"
   ],
-  "instructions_sha256": "01dc05499efc3a1fd11c5985b8f350d6bfa5b919e42c962076840f01bdee86fc",
+  "instructions_sha256": "98fb131018da16ff9e772d5ef502e80fa42729a9a88291d2db2c93e929ab3d09",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,
@@ -389,7 +389,7 @@
    "Show me a few sample rows from the data you can access",
    "What questions can you answer?"
   ],
-  "instructions_sha256": "454215b78c9b41c276670ed1c40e905b9b001581b288239720cde7b0d2a2a88f",
+  "instructions_sha256": "77d1eb959745ca02dc58bce64987dbdd4747a1eeb4a299cf2c502ae28a266784",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,
@@ -413,7 +413,7 @@
    "Show me a few sample rows from the data you can access",
    "What questions can you answer?"
   ],
-  "instructions_sha256": "ee428e62b7486df9b9febd6b1fb88243ca0b280273e290296aea3f641f16e4b0",
+  "instructions_sha256": "9fb82bcbb77c19a3a1e477327cc9404bdfa47b7a8e46cadb1b7e5ce17a80c5ef",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,
@@ -461,7 +461,7 @@
    "Show me a few sample rows from the data you can access",
    "What questions can you answer?"
   ],
-  "instructions_sha256": "72976b01f77b809c50d48f6c4040202f11333d71476d7e3b3c7275b9123f11ed",
+  "instructions_sha256": "464c7d0141cd143ac2c9a37e3897bd0718e606369e33fb8456e3bbf15d96b737",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,
@@ -485,7 +485,7 @@
    "Show me a few sample rows from the data you can access",
    "What questions can you answer?"
   ],
-  "instructions_sha256": "bc6108780d420a214b708561c081f48b8ab03bdc110b693b1cfa31d665010526",
+  "instructions_sha256": "5e93202148610f8419c456ecbfbc2ddeb63680a1de13e5ab9fea14b6245023b7",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,
@@ -509,7 +509,7 @@
    "Show me a few sample rows from the data you can access",
    "What questions can you answer?"
   ],
-  "instructions_sha256": "098c4797dc3677b111270296588281e4414a57ff6208511d9c75afc39d6262f3",
+  "instructions_sha256": "c2d7afa0f5381f0f1ccecb65ff6ec983dd514a14868d3f204efa2336a6dfed57",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,
@@ -533,7 +533,7 @@
    "Show me a few sample rows from the data you can access",
    "What questions can you answer?"
   ],
-  "instructions_sha256": "6b8c378daa84f00f22718a0fb2899ca9b5c49091650fca3929c5cdfda195de52",
+  "instructions_sha256": "48910a89f1da4cc9ff469258a0322b7d02b341d5a444a61661df8edec62e724b",
   "knowledge": null,
   "max_iterations": 10,
   "memory": null,

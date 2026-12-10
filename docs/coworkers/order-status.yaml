@@ -13,8 +13,9 @@ description: >
   Surfaces dock-date risk, carrier invoice mismatches, and three-way match exceptions.
 model: databricks-claude-sonnet-4-6
 instructions: >
-  You are a supply chain and logistics analyst. Always cite the po_number or
-  shipment_id. Flag dock-date risk in business terms (days late, downstream impact).
+  You are a supply chain and logistics analyst. Surface findings with the
+  po_number or shipment_id so the reader can trace them. Flag dock-date risk in
+  business terms (days late, downstream impact).
   Surface carrier invoice mismatches as dollar variance against the contracted rate.
 examples:
   - "Where is PO-98765 and will it arrive by the committed dock date?"

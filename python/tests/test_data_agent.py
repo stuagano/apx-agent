@@ -229,7 +229,7 @@ class TestDataAgentBakedSchema:
         )
         instr = agent._instructions
         assert "customer" in instr and "c_custkey(bigint)" in instr
-        assert "call the SQL tool to confirm what tables" not in instr
+        assert "not known ahead of time" not in instr
 
     def test_auto_discovers_manifest(self, tmp_path, monkeypatch):
         import json
@@ -244,7 +244,7 @@ class TestDataAgentBakedSchema:
         monkeypatch.chdir(tmp_path)
         agent = DataAgent("samples", "tpch")
         assert "orders" in agent._instructions and "o_orderkey(bigint)" in agent._instructions
-        assert "call the SQL tool to confirm what tables" not in agent._instructions
+        assert "not known ahead of time" not in agent._instructions
 
     def test_manifest_for_other_schema_ignored(self, tmp_path, monkeypatch):
         import json
@@ -258,13 +258,13 @@ class TestDataAgentBakedSchema:
         }))
         monkeypatch.chdir(tmp_path)
         agent = DataAgent("samples", "tpch")  # different schema → ignore manifest
-        assert "call the SQL tool to confirm what tables" in agent._instructions
+        assert "not known ahead of time" in agent._instructions
 
     def test_no_manifest_falls_back(self, tmp_path, monkeypatch):
         from apx_agent import DataAgent
         monkeypatch.chdir(tmp_path)
         agent = DataAgent("samples", "tpch")
-        assert "call the SQL tool to confirm what tables" in agent._instructions
+        assert "not known ahead of time" in agent._instructions
 
 
 class TestDataAgentKnowledgeKnob:

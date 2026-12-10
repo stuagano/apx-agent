@@ -3002,7 +3002,7 @@ description: >
   <1-2 sentence description ending with a period.>
 model: databricks-claude-sonnet-4-6
 instructions: >
-  You are <persona>. Always cite the join key when surfacing discrepancies.
+  You are <persona>. Surface discrepancies together with the join key so the reader can trace them.
 examples:
   - "<example question 1>"
   - "<example question 2>"
@@ -3283,7 +3283,7 @@ def _scaffold_from_coworker_toml(
     if persona:
         instructions = f"You are {persona}."
         if join_key:
-            instructions += f" Always cite the {join_key} when surfacing discrepancies."
+            instructions += f" Surface discrepancies together with the {join_key} so the reader can trace them."
     template: dict[str, Any] = {
         "name": "coworker",
         "catalog": spec.catalog,
