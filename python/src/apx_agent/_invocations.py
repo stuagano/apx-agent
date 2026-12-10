@@ -59,7 +59,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -67,7 +67,12 @@ from fastapi.responses import StreamingResponse
 
 from ._agents import BaseAgent
 from ._async_bridge import make_async_stream
-from ._audit import AuditAttrs, stamp_caller_correlation
+from ._audit import (
+    TRACEPARENT_HEADER,
+    AuditAttrs,
+    sampled_traceparent,
+    stamp_caller_correlation,
+)
 from ._mlflow_tracing import continue_trace_from_headers, safe_span
 
 if TYPE_CHECKING:
@@ -82,15 +87,31 @@ def _inbound_request_span(
     *,
     name: str,
     attributes: dict[str, Any],
+    continue_trace: bool = True,
 ):
-    """Continue an inbound trace, then open and stamp the request span."""
-    with continue_trace_from_headers(headers):
+    """Open and stamp the request span for an inbound HTTP request.
+
+    ``continue_trace=True`` (A2A, #443) joins the caller's trace so both
+    agents' spans share one trace id. ``/invocations`` passes ``False``
+    (#1388), like the native host (#1384): the hosting proxy injects and
+    rewrites ``traceparent``, and full-trace export drops any span with a
+    remote parent, so a continued turn would never export. The turn is a
+    local root trace instead, correlated by trace id — stamped only when the
+    inbound ``traceparent`` is valid and sampled (#1386); an unsampled,
+    malformed or missing header records nothing.
+    """
+    with continue_trace_from_headers(headers) if continue_trace else nullcontext():
         with safe_span(
             name,
             span_type="CHAIN",
             attributes=attributes,
         ) as span:
-            stamp_caller_correlation(span, headers)
+            if continue_trace:
+                stamp_caller_correlation(span, headers)
+            else:
+                traceparent = headers.get(TRACEPARENT_HEADER)
+                if traceparent is not None and sampled_traceparent(traceparent):
+                    stamp_caller_correlation(span, headers)
             yield span
 
 
@@ -101,8 +122,9 @@ async def _traced_stream(
     attributes: dict[str, Any],
     stream_factory: Callable[[], AsyncIterator[str]],
 ) -> AsyncIterator[str]:
-    """Keep the inbound request context active for the stream body lifetime."""
-    with _inbound_request_span(headers, name=name, attributes=attributes):
+    """Keep the request span open for the stream body lifetime."""
+    with _inbound_request_span(headers, name=name, attributes=attributes,
+                               continue_trace=False):
         async for item in stream_factory():
             yield item
 
@@ -362,6 +384,7 @@ def mount_invocations_route(
             request.headers,
             name="POST /invocations",
             attributes=span_attributes,
+            continue_trace=False,
         ):
             from ._tenant_sql import TenantRefusedError, trusted_request_headers
 

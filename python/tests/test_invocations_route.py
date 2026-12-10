@@ -392,9 +392,12 @@ class TestErrorHandling:
 
 
 class TestCrossAgentCorrelation:
-    """Inbound traceparent / x-apx-caller headers are stamped on the served
-    trace (span attrs + trace tags), so B's trace joins A's on
-    apx.outbound.trace_id. Absent headers → zero behavior change (#443)."""
+    """A sampled inbound traceparent is stamped on the served root trace
+    (span attrs + trace tags), so B's trace joins A's on
+    apx.outbound.trace_id (#1388): the turn never joins the caller's trace —
+    full-trace export drops remote-parented spans, and the hosting proxy
+    rewrites the parent span id anyway. An unsampled or absent header → zero
+    behavior change. A2A keeps the shared-trace continuation of #443."""
 
     def _stub_predict(self, captured) -> None:
         from mlflow.types.agent import ChatAgentMessage, ChatAgentResponse
@@ -403,7 +406,9 @@ class TestCrossAgentCorrelation:
             messages=[ChatAgentMessage(role="assistant", content="ok", id="m1")]
         )
 
-    def test_invocations_continues_real_sender_trace(self, app_and_chat_agent) -> None:
+    def test_invocations_sampled_sender_trace_stamps_local_root(
+        self, app_and_chat_agent
+    ) -> None:
         client, captured = app_and_chat_agent
         self._stub_predict(captured)
         sender, headers = _sender_trace_headers()
@@ -420,8 +425,9 @@ class TestCrossAgentCorrelation:
             )
 
         assert resp.status_code == 200
-        assert request_spans[0].trace_id == sender.trace_id
-        assert request_spans[0].parent_id == sender.span_id
+        assert request_spans[0].trace_id != sender.trace_id
+        assert request_spans[0].parent_id is None
+        assert request_spans[0].attributes["apx.traceparent"] == headers["traceparent"]
 
     def test_invocations_without_headers_stamps_nothing(
         self, app_and_chat_agent
@@ -436,7 +442,7 @@ class TestCrossAgentCorrelation:
         assert resp.status_code == 200
         tags_mock.assert_not_called()
 
-    def test_invocations_input_continues_real_sender_trace(
+    def test_invocations_input_sampled_sender_trace_stamps_local_root(
         self, app_and_chat_agent
     ) -> None:
         client, _ = app_and_chat_agent
@@ -454,8 +460,9 @@ class TestCrossAgentCorrelation:
             )
 
         assert resp.status_code == 200
-        assert request_spans[0].trace_id == sender.trace_id
-        assert request_spans[0].parent_id == sender.span_id
+        assert request_spans[0].trace_id != sender.trace_id
+        assert request_spans[0].parent_id is None
+        assert request_spans[0].attributes["apx.traceparent"] == headers["traceparent"]
 
     def test_invocations_input_without_headers_stamps_nothing(
         self, app_and_chat_agent

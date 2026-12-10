@@ -129,4 +129,9 @@ not preserved: correlation is by trace id plus the recorded attributes.
 Recovery and cross-process attempts still start a new root trace, as this
 record observed. The SDK behavior noted above
 (`DurableAgentServer._invoke_request`, `runtime.tracing.start_trace`) is
-unchanged.
+unchanged. Later the same day the legacy `POST /invocations` route adopted
+the same pattern (#1388): its turns are local root traces that always export,
+recording a sampled inbound `traceparent` (`apx.outbound.trace_id` tag,
+`apx.traceparent` attribute) instead of continuing it — so the description
+above of `_invocations._inbound_request_span` as the compatibility host's
+continuation point now applies only to A2A (#443).

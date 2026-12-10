@@ -78,15 +78,18 @@ Surprising findings:
   deleted with the Model Serving deploy target (#1003/#1004;
   `grep -rn "log_agent" python/src` finds nothing). That row is stale.
 - `_invocations.py` holds the repo's only inbound trace-header continuation
-  (`continue_trace_from_headers`). The native host deliberately does **not**
-  continue the caller's trace (#1380, #1384): Databricks' full-trace export
-  drops any span with a remote parent, so a continued turn exports nothing,
-  and the hosting proxy rewrites the parent span id anyway. Instead the
-  durable app middleware stashes the request's W3C trace headers per
-  invocation and the turn's own root trace records them
-  (`apx.outbound.trace_id` tag, `apx.traceparent` attribute), so every turn
+  (`continue_trace_from_headers`), and after #1388 only A2A uses it: the
+  native host deliberately does **not** continue the caller's trace (#1380,
+  #1384), and the legacy `/invocations` route now follows the same pattern
+  (#1388). Databricks' full-trace export drops any span with a remote parent,
+  so a continued turn exports nothing, and the hosting proxy injects and
+  rewrites `traceparent` anyway. Instead each turn's own root trace records a
+  sampled inbound header (`apx.outbound.trace_id` tag, `apx.traceparent`
+  attribute, gated by `sampled_traceparent` from #1386), so every turn
   exports and correlation is by trace id plus those stamps
-  ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)).
+  ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)). A2A keeps its
+  documented shared-trace continuation (#443) — and the same export exposure
+  behind the proxy.
 - The dev UI is mounted on **deployed** Apps deliberately ("so peers can
   discover each other from a live App URL", `_wiring.py:1463`), not only
   locally. Separating it is a product decision with an auth model
@@ -250,11 +253,17 @@ Quoted from `_invocations.py:8-39`:
   `usage`) or `text/event-stream` of `ChatAgentChunk` when `stream: true`.
 - OBO: `X-Forwarded-Access-Token` → `custom_inputs["user_token"]`,
   `DATABRICKS_HOST` → `workspace_host` (`_invocations.py:41-49`).
-- Tracing: `_inbound_request_span` (`_invocations.py:79-94`) calls
-  `continue_trace_from_headers` — the repo's only inbound trace-header
-  continuation. The native host records the inbound context on the turn's own
-  root trace instead of continuing it (#1380, #1384, `_durable_agent.py`).
-  The SDK's `DurableAgentServer._invoke_request` itself does not call it
+- Tracing: `_inbound_request_span` (`_invocations.py:85`) no longer continues
+  the inbound trace for `/invocations` (#1388): each turn is a local root
+  trace that always exports, and a valid, sampled inbound `traceparent` is
+  recorded on it (`apx.outbound.trace_id` tag, `apx.traceparent` attribute,
+  gated by `sampled_traceparent`, #1386) — correlation by trace id plus the
+  recorded attributes, not shared parentage, because the hosting proxy
+  injects/rewrites `traceparent` and full-trace export drops remote-parented
+  spans. The native host does the same (#1380, #1384, `_durable_agent.py`).
+  A2A (`_a2a.py`) still passes `continue_trace=True` — the repo's only
+  remaining inbound trace-header continuation (#443). The SDK's
+  `DurableAgentServer._invoke_request` itself does not call it
   ([apx-pzd-2026-11-21](../evidence/apx-pzd-2026-11-21/README.md)).
 - Env: `APX_AGENT_MLFLOW_AUTOLOG` (autolog in `create_app` lifespan,
   `_wiring.py:1167-1171`); `APX_DECLARED_INSTANCES` (scaled in-memory boot
