@@ -7,18 +7,19 @@ All notable changes to apx-agent. Format loosely follows
 ## [Unreleased]
 
 - **The native DurableAgentServer host exports one root trace per turn and
-  records inbound trace context on it (#1380, #1384).** A caller that sends
-  W3C trace headers (`traceparent`/`tracestate`) to `POST /api/invocations`
-  gets them stamped on the turn's own root trace — the `apx.outbound.trace_id`
-  trace tag (the caller's trace id) and the `apx.traceparent` span attribute
-  (the raw header, which carries the parent span id) — via the same
-  `stamp_caller_correlation` the legacy route uses. The turn never joins the
-  caller's trace: Databricks' full-trace export drops any span with a remote
-  parent, so a continued turn exports nothing at all, and behind the hosting
-  proxy (which injects a `traceparent` on header-less requests and rewrites
-  the parent span id on requests that carry one) the caller's span id is not
-  preserved anyway — correlation is by trace id plus the recorded attributes.
-  An unsampled header, or no header, gives a normal exported root trace. The
+  records inbound trace context on it (#1380, #1384, #1386).** A caller that
+  sends a sampled W3C `traceparent` to `POST /api/invocations` gets it stamped
+  on the turn's own root trace — the `apx.outbound.trace_id` trace tag (the
+  caller's trace id) and the `apx.traceparent` span attribute (the raw header,
+  which carries the parent span id) — via the same `stamp_caller_correlation`
+  the legacy route uses. The turn never joins the caller's trace: Databricks'
+  full-trace export drops any span with a remote parent, so a continued turn
+  exports nothing at all, and behind the hosting proxy (which injects a
+  `traceparent` on header-less requests and rewrites the parent span id on
+  requests that carry one) the caller's span id is not preserved anyway —
+  correlation is by trace id plus the recorded attributes. An unsampled or
+  malformed header is treated like no header — nothing is stamped — and, like
+  no header, gives a normal exported root trace. The
   SDK passes handlers no request headers, so the durable app middleware
   stashes the request's trace headers (never credentials) per invocation id —
   single-use, swept after five minutes. An attempt that starts in another

@@ -383,6 +383,24 @@ def traceparent_trace_id(traceparent: str) -> str | None:
     return match.group(1) if match else None
 
 
+def sampled_traceparent(traceparent: str) -> bool:
+    """True only for a valid W3C ``traceparent`` with the sampled bit set (#1386).
+
+    Valid means the four-field hex shape, a version other than ``ff``, and
+    non-zero trace and parent ids. The hosting proxy injects an unsampled
+    header on requests that arrive with none, so an unsampled or malformed
+    header must be treated like no header: stamping it would join the turn to
+    a trace id the proxy made up.
+    """
+    normalized = traceparent.strip().lower()
+    if not _TRACEPARENT_RE.match(normalized):
+        return False
+    version, trace_id, parent_id, flags = normalized.split("-")
+    if version == "ff" or trace_id == "0" * 32 or parent_id == "0" * 16:
+        return False
+    return bool(int(flags, 16) & 1)
+
+
 def stamp_invocation_correlation(invocation_id: str, *, recovery: bool) -> None:
     """Join a durable turn and its recovery on the SDK invocation id (issue #864).
 

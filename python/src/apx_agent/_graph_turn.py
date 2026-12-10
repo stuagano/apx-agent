@@ -115,9 +115,14 @@ def run_graph_turn(
         )
     with safe_span("graph.invoke", span_type="CHAIN") as span:
         if inbound_trace_headers:
-            from ._audit import stamp_caller_correlation
+            from ._audit import sampled_traceparent, stamp_caller_correlation
 
-            stamp_caller_correlation(span, inbound_trace_headers)
+            # Only a sampled, valid inbound traceparent is real caller context
+            # (#1386); the hosting proxy injects an unsampled one on requests
+            # that arrive with no header, so that case stamps nothing.
+            traceparent = inbound_trace_headers.get("traceparent")
+            if traceparent is not None and sampled_traceparent(traceparent):
+                stamp_caller_correlation(span, inbound_trace_headers)
         if invocation_id is not None:
             from ._audit import stamp_invocation_correlation
 
