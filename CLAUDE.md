@@ -63,6 +63,41 @@ pre-commit run --all-files          # lint suite (.pre-commit-config.yaml)
 
 `make check` is the read-after-write gate; run it before claiming a change works.
 
+## Task Map
+
+`python/src/apx_agent/cli.py` is ~18.9k lines. Never read it whole: grep
+`def <name>` / `@main.command` / `@<group>.command`, then Read with
+offset/limit around the hit. Click groups and command functions live in
+cli.py; the heavy lifting lives in helper modules under
+`python/src/apx_agent/`. Tests are flat in `python/tests/test_<area>.py`.
+
+| Task | Open first |
+| --- | --- |
+| Find a CLI command | `cli.py` — grep `def <name>`; groups: `agents`, `traces`, `eval`, `uc`, `preview`, `supervisor`, `handoff`, `fleet`, `label`, `releases`, `canary`, `governance`, `memory`, `examples`, `mcp`, `resources` |
+| Deploy / releases | `agents deploy`, `_deploy_from_yaml` in cli.py; `_agentbricks_deploy.py`, `_apps_api_deploy.py`, `_deploy_state.py`; tests `test_*deploy*.py` |
+| Doctor / diagnostics | `doctor`, `agents doctor`, `mcp doctor` in cli.py; `_doctor.py`, `_doctor_durable.py`; tests `test_doctor*.py` |
+| Preview apps | `preview up/down/promote` in cli.py; `_preview.py`, `_preview_genie.py`, `_preview_lakebase.py`, `_preview_uc.py`; tests `test_preview*.py` |
+| Genie | `genie.py`, `genie_trace.py`, `_genie_access.py`, `_genie_eval.py`, `_genie_harvest.py`, `_genie_scorers.py`, `_genie_space_as_code.py`; `resources genie*` and `eval genie-space` in cli.py; tests `test_genie*.py` |
+| Eval | `eval` group in cli.py (`run`, `monitor`, `dataset`, `sweep`, `lint`, `test`, `chain`, `report`); tests `test_eval*.py` |
+| Prompt pins / optimization | `_prompt_pins.py`, `_prompt_assembly.py`; tests `test_optimize_prompts*.py` |
+| Memory / session store | `memory` group in cli.py; `_memory.py`, `_memory_lakebase.py`, `_memory_managed.py`, `_memory_tools.py`, `_memory_wiring.py`, `_composite_session.py`, `_session_state.py`, `_conversation_lakebase.py`, `_checkpoint_lakebase.py`; tests `test_memory*.py` |
+| Tenant SQL tools | `_tenant_sql.py` (consumed by `sql_tools.py`, `_wiring.py`, `_doctor.py`, `_durable_agent.py`) |
+| Traces | `traces` group in cli.py; `_trace_store.py` |
+| Beads (work tracker) | `scripts/beads/beads.py`, `.github/workflows/beads-*.yml`; test `python/tests/test_beads_pr_ref.py` |
+
+## Searching and testing efficiently
+
+- One scoped search, then open the hit:
+  `grep -rn PATTERN python/src/apx_agent --include='*.py'`. Find paths with
+  `git ls-files | grep NAME` instead of guessing them.
+- Iterate on the narrowest test:
+  `cd python && uv run pytest -q tests/test_<area>.py -x`.
+- `make check` (full suite, ~10 min) is the final gate: run it once, in the
+  background, and read the log. The mlflow "Flushing the async trace logging
+  queue" lines at exit are noise.
+- Check CI once with `gh pr checks <n>` (no `--watch`), or run the watch in
+  the background.
+
 Managed-state live probes are opt-in and require operator-owned disposable
 resources/identities; see `docs/design/managed-state-contract-map.md` for the
 #855 residual runbook. Unconfigured/skipped probes and local SDK-transport

@@ -36,6 +36,11 @@ The lint suite is configured in `.pre-commit-config.yaml` and enforces local
 style constraints such as no skipped tests, no empty-string default coercion, no
 invented env defaults, no `object` annotations, and no tuple-return APIs.
 
+## Task Map
+
+See the Task Map and Searching/testing sections in `CLAUDE.md`: where CLI
+commands and helper modules live, and how to search and test efficiently.
+
 ## Review Style
 
 When asked to review a branch or PR, use code-review stance:
