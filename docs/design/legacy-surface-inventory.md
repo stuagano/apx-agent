@@ -63,7 +63,7 @@ cat python/tests/test_durable_host_consumers.py
 | Surface | Consumers (code / tests / examples+docs / CLI / UI assets) | Blocker | Disposition |
 |---|---|---|---|
 | ChatAgent | 7 production modules / ~40 test files / 1 example script + ~6 docs / `eval test` / none | Every frozen consumer migrated; `responses_agent` deprecation plays out | **Keep; retire after consumer migration** (#862: deprecate then retire conditionally, #864) |
-| Legacy `/invocations` route | 2 mount modules / 6+ test files / 6 flat-app examples + ~10 docs / `agents run`, `eval --endpoint-url` / 3 JS clients + `_remote.py`, `_eval.py` | Client callers (`_remote.py`, `_eval.py`, root/legacy chat JS, flat examples) migrated; inbound trace continuation preserved | **Keep; retire after consumer migration** (#862: keep required legacy routes until consumers migrate) |
+| Legacy `/invocations` route | 2 mount modules / 6+ test files / 6 flat-app examples + ~10 docs / `agents run`, `eval --endpoint-url` / 3 JS clients + `_remote.py`, `_eval.py` | Client callers (`_remote.py`, `_eval.py`, root/legacy chat JS, flat examples) migrated; inbound trace continuation **ported to the native host (#1380)** | **Keep; retire after consumer migration** (#862: keep required legacy routes until consumers migrate) |
 | Dev-UI / production-host coupling | 2 mount points / several test files / `docs/get-started/dev-ui.md` / `agents run` (local) / ~92 `/_apx/*` routes + root chat | User-flow parity for a dev-only host (#862 KEEP / SEPARATE) | **Keep; separate after user-flow parity** — `APX_DEV_UI=0` is the existing kill switch |
 | AppKit bridge | none / 4 guard assertions / 2 historical docs / none / none | none — already removed | **Retired on main**; keep the guard tests |
 
@@ -77,9 +77,12 @@ Surprising findings:
   Serving deploy (`log_agent`)" as a ChatAgent consumer. `log_agent` was
   deleted with the Model Serving deploy target (#1003/#1004;
   `grep -rn "log_agent" python/src` finds nothing). That row is stale.
-- `_invocations.py` holds the repo's only inbound trace-header continuation
-  (`continue_trace_from_headers`); the native host does not call it
-  ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)).
+- `_invocations.py` held the repo's only inbound trace-header continuation
+  (`continue_trace_from_headers`) when this inventory ran; #1380 has since
+  ported it to the native host (`_durable_agent.py`: the durable app
+  middleware stashes the request's W3C trace headers per invocation and the
+  turn continues them), so a first in-process attempt joins the caller's
+  trace ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)).
 - The dev UI is mounted on **deployed** Apps deliberately ("so peers can
   discover each other from a live App URL", `_wiring.py:1463`), not only
   locally. Separating it is a product decision with an auth model
@@ -244,9 +247,11 @@ Quoted from `_invocations.py:8-39`:
 - OBO: `X-Forwarded-Access-Token` → `custom_inputs["user_token"]`,
   `DATABRICKS_HOST` → `workspace_host` (`_invocations.py:41-49`).
 - Tracing: `_inbound_request_span` (`_invocations.py:79-94`) calls
-  `continue_trace_from_headers` — the **only** inbound trace-header
-  continuation in the repo; `DurableAgentServer._invoke_request` does not
-  call it ([apx-pzd-2026-11-21](../evidence/apx-pzd-2026-11-21/README.md)).
+  `continue_trace_from_headers`. At inventory time it was the repo's only
+  inbound trace-header continuation; #1380 ported the behavior to the native
+  host (`_durable_agent.py`). The SDK's `DurableAgentServer._invoke_request`
+  itself still does not call it
+  ([apx-pzd-2026-11-21](../evidence/apx-pzd-2026-11-21/README.md)).
 - Env: `APX_AGENT_MLFLOW_AUTOLOG` (autolog in `create_app` lifespan,
   `_wiring.py:1167-1171`); `APX_DECLARED_INSTANCES` (scaled in-memory boot
   guard, `_wiring.py:1225`); requires the `eval` extra.
@@ -279,8 +284,10 @@ until consumers migrate"; #864). Named prerequisites:
 1. Migrate the client callers: `_remote.py` fallback, `_eval.py`
    `app_predict_fn` / `endpoint_predict_fn`, root-chat and legacy-chat JS,
    and the flat-app examples — or retire them with the compat host.
-2. Preserve or explicitly drop the inbound trace-continuation behavior; the
-   native host lacks it today.
+2. Inbound trace continuation: **ported** in #1380 — the native host
+   continues inbound W3C trace headers for the invocation's first in-process
+   attempt (`_durable_agent.py`); recovery and cross-process attempts start a
+   new root trace, as before.
 3. The compat host's own runtime (`responses_agent`) is deprecated and
    scheduled for removal after one release
    ([runtime-targets.md](../running/runtime-targets.md)) — the route's
