@@ -18,7 +18,6 @@ from fastapi import Request
 from ._agents import BaseAgent, GraphAgent, LlmAgent
 from ._compile import compile_to_langgraph
 from ._graph_turn import run_graph_turn
-from ._mlflow_tracing import continue_trace_from_headers
 from ._platform_tools import ClientFor, platform_tool_leaves
 
 logger = logging.getLogger(__name__)
@@ -99,7 +98,9 @@ def build_native_manifest(
 _REQUEST_AUTH: contextvars.ContextVar[Any] = contextvars.ContextVar("apx_platform_request_auth")
 
 # Inbound W3C trace headers by client invocation id, so a queued turn can
-# continue the caller's trace as /invocations does. The SDK passes the handler
+# record the caller's trace context on its own root trace. The context is
+# never continued: full-trace export drops any span with a remote parent, so
+# a continued turn would export nothing (#1384). The SDK passes the handler
 # no request headers, so the app middleware stashes them here; an attempt that
 # starts in another process (recovery, another replica) finds nothing and
 # begins a new root trace, as before. Entries are single-use and swept by age.
@@ -399,6 +400,9 @@ def compile_durable_handlers(
             invocation_id=context.invocation_id if recovery else None,
             recovery=recovering,
             domain_input=domain_input,
+            # Recorded on the turn's root span, never continued (#1384); a
+            # cross-process attempt finds nothing and starts a new root.
+            inbound_trace_headers=_pop_inbound_trace(getattr(context, "invocation_id", None)),
         )
         if state_thread is not None and turn.approval_required is None:
             from ._composite_session import save_session_state
@@ -443,21 +447,17 @@ def compile_durable_handlers(
         invocation_token = _NATIVE_INVOCATION.set(
             {"id": getattr(context, "invocation_id", None), "sender": getattr(agent, "_name", None), "calls": {},
              "emit": emit_native if can_emit else None})
-        # Continue the caller's trace around the turn, as /invocations does;
-        # headerless requests and cross-process attempts start a new root, as before.
-        trace_headers = _pop_inbound_trace(getattr(context, "invocation_id", None))
         try:
             platform = dict(static)
             if project_root is not None and refs:
                 from ._platform_tools import request_platform_tools
 
                 platform.update(await request_platform_tools(project_root, client_for, request_ids))
-            with continue_trace_from_headers(trace_headers or {}):
-                result = await asyncio.to_thread(
-                    execute, value, context, auth,
-                    emit_message if can_emit and not report.streaming_buffered else None,
-                    platform,
-                )
+            result = await asyncio.to_thread(
+                execute, value, context, auth,
+                emit_message if can_emit and not report.streaming_buffered else None,
+                platform,
+            )
         finally:
             _REQUEST_AUTH.reset(token)
             _NATIVE_INVOCATION.reset(invocation_token)

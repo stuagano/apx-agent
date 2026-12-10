@@ -113,11 +113,20 @@ this bead stays open.
 
 ## Update 2026-12-10
 
-Inbound trace continuation has been ported to the native host (#1380): the
-durable app middleware stashes the request's W3C trace headers per invocation
-and `compile_durable_handlers.invoke` continues them around the turn
-(`apx_agent._durable_agent`), so a first in-process attempt now joins the
-caller's trace. Recovery and cross-process attempts still start a new root
-trace, as this record observed. The SDK behavior noted above
+Inbound trace continuation was ported to the native host (#1380) and then
+replaced by correlation (#1384) after live evidence from a hosted App showed
+the continued turn never exports: the hosting proxy injects a `traceparent`
+on header-less requests and rewrites the parent span id on requests that
+carry one, and MLflow's full-trace export drops any span whose top local span
+has a remote parent — so the in-process join existed but no trace reached the
+experiment. The durable app middleware still stashes the request's W3C trace
+headers per invocation, but the turn now records them on its own root trace
+(`apx.outbound.trace_id` trace tag, `apx.traceparent` span attribute, via
+`stamp_caller_correlation` in `apx_agent._graph_turn`) instead of continuing
+them. Every turn exports a trace again — sampled header, unsampled header, or
+no header alike — and, because the proxy rewrites it, the caller's span id is
+not preserved: correlation is by trace id plus the recorded attributes.
+Recovery and cross-process attempts still start a new root trace, as this
+record observed. The SDK behavior noted above
 (`DurableAgentServer._invoke_request`, `runtime.tracing.start_trace`) is
 unchanged.
