@@ -4,7 +4,10 @@ Without it a deployed durable agent records one ``graph.invoke`` span per turn
 and no LLM or tool spans.
 
 It also records an inbound W3C trace context on the turn's own root trace
-(#1380, #1384): the native host never parents a turn to a remote trace.
+(#1380, #1384), but only when the inbound ``traceparent`` is sampled (#1386):
+the hosting proxy injects an unsampled header on requests that arrive with
+none, so an unsampled or malformed header is treated like no header and
+nothing is stamped. The native host never parents a turn to a remote trace.
 Databricks' full-trace export drops any span with a remote parent, so a
 continued turn exports nothing; and behind the hosting proxy the caller's span
 id is rewritten, so correlation is by trace id plus the recorded attributes.
@@ -157,16 +160,48 @@ def test_native_turn_exports_root_trace_with_inbound_correlation(execution: Any,
 @pytest.mark.unit
 def test_native_turn_with_unsampled_header_exports_root_trace(execution: Any, trace_store: None,  # noqa: F811
                                                               ) -> None:
-    """An unsampled traceparent must not silence the turn: it exports a root
-    trace; the unsampled context is recorded, never continued."""
+    """An unsampled traceparent is treated like no header (#1386): the hosting
+    proxy injects one on requests that arrive with none, so stamping it would
+    join the turn to a trace id the proxy made up. The turn still exports a
+    root trace, with no inbound correlation stamps."""
     import asyncio
 
-    from apx_agent._audit import traceparent_trace_id
     from apx_agent._durable_agent import compile_durable_handlers, note_inbound_trace
 
     handlers = compile_durable_handlers(execution.agent, model="test", service_ws=execution.ws,
                                         checkpointer=InMemorySaver())
-    headers = {"traceparent": _traceparent(sampled=False)}
+    note_inbound_trace("inv-trace", {"traceparent": _traceparent(sampled=False)})
+    result = asyncio.run(handlers.invoke(PAYLOAD, _context()))
+    assert result["status"] == "completed"
+    assert execution.effects == ["proof"]
+
+    trace = _one_turn_trace()
+    root = _root_span(trace)
+    assert "apx.outbound.trace_id" not in trace.info.tags
+    assert "apx.traceparent" not in (root.attributes or {})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["format", "zero-trace-id", "zero-parent-id", "version-ff"])
+def test_native_turn_with_malformed_header_exports_root_trace(execution: Any, trace_store: None,  # noqa: F811
+                                                              kind: str) -> None:
+    """A malformed traceparent is treated like no header (#1386): the turn
+    exports a root trace with no inbound correlation stamps. Malformed here:
+    wrong shape, an all-zero trace or parent id, or version ``ff``."""
+    import asyncio
+    import uuid
+
+    from apx_agent._durable_agent import compile_durable_handlers, note_inbound_trace
+
+    tid, pid = uuid.uuid4().hex, uuid.uuid4().hex[:16]
+    headers = {"traceparent": {
+        "format": "not-a-traceparent",
+        "zero-trace-id": f"00-{'0' * 32}-{pid}-01",
+        "zero-parent-id": f"00-{tid}-{'0' * 16}-01",
+        "version-ff": f"ff-{tid}-{pid}-01",
+    }[kind]}
+    handlers = compile_durable_handlers(execution.agent, model="test", service_ws=execution.ws,
+                                        checkpointer=InMemorySaver())
     note_inbound_trace("inv-trace", headers)
     result = asyncio.run(handlers.invoke(PAYLOAD, _context()))
     assert result["status"] == "completed"
@@ -174,8 +209,8 @@ def test_native_turn_with_unsampled_header_exports_root_trace(execution: Any, tr
 
     trace = _one_turn_trace()
     root = _root_span(trace)
-    assert trace.info.tags["apx.outbound.trace_id"] == traceparent_trace_id(headers["traceparent"])
-    assert root.attributes["apx.traceparent"] == headers["traceparent"]
+    assert "apx.outbound.trace_id" not in trace.info.tags
+    assert "apx.traceparent" not in (root.attributes or {})
 
 
 @pytest.mark.unit
