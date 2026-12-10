@@ -51,12 +51,16 @@ def run_graph_turn(
     invocation_id: str | None = None,
     recovery: bool = False,
     domain_input: dict[str, Any] | None = None,
+    inbound_trace_headers: dict[str, str] | None = None,
 ) -> GraphTurn:
     """Execute one turn and enforce the existing token and approval contract.
 
     ``config`` is present only when a checkpointer is bound. State read errors
     propagate: unknown checkpoint state must not become an empty conversation.
     Host targets own credentials, protocol conversion and conversation stores.
+    ``inbound_trace_headers`` carries a caller's W3C trace context to RECORD on
+    the turn's root span — never to continue: full-trace export drops spans
+    with a remote parent, so a continued turn would export nothing (#1384).
     """
     budget_cap = cap_for(agent)
     usd_cap = usd_cap_for(agent)
@@ -109,7 +113,11 @@ def run_graph_turn(
             if budget_cap is not None or usd_cap is not None
             else 0
         )
-    with safe_span("graph.invoke", span_type="CHAIN"):
+    with safe_span("graph.invoke", span_type="CHAIN") as span:
+        if inbound_trace_headers:
+            from ._audit import stamp_caller_correlation
+
+            stamp_caller_correlation(span, inbound_trace_headers)
         if invocation_id is not None:
             from ._audit import stamp_invocation_correlation
 

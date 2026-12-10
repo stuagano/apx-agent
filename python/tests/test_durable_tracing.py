@@ -3,9 +3,13 @@
 Without it a deployed durable agent records one ``graph.invoke`` span per turn
 and no LLM or tool spans.
 
-It also continues an inbound trace context (#1380): a request carrying W3C
-trace headers produces a ``graph.invoke`` span parented to the caller's trace,
-and a request without them starts a new root trace, as before.
+It also records an inbound W3C trace context on the turn's own root trace
+(#1380, #1384): the native host never parents a turn to a remote trace.
+Databricks' full-trace export drops any span with a remote parent, so a
+continued turn exports nothing; and behind the hosting proxy the caller's span
+id is rewritten, so correlation is by trace id plus the recorded attributes.
+Every turn exports a local root trace — sampled header, unsampled header, or
+no header alike.
 """
 
 from collections.abc import Iterator
@@ -59,41 +63,45 @@ def test_durable_start_honors_autolog_opt_out(execution: Any, monkeypatch: pytes
 
 
 # ---------------------------------------------------------------------------
-# Inbound trace continuation (#1380)
+# Inbound trace correlation (#1380, #1384)
 # ---------------------------------------------------------------------------
 
 PAYLOAD = [{"role": "user", "content": "record"}]
+EXPERIMENT = "apx-durable-trace-test"
 
 
 @pytest.fixture
-def recording_traces(tmp_path: Path) -> Iterator[None]:
-    """A real recording destination so the turn's safe_span yields a LiveSpan."""
+def trace_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A real export destination shaped like Databricks' full-trace export.
+
+    FileStore implements no span-level ingestion (``log_spans`` is
+    unimplemented), so — as on Databricks — only complete, locally-rooted
+    traces are exported: MLflow's exporter skips any span with a remote parent
+    (``_export_traces`` in mlflow/tracing/export/mlflow_v3.py). Export is
+    forced synchronous so the read-back needs no flush, and the provider is
+    reset so this test's store is the destination.
+    """
+    monkeypatch.setenv("MLFLOW_ENABLE_ASYNC_TRACE_LOGGING", "false")
     old_uri = mlflow.get_tracking_uri()
     mlflow.set_tracking_uri(f"file://{tmp_path}")
-    mlflow.set_experiment("apx-durable-trace-test")
-    mlflow.tracing.enable()
+    mlflow.set_experiment(EXPERIMENT)
+    mlflow.tracing.reset()
     yield
+    mlflow.tracing.reset()
     mlflow.set_tracking_uri(old_uri)
 
 
-@pytest.fixture
-def graph_span(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Capture the LiveSpan the turn opens under ``safe_span("graph.invoke")``."""
-    import contextlib
+def _traceparent(*, sampled: bool) -> str:
+    """A synthetic W3C traceparent, as the hosting proxy would forward it."""
+    import uuid
 
-    from apx_agent import _graph_turn
+    return f"00-{uuid.uuid4().hex}-{uuid.uuid4().hex[:16]}-{'01' if sampled else '00'}"
 
-    captured: dict[str, Any] = {}
-    real = _graph_turn.safe_span
 
-    @contextlib.contextmanager
-    def spy(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        with real(*args, **kwargs) as span:
-            captured[args[0]] = span
-            yield span
+def _exported_traces() -> list[Any]:
+    from apx_agent._mlflow_tracing import search_traces_for_experiment
 
-    monkeypatch.setattr(_graph_turn, "safe_span", spy)
-    return captured
+    return search_traces_for_experiment(EXPERIMENT, return_type="list")
 
 
 def _context(invocation_id: str = "inv-trace") -> Any:
@@ -103,32 +111,78 @@ def _context(invocation_id: str = "inv-trace") -> Any:
                            request_auth=None, is_recovery=False)
 
 
+def _one_turn_trace() -> Any:
+    traces = _exported_traces()
+    assert len(traces) == 1, f"expected exactly one exported trace, got {len(traces)}"
+    return traces[0]
+
+
+def _root_span(trace: Any) -> Any:
+    roots = [span for span in trace.data.spans if span.parent_id is None]
+    assert [span.name for span in roots] == ["graph.invoke"]
+    return roots[0]
+
+
 @pytest.mark.unit
-def test_native_turn_continues_inbound_trace(execution: Any, recording_traces: None,  # noqa: F811
-                                             graph_span: dict[str, Any]) -> None:
-    """Stashed trace headers parent the turn's graph.invoke span to the caller."""
+def test_native_turn_exports_root_trace_with_inbound_correlation(execution: Any, trace_store: None,  # noqa: F811
+                                                                 ) -> None:
+    """Sampled traceparent: the turn exports its OWN root trace, stamped with
+    the inbound trace id and the raw header (which carries the parent span id).
+    """
     import asyncio
 
-    from apx_agent import inject_tracing_headers
+    from apx_agent._audit import traceparent_trace_id
     from apx_agent._durable_agent import compile_durable_handlers, note_inbound_trace
 
     handlers = compile_durable_handlers(execution.agent, model="test", service_ws=execution.ws,
                                         checkpointer=InMemorySaver())
-    with mlflow.start_span("caller") as caller:
-        headers = inject_tracing_headers({})
+    headers = {"traceparent": _traceparent(sampled=True)}
     note_inbound_trace("inv-trace", headers)
     result = asyncio.run(handlers.invoke(PAYLOAD, _context()))
     assert result["status"] == "completed"
     assert execution.effects == ["proof"]
-    span = graph_span["graph.invoke"]
-    assert span.trace_id == caller.trace_id
-    assert span.parent_id == caller.span_id
+
+    trace = _one_turn_trace()
+    root = _root_span(trace)
+    inbound_id = traceparent_trace_id(headers["traceparent"])
+    assert inbound_id is not None
+    # Correlation is by trace id plus the recorded stamps — never by sharing
+    # the caller's trace id, which full-trace export cannot keep.
+    assert trace.info.tags["apx.outbound.trace_id"] == inbound_id
+    assert trace.info.trace_id.removeprefix("tr-") != inbound_id
+    assert root.attributes["apx.outbound.trace_id"] == inbound_id
+    assert root.attributes["apx.traceparent"] == headers["traceparent"]
 
 
 @pytest.mark.unit
-def test_native_turn_without_headers_starts_new_root(execution: Any, recording_traces: None,  # noqa: F811
-                                                     graph_span: dict[str, Any]) -> None:
-    """No stashed headers: the turn is a new root trace, exactly as before."""
+def test_native_turn_with_unsampled_header_exports_root_trace(execution: Any, trace_store: None,  # noqa: F811
+                                                              ) -> None:
+    """An unsampled traceparent must not silence the turn: it exports a root
+    trace; the unsampled context is recorded, never continued."""
+    import asyncio
+
+    from apx_agent._audit import traceparent_trace_id
+    from apx_agent._durable_agent import compile_durable_handlers, note_inbound_trace
+
+    handlers = compile_durable_handlers(execution.agent, model="test", service_ws=execution.ws,
+                                        checkpointer=InMemorySaver())
+    headers = {"traceparent": _traceparent(sampled=False)}
+    note_inbound_trace("inv-trace", headers)
+    result = asyncio.run(handlers.invoke(PAYLOAD, _context()))
+    assert result["status"] == "completed"
+    assert execution.effects == ["proof"]
+
+    trace = _one_turn_trace()
+    root = _root_span(trace)
+    assert trace.info.tags["apx.outbound.trace_id"] == traceparent_trace_id(headers["traceparent"])
+    assert root.attributes["apx.traceparent"] == headers["traceparent"]
+
+
+@pytest.mark.unit
+def test_native_turn_without_headers_exports_root_trace(execution: Any, trace_store: None,  # noqa: F811
+                                                        ) -> None:
+    """No stashed headers: the turn exports a new root trace, as before, with
+    no inbound correlation stamps."""
     import asyncio
 
     from apx_agent._durable_agent import compile_durable_handlers
@@ -138,18 +192,22 @@ def test_native_turn_without_headers_starts_new_root(execution: Any, recording_t
     result = asyncio.run(handlers.invoke(PAYLOAD, _context()))
     assert result["status"] == "completed"
     assert execution.effects == ["proof"]
-    assert graph_span["graph.invoke"].parent_id is None
+
+    trace = _one_turn_trace()
+    root = _root_span(trace)
+    assert "apx.outbound.trace_id" not in trace.info.tags
+    assert "apx.traceparent" not in (root.attributes or {})
 
 
 @pytest.mark.unit
-def test_native_http_trace_headers_reach_the_turn(execution: Any, recording_traces: None,  # noqa: F811
-                                                  graph_span: dict[str, Any],
-                                                  monkeypatch: pytest.MonkeyPatch,
-                                                  tmp_path: Path) -> None:
-    """POST /api/invocations with a traceparent: the queued turn joins the caller's trace."""
+def test_native_http_turn_exports_correlated_root_trace(execution: Any, trace_store: None,  # noqa: F811
+                                                        monkeypatch: pytest.MonkeyPatch,
+                                                        tmp_path: Path) -> None:
+    """POST /api/invocations with a traceparent: the queued turn exports a root
+    trace stamped with the inbound trace id."""
     import uuid
 
-    from apx_agent import inject_tracing_headers
+    from apx_agent._audit import traceparent_trace_id
     from apx_agent._durable_agent import compile_to_durable_agent_server
     from tests.test_runtime_targets import _write_native_pyproject
 
@@ -159,18 +217,18 @@ def test_native_http_trace_headers_reach_the_turn(execution: Any, recording_trac
     monkeypatch.setenv("DATABRICKS_AGENTBRICKS_RUNTIME_STORE_LOCAL", "true")
     app = compile_to_durable_agent_server(execution.agent, model="test", service_ws=execution.ws,
                                           checkpointer=InMemorySaver())
+    headers = {"traceparent": _traceparent(sampled=True)}
     with TestClient(app) as client:
-        with mlflow.start_span("caller") as caller:
-            headers = inject_tracing_headers({})
         body = {"id": str(uuid.uuid4()), "session_id": "trace-session",
                 "input": {"messages": [{"role": "user", "content": "record"}]}}
         response = client.post("/api/invocations", json=body, headers=headers)
     assert response.status_code == 200, response.text
     assert response.json()["output"]["status"] == "completed"
     assert execution.effects == ["proof"]
-    span = graph_span["graph.invoke"]
-    assert span.trace_id == caller.trace_id
-    assert span.parent_id == caller.span_id
+
+    trace = _one_turn_trace()
+    _root_span(trace)
+    assert trace.info.tags["apx.outbound.trace_id"] == traceparent_trace_id(headers["traceparent"])
 
 
 @pytest.mark.unit
