@@ -74,6 +74,9 @@ cli.py; the heavy lifting lives in helper modules under
 | Task | Open first |
 | --- | --- |
 | Find a CLI command | `cli.py` — grep `def <name>`; groups: `agents`, `traces`, `eval`, `uc`, `preview`, `supervisor`, `handoff`, `fleet`, `label`, `releases`, `canary`, `governance`, `memory`, `examples`, `mcp`, `resources` |
+| Agent construction / wiring | `_agents.py`, `_wiring.py` (`setup_agent`), `_runtime_targets.py` (`compile_agent`), `_models.py`; tests `test_agents*.py`, `test_wiring.py` |
+| Declared resources | `_resources.py`, `_agent_toml.py`; tests `test_resources.py`, `test_agent_toml.py` |
+| Runtime targets | `docs/running/runtime-targets.md`, `_runtime_targets.py` |
 | Deploy / releases | `agents deploy`, `_deploy_from_yaml` in cli.py; `_agentbricks_deploy.py`, `_apps_api_deploy.py`, `_deploy_state.py`; tests `test_*deploy*.py` |
 | Doctor / diagnostics | `doctor`, `agents doctor`, `mcp doctor` in cli.py; `_doctor.py`, `_doctor_durable.py`; tests `test_doctor*.py` |
 | Preview apps | `preview up/down/promote` in cli.py; `_preview.py`, `_preview_genie.py`, `_preview_lakebase.py`, `_preview_uc.py`; tests `test_preview*.py` |
@@ -83,7 +86,10 @@ cli.py; the heavy lifting lives in helper modules under
 | Memory / session store | `memory` group in cli.py; `_memory.py`, `_memory_lakebase.py`, `_memory_managed.py`, `_memory_tools.py`, `_memory_wiring.py`, `_composite_session.py`, `_session_state.py`, `_conversation_lakebase.py`, `_checkpoint_lakebase.py`; tests `test_memory*.py` |
 | Tenant SQL tools | `_tenant_sql.py` (consumed by `sql_tools.py`, `_wiring.py`, `_doctor.py`, `_durable_agent.py`) |
 | Traces | `traces` group in cli.py; `_trace_store.py` |
+| MLflow tracing | `_mlflow_tracing.py`, `_inspection.py`; tests `test_mlflow_tracing.py`, `test_inspection.py` |
 | Beads (work tracker) | `scripts/beads/beads.py`, `.github/workflows/beads-*.yml`; test `python/tests/test_beads_pr_ref.py` |
+| Databricks SDK signatures | grep the installed SDK, never Read whole files: `grep -n "class .*Api\|def <name>" python/.venv/lib/python3.12/site-packages/databricks/sdk/service/{iam,catalog,sql,dashboards}.py`, then Read with offset/limit |
+| Changelog entry | `CHANGELOG.md` `## [Unreleased]`: Read only the top ~40 lines |
 
 ## Searching and testing efficiently
 
