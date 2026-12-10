@@ -77,19 +77,21 @@ Surprising findings:
   Serving deploy (`log_agent`)" as a ChatAgent consumer. `log_agent` was
   deleted with the Model Serving deploy target (#1003/#1004;
   `grep -rn "log_agent" python/src` finds nothing). That row is stale.
-- `_invocations.py` holds the repo's only inbound trace-header continuation
-  (`continue_trace_from_headers`), and after #1388 only A2A uses it: the
-  native host deliberately does **not** continue the caller's trace (#1380,
-  #1384), and the legacy `/invocations` route now follows the same pattern
-  (#1388). Databricks' full-trace export drops any span with a remote parent,
-  so a continued turn exports nothing, and the hosting proxy injects and
-  rewrites `traceparent` anyway. Instead each turn's own root trace records a
-  sampled inbound header (`apx.outbound.trace_id` tag, `apx.traceparent`
-  attribute, gated by `sampled_traceparent` from #1386), so every turn
-  exports and correlation is by trace id plus those stamps
-  ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)). A2A keeps its
-  documented shared-trace continuation (#443) — and the same export exposure
-  behind the proxy.
+- No serving host continues the caller's trace any more: the native host
+  deliberately does **not** continue it (#1380, #1384), the legacy
+  `/invocations` route follows the same pattern (#1388), and A2A followed in
+  #1391 (the deprecated ResponsesAgent host still calls
+  `continue_trace_from_headers`; it is out of scope). Databricks' full-trace
+  export drops any span with a remote parent, so a continued turn exports
+  nothing, and the hosting proxy injects and rewrites `traceparent` anyway.
+  Instead each turn's own root trace records a sampled inbound header
+  (`apx.outbound.trace_id` tag, `apx.traceparent` attribute, gated by
+  `sampled_traceparent` from #1386), so every turn exports and correlation is
+  by trace id plus those stamps
+  ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)). Since #1391 a
+  validated `x-apx-conversation` header is also stamped as the trace's
+  `mlflow.trace.session` (falling back to the turn's local session id), so
+  MLflow groups a whole multi-agent conversation.
 - The dev UI is mounted on **deployed** Apps deliberately ("so peers can
   discover each other from a live App URL", `_wiring.py:1463`), not only
   locally. Separating it is a product decision with an auth model
@@ -260,9 +262,12 @@ Quoted from `_invocations.py:8-39`:
   gated by `sampled_traceparent`, #1386) — correlation by trace id plus the
   recorded attributes, not shared parentage, because the hosting proxy
   injects/rewrites `traceparent` and full-trace export drops remote-parented
-  spans. The native host does the same (#1380, #1384, `_durable_agent.py`).
-  A2A (`_a2a.py`) still passes `continue_trace=True` — the repo's only
-  remaining inbound trace-header continuation (#443). The SDK's
+  spans. The native host does the same (#1380, #1384, `_durable_agent.py`),
+  and A2A followed in #1391 — no serving host continues the inbound trace any
+  more (the deprecated ResponsesAgent host excepted). Since #1391 every
+  inbound host also stamps a validated `x-apx-conversation` header as the
+  trace's `mlflow.trace.session` (fallback: the turn's local session id), so
+  one conversation id groups a whole multi-agent conversation. The SDK's
   `DurableAgentServer._invoke_request` itself does not call it
   ([apx-pzd-2026-11-21](../evidence/apx-pzd-2026-11-21/README.md)).
 - Env: `APX_AGENT_MLFLOW_AUTOLOG` (autolog in `create_app` lifespan,

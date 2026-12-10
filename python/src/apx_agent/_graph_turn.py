@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from ._budget import accrue_turn, cap_for, enforce_after_turn, enforce_before_turn, usd_cap_for
 from ._errors import SessionBudgetExceeded
-from ._mlflow_tracing import safe_span
+from ._mlflow_tracing import current_conversation_id, safe_span, stamp_trace_conversation
 
 
 @dataclass(frozen=True)
@@ -159,6 +159,10 @@ def run_graph_turn(
                     result = value
             if result is None:
                 raise RuntimeError("Graph stream completed without a state result")
+        # LangGraph autolog overwrites mlflow.trace.session with the checkpoint
+        # thread id DURING the graph run, so the conversation stamp (#1391)
+        # must land after it, still inside the turn's root span.
+        stamp_trace_conversation(current_conversation_id())
 
     paused = read_interrupt(graph, config)
     if paused is not None:

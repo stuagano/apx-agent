@@ -59,7 +59,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -68,12 +68,19 @@ from fastapi.responses import StreamingResponse
 from ._agents import BaseAgent
 from ._async_bridge import make_async_stream
 from ._audit import (
+    CONVERSATION_HEADER,
     TRACEPARENT_HEADER,
     AuditAttrs,
     sampled_traceparent,
     stamp_caller_correlation,
+    valid_conversation_id,
 )
-from ._mlflow_tracing import continue_trace_from_headers, safe_span
+from ._mlflow_tracing import (
+    _ACTIVE_CONVERSATION,
+    current_session_id,
+    safe_span,
+    stamp_trace_conversation,
+)
 
 if TYPE_CHECKING:
     from ._models import AgentConfig
@@ -87,32 +94,39 @@ def _inbound_request_span(
     *,
     name: str,
     attributes: dict[str, Any],
-    continue_trace: bool = True,
 ):
     """Open and stamp the request span for an inbound HTTP request.
 
-    ``continue_trace=True`` (A2A, #443) joins the caller's trace so both
-    agents' spans share one trace id. ``/invocations`` passes ``False``
-    (#1388), like the native host (#1384): the hosting proxy injects and
-    rewrites ``traceparent``, and full-trace export drops any span with a
-    remote parent, so a continued turn would never export. The turn is a
-    local root trace instead, correlated by trace id — stamped only when the
-    inbound ``traceparent`` is valid and sampled (#1386); an unsampled,
-    malformed or missing header records nothing.
+    Every turn is a local root trace (#1384, #1388, #1391): the hosting proxy
+    injects and rewrites ``traceparent``, and full-trace export drops any span
+    with a remote parent, so a continued turn would never export. The turn is
+    correlated by trace id instead — stamped only when the inbound
+    ``traceparent`` is valid and sampled (#1386); an unsampled, malformed or
+    missing header records nothing.
+
+    A valid ``x-apx-conversation`` header (#1391) is bound for the turn's own
+    outbound calls and stamped as the trace's ``mlflow.trace.session`` when
+    the turn ends — after the inner spans, which stamp the local session as
+    they run, so the conversation id wins. With no valid header the exit
+    stamp re-stamps that same local session (the fallback).
     """
-    with continue_trace_from_headers(headers) if continue_trace else nullcontext():
+    conversation = valid_conversation_id(headers.get(CONVERSATION_HEADER))
+    token = _ACTIVE_CONVERSATION.set(conversation)
+    try:
         with safe_span(
             name,
             span_type="CHAIN",
             attributes=attributes,
         ) as span:
-            if continue_trace:
+            traceparent = headers.get(TRACEPARENT_HEADER)
+            if traceparent is not None and sampled_traceparent(traceparent):
                 stamp_caller_correlation(span, headers)
-            else:
-                traceparent = headers.get(TRACEPARENT_HEADER)
-                if traceparent is not None and sampled_traceparent(traceparent):
-                    stamp_caller_correlation(span, headers)
-            yield span
+            try:
+                yield span
+            finally:
+                stamp_trace_conversation(conversation or current_session_id())
+    finally:
+        _ACTIVE_CONVERSATION.reset(token)
 
 
 async def _traced_stream(
@@ -123,8 +137,7 @@ async def _traced_stream(
     stream_factory: Callable[[], AsyncIterator[str]],
 ) -> AsyncIterator[str]:
     """Keep the request span open for the stream body lifetime."""
-    with _inbound_request_span(headers, name=name, attributes=attributes,
-                               continue_trace=False):
+    with _inbound_request_span(headers, name=name, attributes=attributes):
         async for item in stream_factory():
             yield item
 
@@ -384,7 +397,6 @@ def mount_invocations_route(
             request.headers,
             name="POST /invocations",
             attributes=span_attributes,
-            continue_trace=False,
         ):
             from ._tenant_sql import TenantRefusedError, trusted_request_headers
 

@@ -254,21 +254,20 @@ def _post_count(transport: _RecordingASGITransport) -> int:
 
 
 def _eventually_complete_trace(
-    sender: Any,
     protocol: str,
     *,
     before_ids: frozenset[str] = frozenset(),
     timeout_seconds: float = 8.0,
 ) -> Any:
-    """Return this leg's complete trace, however the ingress protocol roots it.
+    """Return this leg's complete trace from the store.
 
-    a2a keeps the #443 continuation: the caller span joins the sender's live
-    in-memory trace, snapshotted while the export barrier is open.
-    ``/invocations`` turns are local root traces (#1388) — read back from the
-    store (export is synchronous in this test; ``before_ids`` excludes the
-    direct leg's and earlier legs' traces). Do not call search_traces with
-    flush or flush_trace_async_logging: both join MLflow's process-wide
-    async export queue and hang xdist workers.
+    Every ingress protocol's turn is a local root trace (#1388; A2A included
+    after #1391 — the hosting proxy rewrites ``traceparent`` and full-trace
+    export drops remote-parented spans) — read back from the store (export is
+    synchronous in this test; ``before_ids`` excludes the direct leg's and
+    earlier legs' traces). Do not call search_traces with flush or
+    flush_trace_async_logging: both join MLflow's process-wide async export
+    queue and hang xdist workers.
     """
     route_name = "POST / (A2A)" if protocol == "a2a" else f"POST {_route(protocol)}"
     deadline = time.monotonic() + timeout_seconds
@@ -291,32 +290,6 @@ def _eventually_complete_trace(
             for event in (span.events or [])
         )
         return has_caller and has_remote and has_progress
-
-    if protocol == "a2a":
-        from mlflow.tracing.trace_manager import InMemoryTraceManager
-
-        while True:
-            tm = InMemoryTraceManager.get_instance()
-            with tm.get_trace(sender.trace_id) as live:
-                if live is not None:
-                    snapshot = live.to_mlflow_trace()
-                    observed = [
-                        {
-                            "name": span.name,
-                            "parent_id": span.parent_id,
-                            "agent_name": (span.attributes or {}).get("apx.agent.name"),
-                            "events": [event.name for event in (span.events or [])],
-                        }
-                        for span in snapshot.data.spans
-                    ]
-                    if _complete(snapshot.data.spans):
-                        return snapshot
-            if time.monotonic() >= deadline:
-                raise AssertionError(
-                    f"live trace {sender.trace_id} incomplete for {protocol} after "
-                    f"{timeout_seconds:.1f}s; observed={observed!r}"
-                )
-            time.sleep(0.05)
 
     from apx_agent._mlflow_tracing import search_traces_for_experiment
 
@@ -359,16 +332,12 @@ def _assert_real_parentage(trace: Any, sender: Any, protocol: str) -> list[Any]:
         if span.name == route_name
         and (span.attributes or {}).get("apx.agent.name") == "declared-graph"
     )
-    if protocol == "a2a":
-        # #443: the A2A route continues the inbound trace.
-        assert any(span.span_id == sender.span_id for span in spans)
-        assert request_span.parent_id == sender.span_id
-    else:
-        # #1388: the /invocations turn is a local root trace — the inbound
-        # traceparent is recorded on it, never continued.
-        assert request_span.parent_id is None
-        assert trace.info.trace_id != sender.trace_id
-        assert (request_span.attributes or {}).get("apx.traceparent")
+    # #1388, and A2A after #1391: the turn is a local root trace — the
+    # inbound traceparent is recorded on it, never continued. Correlation is
+    # by trace id and the shared conversation session, not shared parentage.
+    assert request_span.parent_id is None
+    assert trace.info.trace_id != sender.trace_id
+    assert (request_span.attributes or {}).get("apx.traceparent")
     remote_span = next(
         span
         for span in spans
@@ -577,7 +546,6 @@ def test_generated_declared_binding_runs_one_logical_graph_across_protocols(
                 senders[protocol] = request_result.sender
                 try:
                     traces_by_protocol[protocol] = _eventually_complete_trace(
-                        request_result.sender,
                         protocol,
                         before_ids=before_ids,
                     )

@@ -755,8 +755,10 @@ Native handlers also do not continue an inbound MLflow trace. The invocation
 context passed by the SDK carries `invocation_id`, `session_id`, `attempt`,
 `request_auth`, and `emit`. It has no trace headers. AgentKit may open its own
 root span when its tracing destination and experiment are both configured.
-`continue_trace_from_headers` stays on the legacy `/invocations` and
-`/responses` routes, where those routes still own the caller-facing contract.
+No serving host continues the inbound trace any more: `/invocations` (#1388)
+and A2A (#1391) record a sampled inbound `traceparent` on their own root
+trace instead, and `continue_trace_from_headers` remains only in the
+deprecated ResponsesAgent host.
 
 Those routes are still live consumers, not leftovers. `create_app` mounts
 `POST /invocations` through `chat_agent_for` and `POST /responses` through the

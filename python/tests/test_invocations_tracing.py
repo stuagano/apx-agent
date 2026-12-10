@@ -8,8 +8,8 @@ trace instead — sampled header, unsampled header, malformed header, or no
 header alike. A valid, sampled ``traceparent`` is recorded on that root trace
 (the ``apx.outbound.trace_id`` trace tag and the ``apx.traceparent`` span
 attribute, via ``stamp_caller_correlation``, exactly like the native host);
-anything else records nothing (#1386). A2A keeps the shared-trace continuation
-of #443 — it has the same export exposure behind the proxy, out of scope here.
+anything else records nothing (#1386). A2A followed the same pattern in #1391
+(test_conversation_session.py covers it).
 
 These tests use a FileStore, which has no span-level ingestion, so — as on
 Databricks — only complete, locally-rooted traces are exported (the same
