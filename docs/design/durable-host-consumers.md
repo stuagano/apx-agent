@@ -37,12 +37,12 @@ below. The separately authorized [apx-h0f session/invocation run](../evidence/ap
 and [apx-aub external-effect run](../evidence/apx-aub-2026-11-20/README.md)
 each close only that item, not the others or consumer retirement.
 
-## ChatAgent / Model Serving (keep until those products move)
+## ChatAgent (keep until its consumers migrate)
 
 | Production module | Why it still uses ChatAgent |
 |---|---|
-| `_chat_agent.py` | `chat_agent_for` / `compile_to_chat_agent` / `log_agent` |
-| `cli.py` | Model Serving deploy (`log_agent`); `eval test` smoke (`compile_to_chat_agent`) |
+| `_chat_agent.py` | `chat_agent_for` / `compile_to_chat_agent` |
+| `cli.py` | `eval test` smoke (`compile_to_chat_agent`) |
 | `_run_once.py` | One-shot local/Jobs invoke |
 | `_eval.py` | Scored eval runs |
 | `_dev.py` | Dev-UI compile path |
@@ -51,8 +51,8 @@ each close only that item, not the others or consumer retirement.
 | `_wiring.py` `create_app` | Mounts `/invocations` and A2A for `responses_agent` Apps and local `create_app` |
 
 Native DurableAgentServer does **not** call these. Deleting `_chat_agent.py`
-would break Model Serving deploy, eval, `eval test`, Jobs `run_once`, the
-Responses compatibility Apps host, and A2A on that host.
+would break eval, `eval test`, Jobs `run_once`, the Responses compatibility
+Apps host, and A2A on that host.
 
 ## Responses compiler (keep compatibility)
 
