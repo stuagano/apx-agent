@@ -69,7 +69,7 @@ _CHECKBOX = re.compile(r"(?m)^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+\S")
 # Issue sections that hold a ticket's acceptance criteria (GitHub issue forms
 # render each field as a "### Label" heading).
 _ISSUE_CRITERIA = re.compile(
-    r"(?ims)^#{1,6}[ \t]*(?:acceptance criteria|verification)[ \t]*\n+(.*?)(?=^#{1,6}[ \t]+\S|\Z)"
+    r"(?ims)^#{1,6}[ \t]*(?:acceptance criteria|verification|done when)[ \t]*\n+(.*?)(?=^#{1,6}[ \t]+\S|\Z)"
 )
 PUSH_ATTEMPTS = 5
 # (PR number, bead id) pairs where the PR names a bead without finishing it.
@@ -182,7 +182,7 @@ def criteria_gap(title: str, body: str) -> str:
 
 
 def issue_criteria(body: str) -> str:
-    """Acceptance criteria text from an issue body's criteria or Verification section."""
+    """Acceptance criteria text from an issue body's criteria, Verification, or Done when section."""
     match = _ISSUE_CRITERIA.search(body)
     if match is None:
         return ""

@@ -116,6 +116,13 @@ def test_issue_criteria_reads_the_criteria_or_verification_section() -> None:
     assert beads.issue_criteria("no sections here") == ""
 
 
+def test_issue_criteria_reads_a_done_when_section() -> None:
+    body = "## Goal\n\nDo X.\n\n## Done when\n\n- X works\n- tests pass\n\n## Notes\n\nn/a\n"
+    assert beads.issue_criteria(body) == "- X works\n- tests pass"
+    both = "## Acceptance criteria\n- A wins\n\n## Done when\n- B loses\n"
+    assert beads.issue_criteria(both) == "- A wins"
+
+
 def test_close_still_sees_an_id_on_an_exempt_pr() -> None:
     ids = beads.referenced_bead_ids("chore apx-om5", "", "dependabot/uv")
     assert ids == ["apx-om5"]
