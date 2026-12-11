@@ -630,15 +630,23 @@ UNSUPPORTED scenario still reads metadata, which is the feature check), and
 scratch SP deleted (`NotFound`), its `authorization/tokens` `CAN_USE` entry
 gone with it, the temp config file removed.
 
-**Unsupported service — BLOCKED.** Read-only GET of a missing memory store
-and of a missing session store returned `AgentCliError` / `NOT_FOUND` on
-every workspace available to the operator: `fevm-classic-oauth` (memory and
-session), `fevm-stable` (memory and session), and the `ug-oauth` profile on
-`<workspace>` (memory and session). The remaining configured profiles are
-MCP endpoint profiles, not workspaces. No workspace setting was toggled.
-The case stays open until an operator supplies a workspace whose store GET
-returns `FEATURE_DISABLED`, `NOT_IMPLEMENTED`, or `UNIMPLEMENTED`; the
-accepted-code set was not widened.
+**Unsupported service — BLOCKED, criterion not met.** Read-only GET of a
+missing memory store and of a missing session store returned
+`AgentCliError` / `NOT_FOUND` on every workspace available to the operator:
+`fevm-classic-oauth` (memory and session), `fevm-stable` (memory and
+session), and the `ug-oauth` profile on `<workspace>` (memory and
+session). The remaining configured profiles are MCP endpoint profiles, not
+workspaces. No workspace setting was toggled. The case stays open until an
+operator supplies a workspace whose store GET returns `FEATURE_DISABLED`,
+`NOT_IMPLEMENTED`, or `UNIMPLEMENTED`; the accepted-code set was not
+widened and must not be widened to accept `NOT_FOUND`. This blocker is
+tracked by follow-up issue
+[#1382](https://github.com/stuagano/apx-agent/issues/1382): the
+unsupported-service half of `apx-l79` criterion 3 stays **BLOCKED and is
+recorded as not met**. It closes only with a live run against a workspace
+that does not offer the managed store service, supplied by an operator who
+has one; every workspace currently available to the operator offers the
+service.
 
 **App-process startup — VERIFIED.** Disposable App
 `apx-855-scratch-app-2fa6924c`, deployed with the repo's Apps API path

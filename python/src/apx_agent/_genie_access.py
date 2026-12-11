@@ -127,15 +127,40 @@ class SpaceReport:
 
 @dataclass(frozen=True)
 class _SpaceData:
-    tables: tuple[str, ...]
-    metric_views: tuple[str, ...]
-    volumes: tuple[str, ...]
+    tables: list[str]
+    metric_views: list[str]
+    volumes: list[str]
 
 
 @dataclass(frozen=True)
 class _SpaceRead:
     warehouse_id: str | None
     data: _SpaceData | None  # None when serialized_space is missing or unparseable
+
+
+@dataclass(frozen=True)
+class _BindingRow:
+    """One doctor row plus the space report it came from (None when the row skips early)."""
+
+    row: Check
+    report: SpaceReport | None
+
+
+@dataclass(frozen=True)
+class _VolumeRow:
+    """One doctor row plus the GRANT statements it printed."""
+
+    row: Check
+    statements: list[str]
+
+
+@dataclass(frozen=True)
+class ProjectPlan:
+    """Agent, authorization plan and config compiled the way doctor's declared-tools check builds them."""
+
+    agent: Any
+    plan: Any
+    cfg: Any
 
 
 _LAST_GRANT_PLAN: GenieGrantPlan | None = None
@@ -288,20 +313,20 @@ def _resolve_space(ws: Any, space_id: str) -> _SpaceRead:
         return _SpaceRead(warehouse_id, None)
     sources = serialized.get("data_sources")
     if not isinstance(sources, dict):
-        return _SpaceRead(warehouse_id, _SpaceData((), (), ()))
+        return _SpaceRead(warehouse_id, _SpaceData([], [], []))
 
-    def identifiers(key: str) -> tuple[str, ...]:
+    def identifiers(key: str) -> list[str]:
         items = sources.get(key)
         if not isinstance(items, list):
-            return ()
-        return tuple(
+            return []
+        return [
             item["identifier"]
             for item in items
             if isinstance(item, dict) and isinstance(item.get("identifier"), str)
-        )
+        ]
 
     volume_items = sources.get("volumes")
-    volumes = tuple(
+    volumes = [
         name
         for name in (
             _volume_name(item.get("path"))
@@ -309,7 +334,7 @@ def _resolve_space(ws: Any, space_id: str) -> _SpaceRead:
             if isinstance(item, dict)
         )
         if name is not None
-    )
+    ]
     return _SpaceRead(
         warehouse_id,
         _SpaceData(identifiers("tables"), identifiers("metric_views"), volumes),
@@ -489,28 +514,28 @@ def _user_principal(ws: Any) -> PrincipalResolution:
     return PrincipalResolution(name, None)
 
 
-def _binding_row(ws: Any, binding: SpaceBinding, resolution: PrincipalResolution) -> tuple["Check", SpaceReport | None]:
+def _binding_row(ws: Any, binding: SpaceBinding, resolution: PrincipalResolution) -> _BindingRow:
     """One doctor row for one (space, identity) binding."""
     from ._doctor import Check, Status  # noqa: PLC0415
 
     label = f"Genie access ({binding.space_id[:20]})"
     if resolution.problem is not None or resolution.principal is None:
-        return Check(label, Status.SKIP, resolution.problem or "the runtime identity is unresolved"), None
+        return _BindingRow(Check(label, Status.SKIP, resolution.problem or "the runtime identity is unresolved"), None)
     principal = resolution.principal
     who = f"app SP {principal}" if binding.identity == "app" else principal
     report = inspect_space(ws, binding, principal)
     if report.space_missing:
-        return Check(
+        return _BindingRow(Check(
             label, Status.FAIL,
             f"space {binding.space_id} does not exist ({binding.origin})",
             "Confirm the space ID, or create the space first.",
-        ), report
+        ), report)
     if report.unreadable is not None:
-        return Check(
+        return _BindingRow(Check(
             label, Status.WARN,
             f"could not read space {binding.space_id} ({report.unreadable}); access is unverified",
             "Doctor reads the space as the identity running it; confirm it can read the space.",
-        ), report
+        ), report)
     if report.missing:
         fixes: list[str] = []
         platform = [item for item in report.missing if item.startswith("CAN ")]
@@ -528,39 +553,39 @@ def _binding_row(ws: Any, binding: SpaceBinding, resolution: PrincipalResolution
         detail = f"{who} is missing: {'; '.join(report.missing)}"
         if report.unverifiable:
             detail += f"; unverified: {', '.join(report.unverifiable)}"
-        return Check(label, Status.FAIL, detail, "\n".join(fixes) or None), report
+        return _BindingRow(Check(label, Status.FAIL, detail, "\n".join(fixes) or None), report)
     unverified = list(report.unverifiable)
     if report.definition_unverified:
         unverified.append("tables and volumes (the space returned no serialized_space)")
     if unverified:
-        return Check(
+        return _BindingRow(Check(
             label, Status.WARN,
             f"could not list grants for {', '.join(unverified)} — access for {who} is unverified",
             "Doctor reads grants as the identity running it; run it as an owner or a principal with "
             "MANAGE on these objects, or check with SHOW GRANTS.",
-        ), report
+        ), report)
     if binding.identity == "user":
-        return Check(
+        return _BindingRow(Check(
             label, Status.WARN,
             f"verified for {principal} (the identity running doctor); every end user who calls the "
             "agent needs the same access",
             "Grant each caller CAN RUN on the space, CAN USE on its warehouse, and SELECT / READ VOLUME "
             "on the data the space reads.",
-        ), report
-    return Check(
+        ), report)
+    return _BindingRow(Check(
         label, Status.OK,
         f"{who} has CAN RUN on the space, CAN USE on warehouse {report.warehouse_id}, and read access "
         "to the space's tables and volumes",
-    ), report
+    ), report)
 
 
-def _volume_row(ws: Any, binding: VolumeBinding, resolution: PrincipalResolution) -> tuple["Check", list[str]]:
-    """One doctor row for a tool-declared volume; returns (row, statements)."""
+def _volume_row(ws: Any, binding: VolumeBinding, resolution: PrincipalResolution) -> _VolumeRow:
+    """One doctor row for a tool-declared volume."""
     from ._doctor import Check, Status  # noqa: PLC0415
 
     label = f"Genie volume access ({binding.name})"
     if resolution.problem is not None or resolution.principal is None:
-        return Check(label, Status.SKIP, resolution.problem or "the runtime identity is unresolved"), []
+        return _VolumeRow(Check(label, Status.SKIP, resolution.problem or "the runtime identity is unresolved"), [])
     principal = resolution.principal
     who = f"app SP {principal}" if binding.identity == "app" else principal
     access = _check_uc_access(ws, principal, volumes=[binding.name])
@@ -568,26 +593,26 @@ def _volume_row(ws: Any, binding: VolumeBinding, resolution: PrincipalResolution
         detail = f"{who} is missing: {'; '.join(access.missing)}"
         if access.unverifiable:
             detail += f"; unverified: {', '.join(access.unverifiable)}"
-        return Check(
+        return _VolumeRow(Check(
             label, Status.FAIL, detail,
             "Volumes are never granted by deploy. Apply as a principal with MANAGE:\n    "
             + "\n    ".join(access.statements),
-        ), list(access.statements)
+        ), list(access.statements))
     if access.unverifiable:
-        return Check(
+        return _VolumeRow(Check(
             label, Status.WARN,
             f"could not list grants for {', '.join(access.unverifiable)} — access for {who} is unverified",
             "Doctor reads grants as the identity running it; run it as an owner or a principal with "
             "MANAGE on the volume, or check with SHOW GRANTS.",
-        ), []
+        ), [])
     if binding.identity == "user":
-        return Check(
+        return _VolumeRow(Check(
             label, Status.WARN,
             f"verified for {principal} (the identity running doctor); every end user who calls the "
             "agent needs the same access",
             "Grant each caller READ VOLUME on the volume.",
-        ), []
-    return Check(label, Status.OK, f"{who} has READ VOLUME on {binding.name}"), []
+        ), [])
+    return _VolumeRow(Check(label, Status.OK, f"{who} has READ VOLUME on {binding.name}"), [])
 
 
 # ---------------------------------------------------------------------------
@@ -671,16 +696,16 @@ def check_genie_access(
     statements: list[str] = []
     warehouse_for_grants: str | None = None
     for binding in inventory.spaces:
-        row, report = _binding_row(ws, binding, resolution_for(binding.identity))
-        rows.append(row)
-        if report is not None:
-            statements.extend(report.statements)
-            if warehouse_for_grants is None and report.warehouse_id is not None:
-                warehouse_for_grants = report.warehouse_id
+        binding_row = _binding_row(ws, binding, resolution_for(binding.identity))
+        rows.append(binding_row.row)
+        if binding_row.report is not None:
+            statements.extend(binding_row.report.statements)
+            if warehouse_for_grants is None and binding_row.report.warehouse_id is not None:
+                warehouse_for_grants = binding_row.report.warehouse_id
     for binding in inventory.tool_volumes:
-        row, volume_statements = _volume_row(ws, binding, resolution_for(binding.identity))
-        rows.append(row)
-        statements.extend(statement for statement in volume_statements if statement not in statements)
+        volume_row = _volume_row(ws, binding, resolution_for(binding.identity))
+        rows.append(volume_row.row)
+        statements.extend(statement for statement in volume_row.statements if statement not in statements)
     _LAST_GRANT_PLAN = GenieGrantPlan(tuple(statements), warehouse_for_grants)
     return rows
 
@@ -794,8 +819,8 @@ def apply_grant_plan(ws: Any, plan: GenieGrantPlan) -> list[GrantOutcome]:
     return outcomes
 
 
-def load_project_plan(cwd: Path, ws: Any) -> tuple[Any, Any, Any]:
-    """(agent, plan, config) compiled the way doctor's declared-tools check builds them.
+def load_project_plan(cwd: Path, ws: Any) -> ProjectPlan:
+    """Agent, plan and config compiled the way doctor's declared-tools check builds them.
 
     Used by ``resources genie-grants`` so the command sees the same Python
     factory resources doctor checks.
@@ -817,4 +842,4 @@ def load_project_plan(cwd: Path, ws: Any) -> tuple[Any, Any, Any]:
         plan = compile_authorization_plan(
             agent, model=cfg.model if cfg else "", agent_identity=cfg.identity if cfg else None
         )
-    return agent, plan, cfg
+    return ProjectPlan(agent, plan, cfg)

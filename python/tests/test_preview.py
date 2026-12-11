@@ -167,12 +167,12 @@ def test_marker_roundtrip() -> None:
 
 def test_env_pairs_inject_preview_vars_and_keep_caller_pairs() -> None:
     pairs = pv.preview_env_pairs("feature-x", ("CATALOG=dev", "GENIE_SPACE_ID=abc"))
-    assert pairs == (
+    assert pairs == [
         "APX_PREVIEW=1",
         "APX_PREVIEW_BRANCH=feature-x",
         "CATALOG=dev",
         "GENIE_SPACE_ID=abc",
-    )
+    ]
 
 
 def test_env_pairs_reject_reserved_names() -> None:
