@@ -2,7 +2,9 @@ name: beads
 
 # A pull request must name a bead. The id can be in the title, the body, or
 # the branch (wt/bead/issue/<id>). dependabot[bot], github-actions[bot], and
-# the beads:exempt label skip this check.
+# the beads:exempt label skip this check. A PR that closes an issue (Fixes/
+# Closes/Resolves #N) must also carry the graded acceptance-criteria checklist
+# (all items checked) in its body; Refs #N PRs only need the bead id.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]

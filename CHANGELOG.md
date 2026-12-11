@@ -6,6 +6,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **The beads PR check requires a graded acceptance-criteria checklist on PRs that close an issue.**
+  A PR with `Fixes/Closes/Resolves #N` fails `beads / bead-ref` unless its body has
+  an "Acceptance criteria" section (or the `ticket-discipline` marker block) with
+  every item checked. `Refs #N` PRs and `beads:exempt` are unchanged. Beads made
+  from a GitHub issue now take the issue's "Acceptance criteria" or
+  "Verification" section as the bead's acceptance criteria. AGENTS.md says to
+  create beads with `--acceptance`.
 - **One conversation id travels across agent hops so MLflow groups a whole
   multi-agent conversation (#1391).** Outbound agent-to-agent calls — both
   remote host types in `_remote.py` (SDK, direct HTTP, the durable contract
