@@ -17,7 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from apx_agent import _handoff
-from apx_agent._genie_access import SpaceBinding, SpaceReport
+from apx_agent._genie_access import ProjectPlan, SpaceBinding, SpaceReport
 from apx_agent._handoff import (
     GenerateResult,
     HandoffPlan,
@@ -349,7 +349,7 @@ def _cli_harness(monkeypatch: pytest.MonkeyPatch, ws: MagicMock,
     monkeypatch.setattr(cli, "_require_sdk", lambda profile: ws)
     monkeypatch.setattr(
         "apx_agent._genie_access.load_project_plan",
-        lambda cwd, client: (
+        lambda cwd, client: ProjectPlan(
             None,
             SimpleNamespace(user_resources=user_resources, service_resources=()),
             SimpleNamespace(name=name),

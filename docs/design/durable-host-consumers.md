@@ -210,11 +210,17 @@ Apps API App `apx-855-scratch-app-2fa6924c`; the packaged lifespan entered,
 degradation, then full teardown with readbacks). Unsupported-service is
 BLOCKED: `fevm-classic-oauth`, `fevm-stable` and the `ug-oauth` workspace all
 return `NOT_FOUND` for a missing store, and no available workspace lacks the
-service. Local SDK-transport tests,
-a successful `/readyz`, or constructing a saver do not close this gate; retain
-the actual deployment/run and independent binding evidence before claiming
-live acceptance. The probe does not deploy or enable recovery, and must not be
-used to restart a production listener.
+service. This blocker is tracked by follow-up issue
+[#1382](https://github.com/stuagano/apx-agent/issues/1382): the
+unsupported-service half of `apx-l79` criterion 3 stays **BLOCKED and is
+recorded as not met**. It closes only with a live run, supplied by an
+operator who has a workspace without the managed store service, whose store
+GET returns `FEATURE_DISABLED`, `NOT_IMPLEMENTED`, or `UNIMPLEMENTED`; the
+accepted-code set is not widened to accept `NOT_FOUND`. Local SDK-transport
+tests, a successful `/readyz`, or constructing a saver do not close this
+gate; retain the actual deployment/run and independent binding evidence
+before claiming live acceptance. The probe does not deploy or enable
+recovery, and must not be used to restart a production listener.
 
 **No custom runtime machinery is removed by apx-fgj.** ChatAgent consumers and
 compatibility routes above, policy/approval/audit wiring and the legacy

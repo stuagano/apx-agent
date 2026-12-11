@@ -234,7 +234,7 @@ def test_native_conversation_stamp_survives_langgraph_autolog(
 
     trace = _one_turn_trace()
     thread_id = session_thread_config(
-        getattr(execution.agent, "_name", None), "sess-auto", None
+        execution.agent._name, "sess-auto", None
     )["configurable"]["thread_id"]
     assert len(trace.data.spans) > 1, "autolog added no spans — not exercising the real path"
     assert _session_of(trace) == "conv-auto"
@@ -273,7 +273,7 @@ def test_native_conversation_id_never_reaches_checkpoint_key(
     result = asyncio.run(handlers.invoke(PAYLOAD, _context("inv-key", "sess-key")))
     assert result["status"] == "completed"
     expected = session_thread_config(
-        getattr(execution.agent, "_name", None), "sess-key", None
+        execution.agent._name, "sess-key", None
     )["configurable"]["thread_id"]
     assert result["checkpoint"]["thread_id"] == expected
     assert "conv-not-a-key" not in result["checkpoint"]["thread_id"]
