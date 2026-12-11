@@ -154,8 +154,10 @@ completed**. `search_traces` filtered on `tags.\`apx.invocation.id\`` returned
 `traceparent` trace id `8f50350ad56a5b042a0ce02fdad9ede8` is neither of those.
 `stamp_invocation_correlation` (`apx_agent._audit`) runs inside
 `safe_span("graph.invoke")` in `apx_agent._graph_turn`.
-`continue_trace_from_headers` (`apx_agent._mlflow_tracing`) is called from the
-compatibility host `_invocations._inbound_request_span`.
+`continue_trace_from_headers` (`apx_agent._mlflow_tracing`) was called from the
+compatibility host `_invocations._inbound_request_span` at the time of that
+run; `/invocations` stopped in #1388 and A2A — the last caller — in #1391, so
+only the deprecated ResponsesAgent host calls it now.
 `DurableAgentServer._invoke_request` does not call it. `MlflowClient.get_trace`
 and `agentbricks tracing get` reported missing span data, so the join is the
 trace-tag record. The full sanitized run is
@@ -208,11 +210,17 @@ Apps API App `apx-855-scratch-app-2fa6924c`; the packaged lifespan entered,
 degradation, then full teardown with readbacks). Unsupported-service is
 BLOCKED: `fevm-classic-oauth`, `fevm-stable` and the `ug-oauth` workspace all
 return `NOT_FOUND` for a missing store, and no available workspace lacks the
-service. Local SDK-transport tests,
-a successful `/readyz`, or constructing a saver do not close this gate; retain
-the actual deployment/run and independent binding evidence before claiming
-live acceptance. The probe does not deploy or enable recovery, and must not be
-used to restart a production listener.
+service. This blocker is tracked by follow-up issue
+[#1382](https://github.com/stuagano/apx-agent/issues/1382): the
+unsupported-service half of `apx-l79` criterion 3 stays **BLOCKED and is
+recorded as not met**. It closes only with a live run, supplied by an
+operator who has a workspace without the managed store service, whose store
+GET returns `FEATURE_DISABLED`, `NOT_IMPLEMENTED`, or `UNIMPLEMENTED`; the
+accepted-code set is not widened to accept `NOT_FOUND`. Local SDK-transport
+tests, a successful `/readyz`, or constructing a saver do not close this
+gate; retain the actual deployment/run and independent binding evidence
+before claiming live acceptance. The probe does not deploy or enable
+recovery, and must not be used to restart a production listener.
 
 **No custom runtime machinery is removed by apx-fgj.** ChatAgent consumers and
 compatibility routes above, policy/approval/audit wiring and the legacy

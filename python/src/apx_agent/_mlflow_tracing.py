@@ -216,6 +216,52 @@ def current_session_id() -> str | None:
     return _ACTIVE_SESSION.get() or None
 
 
+# The cross-hop conversation id (#1391): the value a validated inbound
+# ``x-apx-conversation`` header carried, or the turn's resolved conversation
+# id (inbound, else local session) where the host resolves it. Outbound calls
+# read it so one conversation id travels a whole multi-agent conversation.
+# Trace metadata only — never a thread id, checkpoint key, store key, or auth
+# input. Not reset: each request runs in its own context and the inbound
+# hosts rebind it (possibly to None) every turn.
+_ACTIVE_CONVERSATION: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "apx_active_conversation", default=None
+)
+
+
+def current_conversation_id() -> str | None:
+    """Return the conversation id outbound calls should propagate this turn.
+
+    The inbound id when this hop received a valid one, else the turn's local
+    session id — so the first hop of a conversation originates the id.
+    """
+    return _ACTIVE_CONVERSATION.get() or current_session_id()
+
+
+def set_active_conversation(conversation_id: str | None) -> None:
+    """Bind the turn's resolved conversation id (inbound, else local session)."""
+    _ACTIVE_CONVERSATION.set(conversation_id)
+
+
+def stamp_trace_conversation(conversation_id: str | None) -> None:
+    """Stamp ``mlflow.trace.session`` with the cross-hop conversation id (#1391).
+
+    Unlike ``set_trace_session`` this never rebinds ``_ACTIVE_SESSION``:
+    tools keep per-session state keyed by the LOCAL session id while traces
+    group by the conversation. Metadata only; never raises — a request must
+    not fail because tracing failed.
+    """
+    if not conversation_id or not is_mlflow_available():
+        return
+    import mlflow
+
+    try:
+        mlflow.update_current_trace(
+            metadata={TRACE_SESSION_METADATA_KEY: str(conversation_id)}
+        )
+    except Exception as exc:
+        logger.debug("Failed to stamp trace conversation: %s", exc)
+
+
 # ---------------------------------------------------------------------------
 # Span helpers
 # ---------------------------------------------------------------------------

@@ -254,58 +254,70 @@ def _post_count(transport: _RecordingASGITransport) -> int:
 
 
 def _eventually_complete_trace(
-    sender: Any,
     protocol: str,
     *,
+    before_ids: frozenset[str] = frozenset(),
     timeout_seconds: float = 8.0,
 ) -> Any:
-    """Snapshot the live in-memory trace while the export barrier is open.
+    """Return this leg's complete trace from the store.
 
-    Do not call search_traces with flush or flush_trace_async_logging:
-    both join MLflow's process-wide async export queue and hang xdist workers.
+    Every ingress protocol's turn is a local root trace (#1388; A2A included
+    after #1391 — the hosting proxy rewrites ``traceparent`` and full-trace
+    export drops remote-parented spans) — read back from the store (export is
+    synchronous in this test; ``before_ids`` excludes the direct leg's and
+    earlier legs' traces). Do not call search_traces with flush or
+    flush_trace_async_logging: both join MLflow's process-wide async export
+    queue and hang xdist workers.
     """
-    from mlflow.tracing.trace_manager import InMemoryTraceManager
-
     route_name = "POST / (A2A)" if protocol == "a2a" else f"POST {_route(protocol)}"
     deadline = time.monotonic() + timeout_seconds
     observed: list[dict[str, Any]] = []
+
+    def _complete(spans: list[Any]) -> bool:
+        has_caller = any(
+            span.name == route_name
+            and (span.attributes or {}).get("apx.agent.name") == "declared-graph"
+            for span in spans
+        )
+        has_remote = any(
+            span.name == "POST /invocations"
+            and (span.attributes or {}).get("apx.agent.name") == "pricing-service"
+            for span in spans
+        )
+        has_progress = any(
+            event.name == "apx.progress"
+            for span in spans
+            for event in (span.events or [])
+        )
+        return has_caller and has_remote and has_progress
+
+    from apx_agent._mlflow_tracing import search_traces_for_experiment
+
     while True:
-        tm = InMemoryTraceManager.get_instance()
-        with tm.get_trace(sender.trace_id) as live:
-            if live is not None:
-                snapshot = live.to_mlflow_trace()
-                spans = snapshot.data.spans
-                observed = [
-                    {
-                        "name": span.name,
-                        "parent_id": span.parent_id,
-                        "agent_name": (span.attributes or {}).get("apx.agent.name"),
-                        "events": [event.name for event in (span.events or [])],
-                    }
-                    for span in spans
-                ]
-                has_caller = any(
-                    span.name == route_name
-                    and (span.attributes or {}).get("apx.agent.name")
-                    == "declared-graph"
-                    for span in spans
-                )
-                has_remote = any(
-                    span.name == "POST /invocations"
-                    and (span.attributes or {}).get("apx.agent.name")
-                    == "pricing-service"
-                    for span in spans
-                )
-                has_progress = any(
-                    event.name == "apx.progress"
-                    for span in spans
-                    for event in (span.events or [])
-                )
-                if has_caller and has_remote and has_progress:
-                    return snapshot
+        for trace in search_traces_for_experiment(
+            "declared-a2a-binding-reality", return_type="list"
+        ):
+            if trace.info.trace_id in before_ids:
+                continue
+            roots = [span for span in trace.data.spans if span.parent_id is None]
+            if [span.name for span in roots] != [route_name]:
+                continue
+            if (roots[0].attributes or {}).get("apx.agent.name") != "declared-graph":
+                continue
+            observed = [
+                {
+                    "name": span.name,
+                    "parent_id": span.parent_id,
+                    "agent_name": (span.attributes or {}).get("apx.agent.name"),
+                    "events": [event.name for event in (span.events or [])],
+                }
+                for span in trace.data.spans
+            ]
+            if _complete(trace.data.spans):
+                return trace
         if time.monotonic() >= deadline:
             raise AssertionError(
-                f"live trace {sender.trace_id} incomplete for {protocol} after "
+                f"exported trace incomplete for {protocol} after "
                 f"{timeout_seconds:.1f}s; observed={observed!r}"
             )
         time.sleep(0.05)
@@ -313,7 +325,6 @@ def _eventually_complete_trace(
 
 def _assert_real_parentage(trace: Any, sender: Any, protocol: str) -> list[Any]:
     spans = trace.data.spans
-    assert any(span.span_id == sender.span_id for span in spans)
     route_name = "POST / (A2A)" if protocol == "a2a" else f"POST {_route(protocol)}"
     request_span = next(
         span
@@ -321,7 +332,12 @@ def _assert_real_parentage(trace: Any, sender: Any, protocol: str) -> list[Any]:
         if span.name == route_name
         and (span.attributes or {}).get("apx.agent.name") == "declared-graph"
     )
-    assert request_span.parent_id == sender.span_id
+    # #1388, and A2A after #1391: the turn is a local root trace — the
+    # inbound traceparent is recorded on it, never continued. Correlation is
+    # by trace id and the shared conversation session, not shared parentage.
+    assert request_span.parent_id is None
+    assert trace.info.trace_id != sender.trace_id
+    assert (request_span.attributes or {}).get("apx.traceparent")
     remote_span = next(
         span
         for span in spans
@@ -425,6 +441,10 @@ def test_generated_declared_binding_runs_one_logical_graph_across_protocols(
     old_tracking_uri = mlflow.get_tracking_uri()
     mlflow.set_tracking_uri(f"file://{tmp_path / 'mlruns'}")
     experiment = mlflow.set_experiment("declared-a2a-binding-reality")
+    # Synchronous export so /invocations root traces (#1388) are searchable as
+    # soon as their POST returns — no flush, which hangs xdist workers.
+    monkeypatch.setenv("MLFLOW_ENABLE_ASYNC_TRACE_LOGGING", "false")
+    mlflow.tracing.reset()
     senders: dict[str, Any] = {}
     traces_by_protocol: dict[str, Any] = {}
     route_observations: list[dict[str, Any]] = []
@@ -484,6 +504,14 @@ def test_generated_declared_binding_runs_one_logical_graph_across_protocols(
                     "remote": len(REMOTE_CALLS),
                     "posts": _post_count(transport),
                 }
+                from apx_agent._mlflow_tracing import search_traces_for_experiment
+
+                before_ids = frozenset(
+                    trace.info.trace_id
+                    for trace in search_traces_for_experiment(
+                        "declared-a2a-binding-reality", return_type="list"
+                    )
+                )
                 request_result = _request_with_sender(
                     client,
                     protocol=protocol,
@@ -518,8 +546,8 @@ def test_generated_declared_binding_runs_one_logical_graph_across_protocols(
                 senders[protocol] = request_result.sender
                 try:
                     traces_by_protocol[protocol] = _eventually_complete_trace(
-                        request_result.sender,
                         protocol,
+                        before_ids=before_ids,
                     )
                 finally:
                     request_result.export_barrier.end()

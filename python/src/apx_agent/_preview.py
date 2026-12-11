@@ -107,7 +107,7 @@ def is_preview_app(description: str | None) -> bool:
     return isinstance(description, str) and description.startswith(MARKER_PREFIX)
 
 
-def preview_env_pairs(slug: str, extra: Iterable[str]) -> tuple[str, ...]:
+def preview_env_pairs(slug: str, extra: Iterable[str]) -> list[str]:
     """``APX_PREVIEW=1`` + ``APX_PREVIEW_BRANCH=<slug>`` ahead of caller pairs.
 
     Caller pairs never override the generated preview metadata; collisions with
@@ -122,7 +122,7 @@ def preview_env_pairs(slug: str, extra: Iterable[str]) -> tuple[str, ...]:
                 f"--env {name}=... is reserved: preview up sets it from the branch. Drop it and rerun."
             )
         pairs.append(raw)
-    return tuple(pairs)
+    return pairs
 
 
 def resolve_preview_branch(branch: str | None, *, cwd: Path) -> str:

@@ -14,6 +14,7 @@ from databricks.sdk.errors import NotFound, PermissionDenied
 from apx_agent._doctor import Status
 from apx_agent._genie_access import (
     GenieGrantPlan,
+    ProjectPlan,
     apply_grant_plan,
     check_genie_access,
     last_grant_plan,
@@ -164,7 +165,8 @@ def test_missing_space_run_fails(tmp_path: Path) -> None:
     assert row.status is Status.FAIL
     assert "CAN RUN on the space" in row.detail
     assert "sp-1" in row.detail
-    assert "Redeploy to grant" in (row.fix or "")
+    assert row.fix is not None
+    assert "Redeploy to grant" in row.fix
 
 
 def test_missing_warehouse_use_fails(tmp_path: Path) -> None:
@@ -197,8 +199,9 @@ def test_missing_table_select_fails_and_prints_statements(tmp_path: Path) -> Non
     [row] = _app_check(tmp_path, ws)
     assert row.status is Status.FAIL
     assert "SELECT on table cat.sch.tbl" in row.detail
-    assert "GRANT SELECT ON TABLE `cat`.`sch`.`tbl` TO `sp-1`" in (row.fix or "")
-    assert "never granted by deploy" in (row.fix or "")
+    assert row.fix is not None
+    assert "GRANT SELECT ON TABLE `cat`.`sch`.`tbl` TO `sp-1`" in row.fix
+    assert "never granted by deploy" in row.fix
     ws.grants.update.assert_not_called()  # printed, never granted
 
 
@@ -206,7 +209,8 @@ def test_missing_catalog_and_schema_use_printed_once(tmp_path: Path) -> None:
     ws = _full_access_ws(held={})
     [row] = _app_check(tmp_path, ws)
     assert row.status is Status.FAIL
-    fix = row.fix or ""
+    assert row.fix is not None
+    fix = row.fix
     assert fix.count("GRANT USE CATALOG ON CATALOG `cat` TO `sp-1`") == 1
     assert fix.count("GRANT USE SCHEMA ON SCHEMA `cat`.`sch` TO `sp-1`") == 1
     assert "GRANT SELECT ON TABLE `cat`.`sch`.`tbl` TO `sp-1`" in fix
@@ -221,7 +225,8 @@ def test_missing_volume_read_fails_for_space_attached_volume(tmp_path: Path) -> 
     [row] = _app_check(tmp_path, ws)
     assert row.status is Status.FAIL
     assert "READ VOLUME on volume cat.sch.docs" in row.detail
-    fix = row.fix or ""
+    assert row.fix is not None
+    fix = row.fix
     assert "GRANT READ VOLUME ON VOLUME `cat`.`sch`.`docs` TO `sp-1`" in fix
     assert "GRANT SELECT ON TABLE `cat`.`sch`.`tbl` TO `sp-1`" not in fix  # table access is held
     ws.grants.update.assert_not_called()
@@ -236,7 +241,8 @@ def test_tool_declared_volume_checked_as_uc_volume_resource(tmp_path: Path) -> N
     volume_row = next(row for row in rows if row.name == "Genie volume access (cat.sch.extra)")
     assert volume_row.status is Status.FAIL
     assert "READ VOLUME on volume cat.sch.extra" in volume_row.detail
-    assert "GRANT READ VOLUME ON VOLUME `cat`.`sch`.`extra` TO `me@example.com`" in (volume_row.fix or "")
+    assert volume_row.fix is not None
+    assert "GRANT READ VOLUME ON VOLUME `cat`.`sch`.`extra` TO `me@example.com`" in volume_row.fix
 
 
 def test_metric_views_print_select_statements(tmp_path: Path) -> None:
@@ -245,7 +251,8 @@ def test_metric_views_print_select_statements(tmp_path: Path) -> None:
     [row] = _app_check(tmp_path, ws)
     assert row.status is Status.FAIL
     assert "SELECT on table cat.sch.kpis" in row.detail
-    assert "GRANT SELECT ON TABLE `cat`.`sch`.`kpis` TO `sp-1`" in (row.fix or "")
+    assert row.fix is not None
+    assert "GRANT SELECT ON TABLE `cat`.`sch`.`kpis` TO `sp-1`" in row.fix
 
 
 def test_inherited_select_counts(tmp_path: Path) -> None:
@@ -375,7 +382,8 @@ def test_factory_missing_privileges_fail_against_the_doctor_identity() -> None:
     [row] = _user_check(ws, ResourceSpec("genie_space", SPACE))
     assert row.status is Status.FAIL
     assert "me@example.com is missing: CAN RUN on the space" in row.detail
-    assert "Ask the space and warehouse owners" in (row.fix or "")
+    assert row.fix is not None
+    assert "Ask the space and warehouse owners" in row.fix
 
 
 def test_toml_binding_without_auth_means_app_identity(tmp_path: Path) -> None:
@@ -486,7 +494,8 @@ def test_preflight_fails_on_missing_privileges(tmp_path: Path) -> None:
     genie = [row for row in rows if row.name.startswith("Genie access")]
     assert len(genie) == 1
     assert genie[0].status is Status.FAIL
-    assert "GRANT SELECT ON TABLE" in (genie[0].fix or "")  # statements printed, never applied
+    assert genie[0].fix is not None
+    assert "GRANT SELECT ON TABLE" in genie[0].fix  # statements printed, never applied
 
 
 def test_preflight_offline_skips_the_genie_rows(tmp_path: Path) -> None:
@@ -610,7 +619,7 @@ def _grants_cli_harness(monkeypatch: pytest.MonkeyPatch, sdk: MagicMock, applied
     monkeypatch.setattr(cli, "_require_sdk", lambda profile: sdk)
     monkeypatch.setattr(
         "apx_agent._genie_access.load_project_plan",
-        lambda cwd, ws: (None, SimpleNamespace(user_resources=(), service_resources=()), SimpleNamespace(name="proof")),
+        lambda cwd, ws: ProjectPlan(None, SimpleNamespace(user_resources=(), service_resources=()), SimpleNamespace(name="proof")),
     )
     monkeypatch.setattr("apx_agent._genie_access.check_genie_access", lambda *a, **k: [])
     monkeypatch.setattr("apx_agent._genie_access.last_grant_plan", lambda: _PLAN)

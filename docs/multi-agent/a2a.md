@@ -206,14 +206,19 @@ existing grants.
 
 ## Distributed tracing
 
-Outbound A2A calls carry MLflow tracing context. The receiving
-`/invocations`, `/responses`, or A2A `message/send` handler continues that
-context before opening its request span, so receiver spans have real parent
-relationships to the caller's active graph span.
+Outbound A2A calls carry trace correlation headers (`traceparent`,
+`x-apx-caller`, `x-apx-conversation`). The receiving `/invocations` or A2A
+`message/send` handler records a valid, sampled inbound `traceparent` on its
+own root trace rather than continuing it — the hosting proxy injects/rewrites
+`traceparent` and full-trace export drops remote-parented spans, so a
+continued turn would never export — and stamps the conversation id as its
+`mlflow.trace.session`. Correlation across hops is by the shared
+`apx.outbound.trace_id` tag and the shared session value, never shared
+parentage.
 
-For independently deployed applications to persist this as one inspectable
-trace, both must use the same governed MLflow experiment or trace location.
-Propagation alone cannot merge records written to different destinations.
+For independently deployed applications to inspect both sides together, both
+must use the same governed MLflow experiment or trace location. Propagation
+alone cannot merge records written to different destinations.
 
 The experiment destination comes from each application's deployment/runtime
 configuration. It is not selected by a caller-controlled request header, and

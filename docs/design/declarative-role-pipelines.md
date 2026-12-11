@@ -221,8 +221,11 @@ decision-router
        └─ opportunity
 ```
 
-For a remotely bound agent, APX continues the active MLflow trace across the wire
-and names the child span after the declared agent. The internal binding can add safe
+For a remotely bound agent, APX correlates the active MLflow trace across the wire
+rather than continuing it: the callee's turn is its own root trace (the hosting
+proxy rewrites `traceparent` and full-trace export drops remote-parented spans),
+correlated by the recorded `apx.outbound.trace_id` tag and the shared
+`mlflow.trace.session` conversation id (#1391). The per-turn binding can add safe
 diagnostic attributes for operators, but never substitutes tag-based trace
 reassembly for parent/child trace context.
 

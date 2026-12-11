@@ -348,11 +348,33 @@ def stamp_version_correlation(span: Any) -> None:
 # trusted-origin credential gating.
 TRACEPARENT_HEADER = "traceparent"
 CALLER_HEADER = "x-apx-caller"
+# Carries the cross-hop conversation id (#1391): stamped as the receiving
+# hop's ``mlflow.trace.session`` trace metadata so MLflow groups a whole
+# multi-agent conversation. Correlation identity only, never credentials.
+CONVERSATION_HEADER = "x-apx-conversation"
 
 # W3C trace-context form: version-traceid-spanid-flags, all lowercase hex.
 _TRACEPARENT_RE = re.compile(r"^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$")
 _TRACE_ID_HEX_RE = re.compile(r"^[0-9a-f]{32}$")
 _SPAN_ID_HEX_RE = re.compile(r"^[0-9a-f]{16}$")
+# A conversation id is a short opaque token: ASCII letters, digits and -_.:,
+# 1–128 characters after stripping.
+_CONVERSATION_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+def valid_conversation_id(value: Any) -> str | None:
+    """Return the inbound conversation id when it is a usable token, else None.
+
+    A caller can send anything in ``x-apx-conversation``, so the value is
+    never trusted — its only use is a label on traces. Anything that is not a
+    short opaque token (ASCII letters, digits and ``-_.:``, 1–128 characters
+    after stripping) is ignored: treated as absent, never an error, and never
+    truncated into a different valid id.
+    """
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped if _CONVERSATION_ID_RE.fullmatch(stripped) else None
 
 
 def build_traceparent() -> str:
@@ -381,6 +403,24 @@ def traceparent_trace_id(traceparent: str) -> str | None:
     """Extract the 32-hex trace-id from a W3C ``traceparent``; None if malformed."""
     match = _TRACEPARENT_RE.match(traceparent.strip().lower())
     return match.group(1) if match else None
+
+
+def sampled_traceparent(traceparent: str) -> bool:
+    """True only for a valid W3C ``traceparent`` with the sampled bit set (#1386).
+
+    Valid means the four-field hex shape, a version other than ``ff``, and
+    non-zero trace and parent ids. The hosting proxy injects an unsampled
+    header on requests that arrive with none, so an unsampled or malformed
+    header must be treated like no header: stamping it would join the turn to
+    a trace id the proxy made up.
+    """
+    normalized = traceparent.strip().lower()
+    if not _TRACEPARENT_RE.match(normalized):
+        return False
+    version, trace_id, parent_id, flags = normalized.split("-")
+    if version == "ff" or trace_id == "0" * 32 or parent_id == "0" * 16:
+        return False
+    return bool(int(flags, 16) & 1)
 
 
 def stamp_invocation_correlation(invocation_id: str, *, recovery: bool) -> None:

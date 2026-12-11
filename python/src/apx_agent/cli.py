@@ -11963,13 +11963,13 @@ def preview_up(
                 _deploy_apps(
                     module="agent:agent", profile=profile, bundle_target=bundle_target,
                     no_run=False, auto_update_yml=False, auto_build_wheel=True,
-                    env_pairs=full_env, json_output=json_output,
+                    env_pairs=tuple(full_env), json_output=json_output,
                     app_name_override=names.app_name, description_override=description,
                 )
             else:
                 _preview_bundle_deploy(
                     cwd=cwd, route=route, names=names, profile=profile,
-                    env_pairs=full_env, json_output=json_output, log=log,
+                    env_pairs=tuple(full_env), json_output=json_output, log=log,
                 )
         for provider in pv.PREVIEW_RESOURCE_PROVIDERS:
             provider.up(ctx, ws)
@@ -12011,7 +12011,7 @@ def _preview_deploy_preflight(cwd: Path) -> None:
 
 def _emit_preview_up_plan(
     *, route: Any, names: Any, branch: str | None, pr_number: int | None,
-    bundle_target: str, full_env: tuple[str, ...], provider_steps: dict[str, str],
+    bundle_target: str, full_env: list[str], provider_steps: dict[str, str],
     json_output: bool,
 ) -> None:
     """Print the ``preview up --dry-run`` plan; local files only, no workspace calls."""
@@ -12958,15 +12958,16 @@ def _handoff_plan_from_project(
     if not (cwd / "pyproject.toml").exists():
         raise click.ClickException("not in an apx project (no pyproject.toml)")
     try:
-        agent, plan, cfg = _genie_access.load_project_plan(cwd, ws)
+        loaded = _genie_access.load_project_plan(cwd, ws)
     except Exception as exc:
         raise click.ClickException(f"Could not inspect the agent's Genie resources: {exc}") from exc
+    cfg = loaded.cfg
     effective_name = name
     if effective_name is None and cfg is not None and getattr(cfg, "name", None):
         effective_name = f"{cfg.name} supervisor"
     built = _handoff.build_handoff_plan(
-        cwd, ws=ws, agent=agent,
-        user_specs=plan.user_resources, service_specs=plan.service_resources,
+        cwd, ws=ws, agent=loaded.agent,
+        user_specs=loaded.plan.user_resources, service_specs=loaded.plan.service_resources,
         name=effective_name, description=description, instructions=instructions,
     )
     return built, cfg
@@ -18864,13 +18865,13 @@ def resources_genie_grants(do_apply: bool, profile: str | None) -> None:
         raise click.ClickException("not in an apx project (no pyproject.toml)")
     ws = _require_sdk(profile)
     try:
-        _agent, plan, cfg = _genie_access.load_project_plan(cwd, ws)
+        loaded = _genie_access.load_project_plan(cwd, ws)
     except Exception as exc:
         raise click.ClickException(f"Could not inspect the agent's Genie resources: {exc}") from exc
     rows = _genie_access.check_genie_access(
         cwd, online=True, auth_ok=True, ws=ws,
-        user_specs=plan.user_resources, service_specs=plan.service_resources,
-        app_name=cfg.name if cfg is not None else None, agent=_agent)
+        user_specs=loaded.plan.user_resources, service_specs=loaded.plan.service_resources,
+        app_name=loaded.cfg.name if loaded.cfg is not None else None, agent=loaded.agent)
     for row in rows:
         click.echo(f"{_GLYPH[row.status]} {row.name}: {row.detail}")
         if row.fix and row.status in (_doctor_mod.Status.FAIL, _doctor_mod.Status.WARN):

@@ -589,7 +589,11 @@ class TestCrossAgentCorrelation:
             }
         )
 
-    def test_message_send_continues_real_sender_trace(self, a2a_client):
+    def test_message_send_exports_local_root_trace(self, a2a_client):
+        """A2A no longer continues the sender's trace (#1391): the hosting
+        proxy injects/rewrites ``traceparent`` and full-trace export drops
+        remote-parented spans, so the turn is a local root, correlated by the
+        recorded trace id and the shared conversation session instead."""
         client, captured = a2a_client
         _stub_reply(captured, "ok")
         sender, headers = _sender_trace_headers()
@@ -607,8 +611,8 @@ class TestCrossAgentCorrelation:
             )
 
         assert resp.json()["result"]["status"]["state"] == "completed"
-        assert request_spans[0].trace_id == sender.trace_id
-        assert request_spans[0].parent_id == sender.span_id
+        assert request_spans[0].trace_id != sender.trace_id
+        assert request_spans[0].parent_id is None
 
     def test_message_send_without_headers_stamps_nothing(self, a2a_client):
         client, captured = a2a_client

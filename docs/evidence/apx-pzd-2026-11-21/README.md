@@ -110,3 +110,33 @@ The app, session store, experiment, managed runtime database, and diagnostic
 directory were not deleted. Parked app `agent-bricks-stu-dur-1002` was not
 touched. Inbound trace continuation on the native host remains unsupported, so
 this bead stays open.
+
+## Update 2026-12-10
+
+Inbound trace continuation was ported to the native host (#1380) and then
+replaced by correlation (#1384) after live evidence from a hosted App showed
+the continued turn never exports: the hosting proxy injects a `traceparent`
+on header-less requests and rewrites the parent span id on requests that
+carry one, and MLflow's full-trace export drops any span whose top local span
+has a remote parent — so the in-process join existed but no trace reached the
+experiment. The durable app middleware still stashes the request's W3C trace
+headers per invocation, but the turn now records them on its own root trace
+(`apx.outbound.trace_id` trace tag, `apx.traceparent` span attribute, via
+`stamp_caller_correlation` in `apx_agent._graph_turn`) instead of continuing
+them. Every turn exports a trace again — sampled header, unsampled header, or
+no header alike — and, because the proxy rewrites it, the caller's span id is
+not preserved: correlation is by trace id plus the recorded attributes.
+Recovery and cross-process attempts still start a new root trace, as this
+record observed. The SDK behavior noted above
+(`DurableAgentServer._invoke_request`, `runtime.tracing.start_trace`) is
+unchanged. Later the same day the legacy `POST /invocations` route adopted
+the same pattern (#1388): its turns are local root traces that always export,
+recording a sampled inbound `traceparent` (`apx.outbound.trace_id` tag,
+`apx.traceparent` attribute) instead of continuing it — so the description
+above of `_invocations._inbound_request_span` as the compatibility host's
+continuation point now applies only to A2A (#443). Later the same day A2A
+dropped that continuation too (#1391): its turns are local root traces with
+the same sampled-`traceparent` recording as `/invocations`, and a validated
+`x-apx-conversation` header is stamped as every host's
+`mlflow.trace.session` (fallback: the turn's local session id), so a whole
+multi-agent conversation groups under one session value.

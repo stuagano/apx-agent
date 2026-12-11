@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from ._budget import accrue_turn, cap_for, enforce_after_turn, enforce_before_turn, usd_cap_for
 from ._errors import SessionBudgetExceeded
-from ._mlflow_tracing import safe_span
+from ._mlflow_tracing import current_conversation_id, safe_span, stamp_trace_conversation
 
 
 @dataclass(frozen=True)
@@ -51,12 +51,16 @@ def run_graph_turn(
     invocation_id: str | None = None,
     recovery: bool = False,
     domain_input: dict[str, Any] | None = None,
+    inbound_trace_headers: dict[str, str] | None = None,
 ) -> GraphTurn:
     """Execute one turn and enforce the existing token and approval contract.
 
     ``config`` is present only when a checkpointer is bound. State read errors
     propagate: unknown checkpoint state must not become an empty conversation.
     Host targets own credentials, protocol conversion and conversation stores.
+    ``inbound_trace_headers`` carries a caller's W3C trace context to RECORD on
+    the turn's root span — never to continue: full-trace export drops spans
+    with a remote parent, so a continued turn would export nothing (#1384).
     """
     budget_cap = cap_for(agent)
     usd_cap = usd_cap_for(agent)
@@ -109,7 +113,16 @@ def run_graph_turn(
             if budget_cap is not None or usd_cap is not None
             else 0
         )
-    with safe_span("graph.invoke", span_type="CHAIN"):
+    with safe_span("graph.invoke", span_type="CHAIN") as span:
+        if inbound_trace_headers:
+            from ._audit import sampled_traceparent, stamp_caller_correlation
+
+            # Only a sampled, valid inbound traceparent is real caller context
+            # (#1386); the hosting proxy injects an unsampled one on requests
+            # that arrive with no header, so that case stamps nothing.
+            traceparent = inbound_trace_headers.get("traceparent")
+            if traceparent is not None and sampled_traceparent(traceparent):
+                stamp_caller_correlation(span, inbound_trace_headers)
         if invocation_id is not None:
             from ._audit import stamp_invocation_correlation
 
@@ -146,6 +159,10 @@ def run_graph_turn(
                     result = value
             if result is None:
                 raise RuntimeError("Graph stream completed without a state result")
+        # LangGraph autolog overwrites mlflow.trace.session with the checkpoint
+        # thread id DURING the graph run, so the conversation stamp (#1391)
+        # must land after it, still inside the turn's root span.
+        stamp_trace_conversation(current_conversation_id())
 
     paused = read_interrupt(graph, config)
     if paused is not None:

@@ -13,6 +13,71 @@ All notable changes to apx-agent. Format loosely follows
   from a GitHub issue now take the issue's "Acceptance criteria" or
   "Verification" section as the bead's acceptance criteria. AGENTS.md says to
   create beads with `--acceptance`.
+- **One conversation id travels across agent hops so MLflow groups a whole
+  multi-agent conversation (#1391).** Outbound agent-to-agent calls — both
+  remote host types in `_remote.py` (SDK, direct HTTP, the durable contract
+  and the streaming paths) and native child invocations in
+  `_native_remote.py` — now send `x-apx-conversation`: the inbound
+  conversation id when the calling hop received a valid one, else the calling
+  hop's own local session id, so the first hop of a conversation originates
+  the id. Inbound hosts (the native DurableAgentServer host,
+  `POST /invocations`, and A2A) accept only a short opaque token (ASCII
+  letters, digits and `-_.:`, 1–128 characters; anything else is ignored,
+  never an error, never truncated) and stamp it as the `mlflow.trace.session`
+  metadata on their own root trace — on the native host after the graph run,
+  so it survives LangGraph autolog overwriting the value with the checkpoint
+  thread id mid-turn. With no valid header each host falls back to its local
+  session id, unchanged. The id is trace metadata only: never a thread id,
+  checkpoint key, store key, or auth input. **A2A turns are now local root
+  traces** like every other host: A2A no longer continues the inbound trace
+  (#443) — the hosting proxy injects/rewrites `traceparent` and full-trace
+  export drops any span with a remote parent, so a continued A2A hop never
+  exported at all. A valid, sampled inbound `traceparent` is recorded on the
+  A2A turn's root trace (`apx.outbound.trace_id` tag, `apx.traceparent`
+  attribute, gated by `sampled_traceparent` from #1386) exactly as on
+  `/invocations`; correlation across hops is by trace id and the shared
+  conversation session, never shared parentage. The deprecated ResponsesAgent
+  host is unchanged.
+
+- **The legacy `POST /invocations` route exports one root trace per turn and
+  records a sampled inbound `traceparent` on it (#1388).** The route no longer
+  continues the inbound trace: the hosting proxy injects a `traceparent` on
+  header-less requests and rewrites the parent span id on requests that carry
+  one, and full-trace export drops any span with a remote parent — so a
+  continued turn exported nothing at all, the same regression #1384 fixed on
+  the native host. Every turn is now a local root trace — sampled header,
+  unsampled header, malformed header, or no header alike. A valid, sampled
+  `traceparent` is recorded on that root trace exactly as on the native host —
+  the `apx.outbound.trace_id` trace tag (the caller's trace id) and the
+  `apx.traceparent` span attribute (the raw header), via the same
+  `stamp_caller_correlation` gated by `sampled_traceparent` (#1386) — so
+  correlation is by trace id plus the recorded attributes, never shared
+  parentage. An unsampled, malformed or missing header records nothing. A2A
+  keeps its documented shared-trace continuation (#443); it has the same
+  export exposure behind the proxy. The deprecated ResponsesAgent host is
+  unchanged.
+
+- **The native DurableAgentServer host exports one root trace per turn and
+  records inbound trace context on it (#1380, #1384, #1386).** A caller that
+  sends a sampled W3C `traceparent` to `POST /api/invocations` gets it stamped
+  on the turn's own root trace — the `apx.outbound.trace_id` trace tag (the
+  caller's trace id) and the `apx.traceparent` span attribute (the raw header,
+  which carries the parent span id) — via the same `stamp_caller_correlation`
+  the legacy route uses. The turn never joins the caller's trace: Databricks'
+  full-trace export drops any span with a remote parent, so a continued turn
+  exports nothing at all, and behind the hosting proxy (which injects a
+  `traceparent` on header-less requests and rewrites the parent span id on
+  requests that carry one) the caller's span id is not preserved anyway —
+  correlation is by trace id plus the recorded attributes. An unsampled or
+  malformed header is treated like no header — nothing is stamped — and, like
+  no header, gives a normal exported root trace. The
+  SDK passes handlers no request headers, so the durable app middleware
+  stashes the request's trace headers (never credentials) per invocation id —
+  single-use, swept after five minutes. An attempt that starts in another
+  process (recovery after a worker replacement, another replica) finds no
+  stashed headers and starts a new root trace, as before. Governance and
+  semantic spans are unchanged.
+
 - **Generated agent prompts drop prescriptive rituals and boosters (#1373).**
   The ungrounded data-agent prompt no longer prescribes a discovery call at
   the start of every session or coaches SELECT/GROUP BY syntax; it states what

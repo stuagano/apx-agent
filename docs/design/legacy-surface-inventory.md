@@ -63,7 +63,7 @@ cat python/tests/test_durable_host_consumers.py
 | Surface | Consumers (code / tests / examples+docs / CLI / UI assets) | Blocker | Disposition |
 |---|---|---|---|
 | ChatAgent | 7 production modules / ~40 test files / 1 example script + ~6 docs / `eval test` / none | Every frozen consumer migrated; `responses_agent` deprecation plays out | **Keep; retire after consumer migration** (#862: deprecate then retire conditionally, #864) |
-| Legacy `/invocations` route | 2 mount modules / 6+ test files / 6 flat-app examples + ~10 docs / `agents run`, `eval --endpoint-url` / 3 JS clients + `_remote.py`, `_eval.py` | Client callers (`_remote.py`, `_eval.py`, root/legacy chat JS, flat examples) migrated; inbound trace continuation preserved | **Keep; retire after consumer migration** (#862: keep required legacy routes until consumers migrate) |
+| Legacy `/invocations` route | 2 mount modules / 6+ test files / 6 flat-app examples + ~10 docs / `agents run`, `eval --endpoint-url` / 3 JS clients + `_remote.py`, `_eval.py` | Client callers (`_remote.py`, `_eval.py`, root/legacy chat JS, flat examples) migrated; inbound trace context **recorded on the native host (#1380, #1384)** | **Keep; retire after consumer migration** (#862: keep required legacy routes until consumers migrate) |
 | Dev-UI / production-host coupling | 2 mount points / several test files / `docs/get-started/dev-ui.md` / `agents run` (local) / ~92 `/_apx/*` routes + root chat | User-flow parity for a dev-only host (#862 KEEP / SEPARATE) | **Keep; separate after user-flow parity** — `APX_DEV_UI=0` is the existing kill switch |
 | AppKit bridge | none / 4 guard assertions / 2 historical docs / none / none | none — already removed | **Retired on main**; keep the guard tests |
 
@@ -77,9 +77,21 @@ Surprising findings:
   Serving deploy (`log_agent`)" as a ChatAgent consumer. `log_agent` was
   deleted with the Model Serving deploy target (#1003/#1004;
   `grep -rn "log_agent" python/src` finds nothing). That row is stale.
-- `_invocations.py` holds the repo's only inbound trace-header continuation
-  (`continue_trace_from_headers`); the native host does not call it
-  ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)).
+- No serving host continues the caller's trace any more: the native host
+  deliberately does **not** continue it (#1380, #1384), the legacy
+  `/invocations` route follows the same pattern (#1388), and A2A followed in
+  #1391 (the deprecated ResponsesAgent host still calls
+  `continue_trace_from_headers`; it is out of scope). Databricks' full-trace
+  export drops any span with a remote parent, so a continued turn exports
+  nothing, and the hosting proxy injects and rewrites `traceparent` anyway.
+  Instead each turn's own root trace records a sampled inbound header
+  (`apx.outbound.trace_id` tag, `apx.traceparent` attribute, gated by
+  `sampled_traceparent` from #1386), so every turn exports and correlation is
+  by trace id plus those stamps
+  ([apx-pzd record](../evidence/apx-pzd-2026-11-21/README.md)). Since #1391 a
+  validated `x-apx-conversation` header is also stamped as the trace's
+  `mlflow.trace.session` (falling back to the turn's local session id), so
+  MLflow groups a whole multi-agent conversation.
 - The dev UI is mounted on **deployed** Apps deliberately ("so peers can
   discover each other from a live App URL", `_wiring.py:1463`), not only
   locally. Separating it is a product decision with an auth model
@@ -243,10 +255,21 @@ Quoted from `_invocations.py:8-39`:
   `usage`) or `text/event-stream` of `ChatAgentChunk` when `stream: true`.
 - OBO: `X-Forwarded-Access-Token` → `custom_inputs["user_token"]`,
   `DATABRICKS_HOST` → `workspace_host` (`_invocations.py:41-49`).
-- Tracing: `_inbound_request_span` (`_invocations.py:79-94`) calls
-  `continue_trace_from_headers` — the **only** inbound trace-header
-  continuation in the repo; `DurableAgentServer._invoke_request` does not
-  call it ([apx-pzd-2026-11-21](../evidence/apx-pzd-2026-11-21/README.md)).
+- Tracing: `_inbound_request_span` (`_invocations.py:85`) no longer continues
+  the inbound trace for `/invocations` (#1388): each turn is a local root
+  trace that always exports, and a valid, sampled inbound `traceparent` is
+  recorded on it (`apx.outbound.trace_id` tag, `apx.traceparent` attribute,
+  gated by `sampled_traceparent`, #1386) — correlation by trace id plus the
+  recorded attributes, not shared parentage, because the hosting proxy
+  injects/rewrites `traceparent` and full-trace export drops remote-parented
+  spans. The native host does the same (#1380, #1384, `_durable_agent.py`),
+  and A2A followed in #1391 — no serving host continues the inbound trace any
+  more (the deprecated ResponsesAgent host excepted). Since #1391 every
+  inbound host also stamps a validated `x-apx-conversation` header as the
+  trace's `mlflow.trace.session` (fallback: the turn's local session id), so
+  one conversation id groups a whole multi-agent conversation. The SDK's
+  `DurableAgentServer._invoke_request` itself does not call it
+  ([apx-pzd-2026-11-21](../evidence/apx-pzd-2026-11-21/README.md)).
 - Env: `APX_AGENT_MLFLOW_AUTOLOG` (autolog in `create_app` lifespan,
   `_wiring.py:1167-1171`); `APX_DECLARED_INSTANCES` (scaled in-memory boot
   guard, `_wiring.py:1225`); requires the `eval` extra.
@@ -279,8 +302,11 @@ until consumers migrate"; #864). Named prerequisites:
 1. Migrate the client callers: `_remote.py` fallback, `_eval.py`
    `app_predict_fn` / `endpoint_predict_fn`, root-chat and legacy-chat JS,
    and the flat-app examples — or retire them with the compat host.
-2. Preserve or explicitly drop the inbound trace-continuation behavior; the
-   native host lacks it today.
+2. Inbound trace context: **resolved** in #1380/#1384 — the native host
+   records the inbound W3C trace headers on the invocation's own root trace
+   (correlation by trace id plus the recorded attributes), rather than
+   continuing the caller's trace, which full-trace export drops;
+   recovery and cross-process attempts start a new root trace, as before.
 3. The compat host's own runtime (`responses_agent`) is deprecated and
    scheduled for removal after one release
    ([runtime-targets.md](../running/runtime-targets.md)) — the route's
