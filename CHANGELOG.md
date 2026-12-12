@@ -6,6 +6,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Reasoning blocks from an upstream step are no longer replayed into a
+  downstream agent node's model call (#1399).** `_wrap_agent_node` strips
+  reasoning-only content blocks (`reasoning` / `thinking` /
+  `redacted_thinking`) from assistant messages — both list-of-blocks content
+  and its JSON-stringified form — before the node's runnable sees the replayed
+  history, while graph state keeps the original messages. Non-reasoning text,
+  `tool_calls` and message ids are preserved, and a reasoning-only message
+  replays as empty content. Reasoning-enabled gateways could previously answer
+  such a replay with `content_filter`, zero completion tokens and no tool
+  calls, failing a required-output-tool node with `OutputValidationError`
+  (`required_tool_execution`).
 - **The beads PR check requires a graded acceptance-criteria checklist on PRs that close an issue.**
   A PR with `Fixes/Closes/Resolves #N` fails `beads / bead-ref` unless its body has
   an "Acceptance criteria" section (or the `ticket-discipline` marker block) with

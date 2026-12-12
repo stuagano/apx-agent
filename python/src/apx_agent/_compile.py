@@ -1416,6 +1416,60 @@ def _ai_message_text(message: Any) -> str:
     return "" if content is None else str(content)
 
 
+_REASONING_BLOCK_TYPES = frozenset({"reasoning", "thinking", "redacted_thinking"})
+
+
+def _content_without_reasoning(content: Any) -> Any:
+    """Return ``content`` with reasoning-only blocks removed, or the identical
+    object when there is nothing to strip.
+
+    An upstream reasoning model's assistant message can carry its chain of
+    thought as content blocks (``[{"type": "reasoning", ...}, ...]``), or as
+    that list JSON-stringified (a chat-model wrapper's message conversion
+    coerces list content to a string). Replayed verbatim into the next node's
+    model call, reasoning-enabled gateways can answer ``content_filter`` with
+    zero tokens and no tool calls (#1399). Non-reasoning blocks keep their
+    original form; an all-reasoning message collapses to ``""``.
+    """
+    blocks: Any = content
+    if isinstance(content, str):
+        stripped = content.lstrip()
+        # Same prefilter as content_to_text: only strings that look like a
+        # content-block array are candidates.
+        if not (stripped.startswith("[") and '"type"' in stripped):
+            return content
+        try:
+            blocks = json.loads(content)
+        except ValueError:
+            return content
+    if not isinstance(blocks, list):
+        return content
+    if not any(isinstance(b, dict) and b.get("type") in _REASONING_BLOCK_TYPES for b in blocks):
+        return content
+    kept = [b for b in blocks if not (isinstance(b, dict) and b.get("type") in _REASONING_BLOCK_TYPES)]
+    return kept if kept else ""
+
+
+def _strip_replayed_reasoning(messages: list[Any]) -> list[Any]:
+    """Copy assistant messages with reasoning content blocks stripped (#1399).
+
+    For the downstream node's model call only — the caller's ``state["messages"]``
+    keeps the originals. Non-assistant messages pass through; ids, tool_calls
+    and metadata survive via ``model_copy``. Messages without reasoning blocks
+    are returned by identity (no copy).
+    """
+    from langchain_core.messages import AIMessage
+
+    out: list[Any] = []
+    for message in messages:
+        if isinstance(message, AIMessage):
+            cleaned = _content_without_reasoning(message.content)
+            if cleaned is not message.content:
+                message = message.model_copy(update={"content": cleaned})
+        out.append(message)
+    return out
+
+
 # ── G3: keyed shared state (docs/design/keyed-shared-state.md) ────────────────
 
 _TEMPLATE_KEY = re.compile(r"\{((?:user:|app:|temp:)?[a-zA-Z_][a-zA-Z0-9_]*)\}")
@@ -1524,6 +1578,10 @@ def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalat
             if agent._output_schema is not None:
                 raise OutputValidationError(agent._name, agent._output_key, [{"loc": (), "type": "input_guardrail"}])
             return {"messages": [AIMessage(content=rejection)]}
+
+        # Strip reasoning blocks replayed from upstream steps before this
+        # node's model call sees them (#1399). Graph state keeps the originals.
+        input_msgs = _strip_replayed_reasoning(input_msgs)
 
         # {key} templating: the runnable was built with no baked system prompt;
         # render the instructions from state and inject them as a SystemMessage
