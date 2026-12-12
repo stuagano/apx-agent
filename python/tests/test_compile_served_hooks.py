@@ -220,3 +220,128 @@ async def test_sequential_inserts_continuation_user_turn(monkeypatch) -> None:
     assert seen["b"][-1].content == SEQUENTIAL_CONTINUATION
     # accumulation preserved: step a's output still precedes the continuation.
     assert any(isinstance(m, AIMessage) and m.content == "a" for m in seen["b"])
+
+
+# -- #1399: replayed reasoning blocks stripped before the downstream call -----
+
+_REASONING_BLOCK = {
+    "type": "reasoning",
+    "summary": [{"type": "summary_text", "text": "", "signature": "sig"}],
+}
+_TEXT_BLOCK = {"type": "text", "text": "visible answer"}
+
+
+def _seen_ai(fake: _FakeRunnable) -> list[AIMessage]:
+    return [m for m in fake.seen_messages if isinstance(m, AIMessage)]
+
+
+@pytest.mark.asyncio
+async def test_replayed_list_reasoning_blocks_stripped() -> None:
+    """List content: reasoning blocks drop, the text block survives, and graph
+    state keeps the original message untouched."""
+    fake = _FakeRunnable()
+    graph = _wrap_agent_node(_agent(), fake, templated=False)
+    upstream = AIMessage(content=[dict(_REASONING_BLOCK), dict(_TEXT_BLOCK)], id="up-1")
+    out = await graph.ainvoke({"messages": [HumanMessage(content="hi"), upstream]})
+    seen = _seen_ai(fake)
+    assert seen[0].content == [_TEXT_BLOCK]
+    assert seen[0].id == "up-1"
+    assert out["messages"][1] is upstream  # state keeps the reasoning blocks
+
+
+@pytest.mark.asyncio
+async def test_replayed_json_stringified_reasoning_stripped() -> None:
+    """A chat-model wrapper can coerce list content into a JSON string; the
+    replay must unwrap it and drop the reasoning block, not pass the blob on."""
+    import json as _json
+
+    fake = _FakeRunnable()
+    graph = _wrap_agent_node(_agent(), fake, templated=False)
+    stringified = _json.dumps([_REASONING_BLOCK, _TEXT_BLOCK])
+    upstream = AIMessage(content=stringified, id="up-2")
+    await graph.ainvoke({"messages": [HumanMessage(content="hi"), upstream]})
+    assert _seen_ai(fake)[0].content == [_TEXT_BLOCK]
+
+
+@pytest.mark.asyncio
+async def test_replayed_reasoning_only_message_becomes_empty() -> None:
+    fake = _FakeRunnable()
+    graph = _wrap_agent_node(_agent(), fake, templated=False)
+    upstream = AIMessage(content=[dict(_REASONING_BLOCK)], id="up-3")
+    await graph.ainvoke({"messages": [HumanMessage(content="hi"), upstream]})
+    assert _seen_ai(fake)[0].content == ""
+
+
+@pytest.mark.asyncio
+async def test_replayed_reasoning_preserves_tool_calls_and_id() -> None:
+    fake = _FakeRunnable()
+    graph = _wrap_agent_node(_agent(), fake, templated=False)
+    calls = [{"id": "tc1", "name": "lookup", "args": {"q": "x"}}]
+    upstream = AIMessage(content=[dict(_REASONING_BLOCK)], id="up-4", tool_calls=calls)
+    await graph.ainvoke({"messages": [HumanMessage(content="hi"), upstream]})
+    seen = _seen_ai(fake)[0]
+    assert seen.tool_calls == upstream.tool_calls
+    assert seen.id == "up-4"
+
+
+@pytest.mark.asyncio
+async def test_replay_leaves_other_messages_untouched() -> None:
+    """Non-assistant messages, plain-text assistant messages, and JSON-array
+    strings without reasoning block types all pass through by identity."""
+    fake = _FakeRunnable()
+    graph = _wrap_agent_node(_agent(), fake, templated=False)
+    human = HumanMessage(content="hi")
+    plain = AIMessage(content="ordinary answer", id="p-1")
+    json_text = AIMessage(content='[{"type": "text", "text": "hi"}]', id="p-2")
+    await graph.ainvoke({"messages": [human, plain, json_text]})
+    assert fake.seen_messages[0] is human
+    assert fake.seen_messages[1] is plain
+    assert fake.seen_messages[2] is json_text
+
+
+@pytest.mark.asyncio
+async def test_sequential_replay_strips_reasoning_before_next_step(monkeypatch) -> None:
+    """End to end: step a emits reasoning-block content; step b's model call
+    must see it stripped while graph state retains the original (#1399)."""
+    from unittest.mock import MagicMock
+
+    from apx_agent import SequentialAgent, compile_to_langgraph
+    from apx_agent import _compile
+
+    seen: dict[str, list] = {}
+
+    def _fake_compile_llm(agent, ctx, *, bake_prompt=True):  # type: ignore[no-untyped-def]
+        from langchain_core.runnables import RunnableLambda
+
+        name = agent._name
+
+        async def _node(state: dict) -> dict:
+            seen[name] = list(state["messages"])
+            if name == "step_a":
+                return {"messages": [AIMessage(
+                    content=[dict(_REASONING_BLOCK), dict(_TEXT_BLOCK)], id="up-1"
+                )]}
+            return {"messages": [AIMessage(content=name)]}
+
+        return RunnableLambda(_node)
+
+    monkeypatch.setattr(_compile, "_compile_llm_agent", _fake_compile_llm)
+    pipeline = SequentialAgent(
+        agents=[
+            LlmAgent(tools=[], name="step_a", instructions="Help."),
+            LlmAgent(
+                tools=[], name="step_b", instructions="Help.",
+                before_agent_callback=lambda m: None,  # forces the node wrap
+            ),
+        ],
+        name="pipe",
+    )
+    graph = compile_to_langgraph(
+        pipeline, ws=MagicMock(), model="databricks-claude-sonnet-4-6"
+    )
+    out = await graph.ainvoke({"messages": [HumanMessage(content="start")]})
+
+    replayed = next(m for m in seen["step_b"] if isinstance(m, AIMessage) and m.id == "up-1")
+    assert replayed.content == [_TEXT_BLOCK]
+    persisted = next(m for m in out["messages"] if isinstance(m, AIMessage) and m.id == "up-1")
+    assert persisted.content == [_REASONING_BLOCK, _TEXT_BLOCK]
