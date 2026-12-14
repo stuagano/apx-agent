@@ -30,6 +30,28 @@ It lists every trace from the current session, newest first. Click any row to se
 
 Deep-link to a specific trace: `/_apx/traces/{trace_id}`.
 
+## Finding a trace from a response
+
+Every served Responses turn returns a response id that **carries the turn's trace id** (#1406):
+
+```
+resp-<32 hex chars>
+```
+
+The hex suffix is the turn's OpenTelemetry trace id — the same id MLflow records as `tr-<hex>` (v3) or `trace:/<location>/<hex>` (v4). The mapping is deterministic in both directions, with no join table:
+
+```python
+from apx_agent import trace_id_for_response_id
+
+trace_id = trace_id_for_response_id(response.id)  # "tr-<hex>"
+```
+
+Then deep-link into the dev UI (`/_apx/traces/{trace_id}`) or open the trace in the MLflow UI. In-process, the dev-UI capture store answers directly: `_trace_store.get_by_response_id(response.id)` returns the turn's serialized spans.
+
+A turn that **continues an inbound trace** (distributed tracing, below) keeps the inbound trace id, so the response id still maps to the turn's trace; the response id is also stamped on the trace itself — the `apx.response.id` tag and root-span attribute — so `search_traces` can find it by tag equality.
+
+Untraced turns (MLflow not installed, or the tracing backend failed) keep the legacy random format `resp-<12 hex chars>`. Those ids don't map to a trace — there is none. Tracing failures never break the request.
+
 ## MLflow experiments
 
 When deployed to Databricks, traces flow into MLflow. Each agent writes to the experiment configured in `pyproject.toml`:
@@ -121,6 +143,7 @@ Every framework-emitted span carries a stable set of `apx.*` attributes. These a
 | `apx.agent.name` | The agent's name |
 | `apx.agent.version` | Deployed version |
 | `apx.session.id` | Session identifier for multi-turn conversations |
+| `apx.response.id` | The turn's response id (`resp-<trace-id-hex>`) — also a trace tag; see [Finding a trace from a response](#finding-a-trace-from-a-response) |
 | `apx.operation` | `predict` \| `predict_stream` \| `tool_call` \| `model_call` \| `sub_agent_call` |
 
 ### User identity (no PII)

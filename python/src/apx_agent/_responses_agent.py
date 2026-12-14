@@ -85,9 +85,12 @@ from ._conversation import (
 from ._executor import content_to_text as _content_to_text
 from ._mlflow_tracing import (
     continue_trace_from_headers,
+    response_id_for_current_trace,
     safe_span,
+    set_span_attribute,
     set_span_outputs,
     set_trace_session,
+    set_trace_tags,
 )
 
 if TYPE_CHECKING:
@@ -1238,6 +1241,13 @@ def compile_to_responses_agent(
             # history prepend) and key state by thread_id. See #329.
             thread_id = custom_inputs.get("thread_id") or custom_inputs.get("session_id")
             set_trace_session(span, thread_id or conv_id)
+            # #1406: the response id carries the turn's trace id, so a trace is
+            # findable from a response. Untraced turns fall back to a random id
+            # (legacy shape). Stamped on the trace so the id is recorded even
+            # when the turn continued an inbound trace.
+            resp_id = response_id_for_current_trace() or f"resp-{uuid.uuid4().hex[:12]}"
+            set_span_attribute(span, AuditAttrs.RESPONSE_ID, resp_id)
+            set_trace_tags({AuditAttrs.RESPONSE_ID: resp_id})
             cp: Any = _checkpointer if thread_id else None
             lg_config = {"configurable": {"thread_id": thread_id}} if cp else None
 
@@ -1319,7 +1329,7 @@ def compile_to_responses_agent(
                 paused = turn.approval_required
                 if paused is not None:
                     response = ResponsesAgentResponse(
-                        id=f"resp-{uuid.uuid4().hex[:12]}",
+                        id=resp_id,
                         output=[_approval_output_item(paused, thread_id)],
                         custom_outputs={"approval_required": paused},
                     )
@@ -1345,7 +1355,7 @@ def compile_to_responses_agent(
                 structured_output = output_data_parts(new_lc)
 
             response = ResponsesAgentResponse(
-                id=f"resp-{uuid.uuid4().hex[:12]}",
+                id=resp_id,
                 output=output_items,
                 custom_outputs=structured_output or None,
             )
@@ -1440,6 +1450,10 @@ def compile_to_responses_agent(
             # "updates" mode yields only new messages, so no slice fix is needed.
             thread_id = custom_inputs.get("thread_id") or custom_inputs.get("session_id")
             set_trace_session(span, thread_id or conv_id)
+            # #1406: response id carries the turn's trace id (see non-streaming).
+            resp_id = response_id_for_current_trace() or f"resp-{uuid.uuid4().hex[:12]}"
+            set_span_attribute(span, AuditAttrs.RESPONSE_ID, resp_id)
+            set_trace_tags({AuditAttrs.RESPONSE_ID: resp_id})
             cp: Any = _checkpointer if thread_id else None
             lg_config = {"configurable": {"thread_id": thread_id}} if cp else None
 
@@ -1600,7 +1614,7 @@ def compile_to_responses_agent(
                     yield ResponsesAgentStreamEvent(
                         type="response.completed",
                         response={
-                            "id": f"resp-{uuid.uuid4().hex[:12]}",
+                            "id": resp_id,
                             "object": "response",
                             "output": [appr_item],
                         },
@@ -1630,7 +1644,7 @@ def compile_to_responses_agent(
 
             # Terminal event with the assembled response
             final_response = {
-                "id": f"resp-{uuid.uuid4().hex[:12]}",
+                "id": resp_id,
                 "object": "response",
                 "output": output_items,
             }

@@ -184,6 +184,12 @@ class AuditAttrs:
     CALLER = "apx.caller"  # calling agent's name (x-apx-caller)
     OUTBOUND_TRACE_ID = "apx.outbound.trace_id"  # trace-id crossing the boundary
 
+    # Response ↔ trace correlation (issue #1406). A served Responses turn
+    # stamps its response id (``resp-<trace-id-hex>``) as a trace tag and a
+    # root-span attribute, so the trace is findable from the response even
+    # when the turn continued an inbound trace.
+    RESPONSE_ID = "apx.response.id"
+
     # Durable recovery (issue #864). A recovered worker starts a new trace.
     # Both the original turn and the recovery stamp the SDK invocation id as
     # a trace tag so search_traces can join them. The id is the runtime's

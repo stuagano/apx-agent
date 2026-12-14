@@ -494,6 +494,52 @@ def current_active_span() -> Any:
         return None
 
 
+# ---------------------------------------------------------------------------
+# Response id ↔ trace id (#1406)
+# ---------------------------------------------------------------------------
+
+# A served Responses turn's response id CARRIES the turn's trace id, so a
+# trace can be found from a response with no join table: ``resp-<hex>`` where
+# ``<hex>`` is the turn's OpenTelemetry trace id — the same id MLflow records
+# as ``tr-<hex>`` (v3) or ``trace:/<location>/<hex>`` (v4).
+RESPONSE_ID_PREFIX = "resp-"
+
+
+def response_id_for_current_trace() -> str | None:
+    """Derive the turn's response id from the active trace.
+
+    Returns ``resp-<hex>`` (see above), or ``None`` when MLflow is missing or
+    no span is active — the caller falls back to a random id, so an untraced
+    turn keeps the legacy ``resp-<12 random hex>`` shape. Never raises:
+    tracing must not break a request.
+    """
+    span = current_active_span()
+    if span is None:
+        return None
+    try:
+        trace_id = span.trace_id  # "tr-<hex>" or "trace:/<location>/<hex>"
+        if not trace_id:
+            return None
+        return RESPONSE_ID_PREFIX + trace_id.rsplit("/", 1)[-1].removeprefix("tr-")
+    except Exception:
+        return None
+
+
+def trace_id_for_response_id(response_id: str) -> str | None:
+    """Map a derived ``resp-<hex>`` response id back to its MLflow trace id.
+
+    Inverse of :func:`response_id_for_current_trace`; returns the v3 form
+    ``tr-<hex>``. Returns ``None`` for legacy random ids (their turn was
+    never traced) and malformed values.
+    """
+    if not response_id.startswith(RESPONSE_ID_PREFIX):
+        return None
+    hex_part = response_id[len(RESPONSE_ID_PREFIX):]
+    if len(hex_part) != 32 or any(c not in "0123456789abcdef" for c in hex_part):
+        return None
+    return f"tr-{hex_part}"
+
+
 def inject_tracing_headers(headers: dict[str, str]) -> dict[str, str]:
     """Add MLflow distributed-tracing headers to an outbound request's headers.
 
