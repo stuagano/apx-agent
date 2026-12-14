@@ -55,6 +55,7 @@
 ## Guardrails and safety
 
 - [safety/callbacks.md](safety/callbacks.md) — `before_tool`, `before_model`, `before_agent_callback`, `after_*` hooks
+- [safety/policies.md](safety/policies.md) — ALLOW / ASK / DENY policies at the input, tool-call, tool-result and output phases, label policies, audit
 - [safety/identity-passthrough.md](safety/identity-passthrough.md) — OBO token propagation; each caller runs as themselves
 - [safety/tenant-sql.md](safety/tenant-sql.md) — bring-your-own per-tenant SQL credentials for row-level filtering
 - [safety/tenant-sql-how-it-works.md](safety/tenant-sql-how-it-works.md) — the full tenant-SQL guide: request flow, UC row-filter/dynamic-view setup, token provider contract, refusals, doctor checks, FAQ

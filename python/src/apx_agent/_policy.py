@@ -19,10 +19,26 @@ Two policy types are provided:
 * :class:`PromptPolicy` — sends the action to an LLM classifier with a
   natural-language rubric and parses the verdict.
 
-The bridge into the existing agent loop is :class:`PolicyGate`, which is
-a ``before_tool``-compatible hook: attach it to an ``LlmAgent`` via
-``before_tool=PolicyGate([...])`` (or compose with existing guards via
-:func:`._guards.compose`).
+The bridge into the existing agent loop is :class:`PolicyGate`. One gate
+instance covers all four lifecycle phases — wire each phase onto the
+hook surface the agent already has::
+
+    gate = PolicyGate([...], label_schema=LabelSchema({...}))
+    agent = Agent(
+        tools=[...],
+        before_tool=gate,                          # tool_call phase
+        after_tool=gate.check_tool_result,         # tool_result phase
+        input_guardrails=[gate.check_input],       # request (input) phase
+        output_guardrails=[gate.check_output],     # response (output) phase
+    )
+
+ASK suspends for human approval only at the tool-call phase; at the
+input, tool-result and output phases ASK degrades to a block
+(fail-closed — an unreadable situation must not become a silent ALLOW).
+Labels set by policy results accumulate on the gate, monotonic per the
+declared :class:`LabelSchema`, and are visible to policies in later
+phases of the same conversation via ``PolicyEvent.labels``. Every policy
+evaluation is recorded on :attr:`PolicyGate.decisions` for audit.
 
 ASK semantics (turn-boundary approval):
 
@@ -63,9 +79,9 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# Phases a policy can intercept. MVP wires "tool_call" (via PolicyGate);
-# the other phases are declared now so policy authors can target them and
-# future gates (request/response interception) pick them up unchanged.
+# Phases a policy can intercept: "request" is the input (user messages),
+# "response" the output (the agent's reply), "tool_call" before a tool
+# runs and "tool_result" after it returns. PolicyGate wires all four.
 POLICY_PHASES = ("request", "response", "tool_call", "tool_result")
 
 
@@ -111,10 +127,17 @@ class PolicyEvent:
     :param arguments: Tool arguments for ``tool_call`` phase,
         e.g. ``{"to": "bob@example.com", "subject": "hi"}``. ``None``
         when not applicable.
-    :param content: Message text for ``request`` / ``response`` phases.
-        ``None`` for tool phases.
+    :param content: Message text for ``request`` / ``response`` phases,
+        the tool's rendered output for ``tool_result``. ``None`` for the
+        ``tool_call`` phase.
     :param context: Free-form caller context (principal, session id,
         usage counters). Empty dict when the caller has nothing to add.
+    :param labels: The conversation's current labels — set by policies in
+        earlier phases (or earlier in this phase), monotonic per the
+        gate's :class:`LabelSchema`. This is how a policy in one phase
+        restricts what later phases may do, e.g. a ``tool_result`` policy
+        marks the conversation ``sensitivity=pii`` and a ``response``
+        policy refuses to leak it. Empty dict when nothing is set yet.
     """
 
     phase: str
@@ -122,6 +145,81 @@ class PolicyEvent:
     arguments: dict[str, Any] | None = None
     content: str | None = None
     context: dict[str, Any] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
+
+
+class LabelSchema:
+    """Declared monotonicity for conversation labels.
+
+    Labels let a policy in one phase restrict what later phases may do:
+    a ``tool_result`` policy marks the conversation ``sensitivity=pii``,
+    and a ``response`` policy seeing that label refuses to leak. Monotonic
+    means a label never de-escalates within the conversation:
+
+    * A label declared in ``orders`` may only move *forward* along its
+      declared sequence — ``{"risk": ("low", "medium", "high")}`` allows
+      low → high but never high → low.
+    * An undeclared label is set-once: the first value sticks.
+
+    :param orders: Label name → allowed values in escalating order,
+        e.g. ``{"sensitivity": ("public", "internal", "pii")}``.
+    """
+
+    def __init__(self, orders: dict[str, Sequence[str]]) -> None:
+        self.orders: dict[str, tuple[str, ...]] = {}
+        for key, values in orders.items():
+            seq = tuple(values)
+            if not seq:
+                raise ValueError(f"Label {key!r} declares an empty order")
+            if len(set(seq)) != len(seq):
+                raise ValueError(f"Label {key!r} order has duplicates: {seq}")
+            self.orders[key] = seq
+
+    def merge(self, current: dict[str, str], updates: dict[str, str]) -> dict[str, str]:
+        """Merge *updates* into *current* under the monotonic rules.
+
+        :param current: The conversation's labels so far.
+        :param updates: The labels a policy result wants to set.
+        :returns: A new dict; *current* is not mutated.
+        :raises ValueError: When an update gives a declared label a value
+            outside its declared order — a policy/schema mismatch is a
+            misconfiguration and fails loud, not a silent clamp.
+        """
+        merged = dict(current)
+        for key, value in updates.items():
+            order = self.orders.get(key)
+            if order is None:
+                merged.setdefault(key, value)
+                continue
+            if value not in order:
+                raise ValueError(
+                    f"Label {key!r} value {value!r} is not in its declared order {order}"
+                )
+            existing = merged.get(key)
+            if existing is None or order.index(value) >= order.index(existing):
+                merged[key] = value
+        return merged
+
+
+@dataclass
+class PolicyDecision:
+    """Audit record of one policy evaluation.
+
+    :param phase: The phase the policy fired at, e.g. ``"tool_call"``.
+    :param policy: The policy's display name, e.g. ``"no_external_email"``.
+    :param action: The verdict — ALLOW / ASK / DENY.
+    :param reason: The policy's reason, when it gave one.
+    :param set_labels: Label changes this result requested (as returned by
+        the policy, before the schema's monotonic merge).
+    :param decided_at: ISO-8601 UTC timestamp of the evaluation.
+    """
+
+    phase: str
+    policy: str
+    action: PolicyAction
+    reason: str | None = None
+    set_labels: dict[str, str] = field(default_factory=dict)
+    decided_at: str = field(default_factory=_utc_now_iso)
 
 
 class FunctionPolicy:
@@ -220,7 +318,18 @@ class PromptPolicy:
         :returns: A prompt string containing the rubric and a JSON
             rendering of the action.
         """
-        if event.phase in ("tool_call", "tool_result"):
+        if event.phase == "tool_result":
+            # The classifier must see what the tool returned — that output
+            # is exactly what a tool_result policy judges.
+            action_desc = json.dumps(
+                {
+                    "tool": event.tool_name,
+                    "arguments": event.arguments,
+                    "result": event.content,
+                },
+                default=str,
+            )
+        elif event.phase == "tool_call":
             action_desc = json.dumps(
                 {"tool": event.tool_name, "arguments": event.arguments},
                 default=str,
@@ -293,6 +402,8 @@ class PromptPolicy:
 def evaluate_policies(
     policies: Iterable[Any],
     event: PolicyEvent,
+    *,
+    record: Callable[[Any, PolicyResult], None] | None = None,
 ) -> PolicyResult:
     """Evaluate *policies* against *event* with max-action composition.
 
@@ -305,6 +416,10 @@ def evaluate_policies(
         :class:`FunctionPolicy`, :class:`PromptPolicy`, or any
         compatible duck-typed object.
     :param event: The action under evaluation.
+    :param record: Optional callback invoked as ``record(policy, result)``
+        for each non-abstaining policy, in evaluation order — the audit
+        hook :class:`PolicyGate` uses to log every decision. Abstentions
+        are not recorded (nothing was decided).
     :returns: The composed result. With no policies (or all abstaining),
         returns ALLOW.
     """
@@ -315,6 +430,8 @@ def evaluate_policies(
         result = policy.evaluate(event)
         if result is None:
             continue
+        if record is not None:
+            record(policy, result)
         labels.update(result.set_labels)
         if result.action > final_action:
             final_action = result.action
@@ -588,7 +705,7 @@ def _is_approved(decision: Any) -> bool:
 
 
 class PolicyGate:
-    """Adapts a policy list into a ``before_tool``-compatible hook.
+    """Adapts a policy list into hook callables for all four phases.
 
     Attach to an agent directly::
 
@@ -602,6 +719,18 @@ class PolicyGate:
         from apx_agent import compose
         agent = Agent(tools=[...], before_tool=compose(rate_limit, gate))
 
+    One gate instance can cover every lifecycle phase — wire the other
+    three onto the agent's existing hook surfaces so all phases share the
+    gate's labels, decisions and approval store::
+
+        agent = Agent(
+            tools=[...],
+            before_tool=gate,                        # tool_call phase
+            after_tool=gate.check_tool_result,       # tool_result phase
+            input_guardrails=[gate.check_input],     # request (input)
+            output_guardrails=[gate.check_output],   # response (output)
+        )
+
     On each tool call the gate:
 
     1. Consumes a matching *granted* approval, if any → ALLOW (skip
@@ -611,9 +740,20 @@ class PolicyGate:
        :class:`PermissionError`; ASK records a pending approval and
        raises :class:`ApprovalRequired`; ALLOW returns normally.
 
+    ASK is only actionable at the tool-call phase (the approval flow keys
+    on tool name + arguments). At the input, tool-result and output
+    phases an ASK verdict blocks the content — fail-closed, never a
+    silent pass.
+
     Labels from policy results accumulate on :attr:`labels` — the
     embedding application can flush them to the session/conversation
-    store between turns.
+    store between turns. With a ``label_schema`` the accumulation is
+    monotonic per :class:`LabelSchema`; without one it keeps the legacy
+    last-write-wins behavior. Policies see the current labels on
+    ``PolicyEvent.labels``, so a label set in one phase is visible to
+    policies in later phases of the conversation. Every evaluation is
+    recorded on :attr:`decisions` (phase, policy, verdict, label
+    changes) and non-ALLOW verdicts are stamped on the active trace span.
 
     :param policies: Policy objects exposing
         ``evaluate(event) -> PolicyResult | None``.
@@ -622,6 +762,8 @@ class PolicyGate:
     :param context: Static context merged into every
         :class:`PolicyEvent` (principal, session id, ...). Empty dict
         when omitted.
+    :param label_schema: Optional :class:`LabelSchema` making label
+        accumulation monotonic. Omit to keep last-write-wins labels.
     """
 
     def __init__(
@@ -631,14 +773,161 @@ class PolicyGate:
         approval_store: ApprovalStore | None = None,
         context: dict[str, Any] | None = None,
         evaluator: Callable[[Sequence[Any], PolicyEvent], PolicyResult] | None = None,
+        label_schema: LabelSchema | None = None,
     ) -> None:
         self.policies = list(policies)
         self.approvals = approval_store if approval_store is not None else ApprovalStore()
         self._context = dict(context) if context else {}
-        self._evaluator = evaluator or evaluate_policies
+        self._label_schema = label_schema
+        self._custom_evaluator = evaluator is not None
+        self._evaluator = evaluator if evaluator is not None else self._evaluating_and_recording
         # Accumulated set_labels from policy results; the embedding app
         # reads + clears between turns to persist onto the session.
         self.labels: dict[str, str] = {}
+        # Audit trail: one PolicyDecision per non-abstaining policy
+        # evaluation, in order. Read-only for consumers; the gate appends.
+        self.decisions: list[PolicyDecision] = []
+        self._lock = threading.Lock()
+
+    def _evaluating_and_recording(
+        self, policies: Sequence[Any], event: PolicyEvent
+    ) -> PolicyResult:
+        """Default evaluator — compose, recording each policy's decision."""
+        return evaluate_policies(
+            policies,
+            event,
+            record=lambda policy, result: self._record(event, policy, result),
+        )
+
+    def _record(self, event: PolicyEvent, policy: Any, result: PolicyResult) -> None:
+        """Append the audit record and accumulate the result's labels.
+
+        Labels merge per policy (not once per phase) so the schema's
+        monotonic rule applies to every individual label change, and a
+        DENY still records its labels — "this conversation attempted X"
+        is exactly the signal later phases restrict on.
+        """
+        name = getattr(policy, "name", None) or type(policy).__name__
+        with self._lock:
+            self.decisions.append(
+                PolicyDecision(
+                    phase=event.phase,
+                    policy=name,
+                    action=result.action,
+                    reason=result.reason,
+                    set_labels=dict(result.set_labels),
+                )
+            )
+        self._merge_labels(result.set_labels)
+        logger.info(
+            "Policy decision: phase=%s policy=%s action=%s reason=%r labels=%r",
+            event.phase, name, result.action.name, result.reason, result.set_labels,
+        )
+
+    def _merge_labels(self, updates: dict[str, str]) -> None:
+        if not updates:
+            return
+        with self._lock:
+            if self._label_schema is not None:
+                self.labels = self._label_schema.merge(self.labels, updates)
+            else:
+                self.labels.update(updates)
+
+    def _evaluate_phase(
+        self,
+        phase: str,
+        *,
+        tool_name: str | None = None,
+        arguments: dict[str, Any] | None = None,
+        content: str | None = None,
+    ) -> PolicyResult:
+        """Evaluate policies for one phase; stamp the verdict on the trace.
+
+        The event carries the conversation's current labels so policies
+        see what earlier phases marked. Non-ALLOW verdicts land on the
+        active span as ``apx.policy.*`` audit attributes.
+        """
+        with self._lock:
+            labels = dict(self.labels)
+        event = PolicyEvent(
+            phase=phase,
+            tool_name=tool_name,
+            arguments=arguments,
+            content=content,
+            context=self._context,
+            labels=labels,
+        )
+        result = self._evaluator(self.policies, event)
+        if self._custom_evaluator:
+            # The recording seam is bypassed; keep labels accumulating.
+            self._merge_labels(result.set_labels)
+        if result.action != PolicyAction.ALLOW:
+            from ._audit import set_audit_attrs  # noqa: PLC0415
+            from ._mlflow_tracing import current_active_span  # noqa: PLC0415
+
+            set_audit_attrs(
+                current_active_span(),
+                policy_phase=phase,
+                policy_action=result.action.name.lower(),
+                policy_reason=result.reason,
+            )
+        return result
+
+    def check_input(self, messages: Any) -> str | None:
+        """``input_guardrails`` hook — the input (``request``) phase.
+
+        :param messages: The inbound messages (any shape
+            :func:`._guards._texts_from_messages` reads).
+        :returns: ``None`` to let the request through; the policy reason
+            to block it — the agent replies with that text without
+            running. ASK blocks here (approvals exist only at tool-call).
+        """
+        from ._guards import _texts_from_messages  # noqa: PLC0415
+
+        result = self._evaluate_phase(
+            "request", content="\n".join(_texts_from_messages(messages))
+        )
+        if result.action == PolicyAction.ALLOW:
+            return None
+        return result.reason or "Request blocked by policy."
+
+    def check_output(self, text: str) -> str | None:
+        """``output_guardrails`` hook — the output (``response``) phase.
+
+        :param text: The agent's reply text.
+        :returns: ``None`` to pass the reply through; the policy reason
+            to replace the reply with. ASK blocks here (approvals exist
+            only at tool-call).
+        """
+        result = self._evaluate_phase("response", content=text)
+        if result.action == PolicyAction.ALLOW:
+            return None
+        return result.reason or "Response blocked by policy."
+
+    def check_tool_result(
+        self, tool_name: str, arguments: dict[str, Any], output: Any
+    ) -> None:
+        """``after_tool`` hook — the tool-result phase.
+
+        :param tool_name: Tool that just ran, e.g. ``"read_table"``.
+        :param arguments: The arguments the tool ran with.
+        :param output: The tool's return value, rendered into the event's
+            ``content`` for policies to judge.
+        :raises PermissionError: When the composed verdict is DENY (or
+            ASK — approvals exist only at tool-call, so ASK blocks here).
+            On the compiled ``LlmAgent`` path the raise is contained as an
+            error tool result: the model reads the policy reason instead
+            of the tool output.
+        """
+        content = output if isinstance(output, str) else str(output)
+        result = self._evaluate_phase(
+            "tool_result", tool_name=tool_name, arguments=arguments, content=content,
+        )
+        if result.action == PolicyAction.ALLOW:
+            return
+        raise PermissionError(
+            result.reason or f"Policy denied the result of {tool_name!r}."
+        )
 
     def __call__(self, tool_name: str, arguments: dict[str, Any]) -> None:
         """The ``before_tool`` hook body — evaluate policies for one call.
@@ -667,14 +956,9 @@ class PolicyGate:
                 f"(approval ID: {refused.id}). Do not retry it."
             )
 
-        event = PolicyEvent(
-            phase="tool_call",
-            tool_name=tool_name,
-            arguments=arguments,
-            context=self._context,
+        result = self._evaluate_phase(
+            "tool_call", tool_name=tool_name, arguments=arguments,
         )
-        result = self._evaluator(self.policies, event)
-        self.labels.update(result.set_labels)
 
         if result.action == PolicyAction.DENY:
             raise PermissionError(
