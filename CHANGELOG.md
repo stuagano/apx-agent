@@ -51,6 +51,30 @@ All notable changes to apx-agent. Format loosely follows
   the cancelling client and the still-waiting `message/send` client receive a
   `canceled` task, while terminal tasks still return `-32002`. See
   `docs/design/a2a-tasks-surface.md` (addendum).
+- docs: findings on running an apx `LlmAgent` inside a Databricks Sandbox —
+  one-shot runs work with a plain `pip install`, identity is the sandbox's
+  fixed identity, and MLflow traces reach both standard and Unity Catalog trace
+  destinations; decision is to add a sandbox runtime target scoped to
+  single-owner, dev, CI and eval use — multi-user serving stays out of scope
+  until per-request identity exists — tracked as #1418 (#1408). See
+  `docs/design/sandbox-agent-host.md`.
+- **`apx sandbox up|status|restart|forward|down`: run an agent project in a
+  Databricks Sandbox for single-owner dev/eval loops (#1418).** The launcher
+  treats a sandbox as a *host*, not a new serving contract: it creates or
+  reuses a sandbox (tracked in `~/.apx-agent/sandboxes/`), stages the project
+  with the SDK's `upload_file`, installs the locally released `apx-agent` plus
+  the project with `uv` (the sandbox image ships `uv`, no `pip`), starts the
+  packaged `durable_agent_server` entrypoint bound to `0.0.0.0`, and waits on
+  `/readyz`. `forward` opens the sandbox's owner-only loopback tunnel — the
+  only ingress; `status` reports age against the 24h cap; `restart` relaunches
+  in place or moves to a fresh sandbox near the cap; `down` deletes only the
+  sandbox the local state records as launcher-created. Secrets reach the
+  server as start-command env vars only (never staged files), and `--experiment`
+  / `--trace-uc` + `--warehouse-id` point traces at an MLflow experiment or a
+  Unity Catalog destination. Requires `databricks-sdk>=0.166` on the launching
+  machine; the whole SDK surface sits behind a fake-able `SandboxClient`, so
+  the suite makes no live calls. Docs: `docs/running/sandbox-host.md`;
+  findings: `docs/design/sandbox-agent-host.md` (#1408).
 - **Response ids now carry the turn's MLflow trace id, so a trace is findable
   from a response (#1406).** The Responses adapter returns
   `resp-<32 hex chars>` where the hex is the turn's OpenTelemetry trace id —
