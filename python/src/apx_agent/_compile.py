@@ -470,23 +470,35 @@ def _trim_to_window(messages: list[Any], fixed: list[Any], budget: int) -> list[
 
 
 def _context_window_middleware(budget: int) -> Any:
-    """Trim what each model call sees to ``context_window_tokens`` (#1086).
+    """Fit what each model call sees to ``context_window_tokens`` (#1086, #1403).
 
-    Only the request sent to the model is overridden; graph state (and so the
+    Layered compaction, least to most lossy, stopping as soon as the prompt
+    fits: stage 1 clears old tool-result bodies and binary blocks outside the
+    recent window (:func:`_compaction.clear_old_tool_results`); stage 3 drops
+    the oldest whole turns (``_trim_to_window``) only when the cleared prompt
+    still exceeds the budget. Stage 2 (summarizing older history into a
+    stored compaction item) runs earlier, at conversation-history load. Only
+    the request sent to the model is overridden; graph state (and so the
     checkpointed conversation history) keeps every message.
     """
     from langchain.agents.middleware import AgentMiddleware
+    from langchain_core.messages.utils import count_tokens_approximately
 
-    def _trimmed(request: Any) -> Any:
+    from ._compaction import clear_old_tool_results
+
+    def _compacted(request: Any) -> Any:
         fixed = [m for m in (request.system_message,) if m is not None]
-        return request.override(messages=_trim_to_window(request.messages, fixed, budget))
+        if count_tokens_approximately([*fixed, *request.messages]) <= budget:
+            return request
+        cleared = clear_old_tool_results(request.messages)
+        return request.override(messages=_trim_to_window(cleared, fixed, budget))
 
     class _ContextWindowMiddleware(AgentMiddleware):
         def wrap_model_call(self, request: Any, handler: Any) -> Any:
-            return handler(_trimmed(request))
+            return handler(_compacted(request))
 
         async def awrap_model_call(self, request: Any, handler: Any) -> Any:
-            return await handler(_trimmed(request))
+            return await handler(_compacted(request))
 
     return _ContextWindowMiddleware()
 

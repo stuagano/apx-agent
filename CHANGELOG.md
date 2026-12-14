@@ -6,15 +6,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
-- **Agent Bricks extra now installs 0.13.x (#1401).** The `agentbricks` extra
-  and every place that named the range — the durable-doctor fix hint, the
-  readiness sweep, the langgraph migration skill, its example, and its test
-  fixture — moved to `>=0.9.0,<0.14`, and the lock resolves 0.13.0. 0.13.0
-  changes no CLI or agent.toml schema; it raises the `psycopg[binary]` floor
-  to `>=3.3.6` (older psycopg can hang runtime shutdown on Python before
-  3.12), and apx's own floor moves to match. The atomic session-store pop
-  lands only in the OpenAI adapter apx does not use.
-  `docs/running/agentbricks-cli-changelog.md` has the full 0.13.0 entry.
+- **Layered context compaction before each model call (#1403).**
+  `LlmAgent(context_window_tokens=N)` no longer only drops the oldest turns
+  when the prompt exceeds the budget — it compacts, least to most lossy,
+  stopping as soon as the prompt fits. Stage 1 clears old tool-result bodies
+  and binary content blocks outside the recent window (the last two user
+  turns), replacing them with a short marker while keeping tool-call/
+  tool-result pairing. Stage 2, for agents served with a conversation store,
+  summarizes the older turns with the agent's own model when clearing is not
+  enough and appends one `compaction` item covering items through
+  `last_item_id`; later turns replay the summary instead of the covered
+  items. Stage 3 drops the oldest whole turns only when the prompt still
+  does not fit. System instructions and the current turn are always kept,
+  and stored conversation items are never rewritten or deleted.
 - docs: changelog databricks-agentbricks 0.13.0 (#1401).
 - **Reasoning blocks from an upstream step are no longer replayed into a
   downstream agent node's model call (#1399).** `_wrap_agent_node` strips
