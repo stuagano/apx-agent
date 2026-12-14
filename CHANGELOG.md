@@ -6,6 +6,29 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Policies now enforce ALLOW / ASK / DENY at all four phases — input,
+  tool call, tool result and output — with label policies carrying state
+  across phases (#1405).** One `PolicyGate` wires onto the existing hook
+  surfaces: `before_tool=gate` (tool call, ASK approval flow unchanged),
+  `after_tool=gate.check_tool_result` (a DENY replaces the tool output
+  with the policy reason as an error tool result),
+  `input_guardrails=[gate.check_input]` (a DENY short-circuits the turn
+  with the reason as the reply) and
+  `output_guardrails=[gate.check_output]` (a DENY replaces the reply).
+  ASK degrades to a block off the tool-call phase (fail-closed), and
+  prompt policies stay fail-closed everywhere. Policies can set labels
+  on the conversation (`set_labels`); with a declared `LabelSchema` the
+  labels are monotonic (declared labels only escalate, undeclared ones
+  are set-once) and visible to policies in later phases via
+  `PolicyEvent.labels`, so a tool-result policy can mark a conversation
+  as having read sensitive data and an output policy can then refuse to
+  leak it. Every evaluation is recorded on `gate.decisions` as a
+  `PolicyDecision` (phase, policy, verdict, reason, label changes), and
+  non-ALLOW verdicts are stamped on the active trace span as
+  `apx.policy.phase` / `apx.policy.action` / `apx.policy.reason`. On
+  `GraphAgent`, an `after_tool` `PermissionError` is now contained as an
+  error tool result, matching the `LlmAgent` path. See
+  `docs/safety/policies.md`.
 - **Response ids now carry the turn's MLflow trace id, so a trace is findable
   from a response (#1406).** The Responses adapter returns
   `resp-<32 hex chars>` where the hex is the turn's OpenTelemetry trace id —

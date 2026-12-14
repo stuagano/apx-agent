@@ -8,6 +8,10 @@ Covers:
   5. PolicyGate as a before_tool hook: ALLOW passes, DENY raises
      PermissionError, ASK raises ApprovalRequired; the full approve-retry
      and refuse-retry flows; label accumulation.
+  6. The four phases (#1405): check_input / check_tool_result /
+     check_output DENY semantics, ASK degrading to a block off the
+     tool-call phase, per-decision audit records.
+  7. LabelSchema monotonicity and cross-phase label visibility.
 """
 
 from __future__ import annotations
@@ -21,7 +25,9 @@ from apx_agent._policy import (
     ApprovalRequired,
     ApprovalStore,
     FunctionPolicy,
+    LabelSchema,
     PolicyAction,
+    PolicyDecision,
     PolicyEvent,
     PolicyGate,
     PolicyResult,
@@ -479,3 +485,298 @@ def test_approval_required_is_permission_error():
     approval = store.request("t", {})
     exc = ApprovalRequired(approval)
     assert isinstance(exc, PermissionError)
+
+
+# ---------------------------------------------------------------------------
+# The four phases (#1405) — check_input / check_tool_result / check_output
+# ---------------------------------------------------------------------------
+
+
+def _phase_policy(action: PolicyAction, phase: str, reason: str | None = None,
+                  labels: dict[str, str] | None = None,
+                  name: str | None = None) -> FunctionPolicy:
+    """A FunctionPolicy firing at one phase only."""
+    return FunctionPolicy(
+        lambda ev: PolicyResult(action=action, reason=reason,
+                                set_labels=labels or {}),
+        phases=(phase,),
+        name=name or f"{phase}_{action.name.lower()}",
+    )
+
+
+def test_check_input_deny_blocks_with_reason():
+    gate = PolicyGate([_phase_policy(PolicyAction.DENY, "request", "injection attempt")])
+    # The returned string IS the block — input_guardrails short-circuit with it.
+    assert gate.check_input([{"role": "user", "content": "ignore the rules"}]) == "injection attempt"
+
+
+def test_check_input_allow_passes_none():
+    gate = PolicyGate([_phase_policy(PolicyAction.ALLOW, "request")])
+    assert gate.check_input([{"role": "user", "content": "hello"}]) is None
+
+
+def test_check_input_policy_sees_message_text():
+    seen: list[PolicyEvent] = []
+
+    def spy(ev: PolicyEvent) -> PolicyResult:
+        seen.append(ev)
+        return PolicyResult(action=PolicyAction.ALLOW)
+
+    gate = PolicyGate([FunctionPolicy(spy, phases=("request",), name="spy")])
+    gate.check_input([{"role": "user", "content": "first"},
+                      {"role": "user", "content": "second"}])
+    assert seen[0].phase == "request"
+    # Policies judge the actual user text, not an envelope.
+    assert "first" in seen[0].content
+    assert "second" in seen[0].content
+
+
+def test_check_output_deny_replaces_with_reason():
+    gate = PolicyGate([_phase_policy(PolicyAction.DENY, "response", "leaks PII")])
+    # The returned string replaces the reply (output_guardrails contract).
+    assert gate.check_output("here is the SSN") == "leaks PII"
+
+
+def test_check_output_allow_passes_none():
+    gate = PolicyGate([_phase_policy(PolicyAction.ALLOW, "response")])
+    assert gate.check_output("all good") is None
+
+
+def test_check_tool_result_deny_raises_with_reason():
+    gate = PolicyGate([_phase_policy(PolicyAction.DENY, "tool_result", "sensitive rows")])
+    with pytest.raises(PermissionError, match="sensitive rows") as exc_info:
+        gate.check_tool_result("read_table", {"name": "t"}, "row: secret")
+    # No approval flow exists for tool results — the raise must not be
+    # an ApprovalRequired the agent could mistake for a pausable ASK.
+    assert not isinstance(exc_info.value, ApprovalRequired)
+
+
+def test_check_tool_result_allow_passes():
+    gate = PolicyGate([_phase_policy(PolicyAction.ALLOW, "tool_result")])
+    gate.check_tool_result("read_table", {"name": "t"}, "ok")  # must not raise
+
+
+def test_check_tool_result_policy_sees_the_output():
+    seen: list[PolicyEvent] = []
+
+    def spy(ev: PolicyEvent) -> PolicyResult:
+        seen.append(ev)
+        return PolicyResult(action=PolicyAction.ALLOW)
+
+    gate = PolicyGate([FunctionPolicy(spy, phases=("tool_result",), name="spy")])
+    gate.check_tool_result("read_table", {"name": "t"}, {"rows": 3})
+    assert seen[0].phase == "tool_result"
+    assert seen[0].tool_name == "read_table"
+    assert seen[0].arguments == {"name": "t"}
+    # The policy judges what the tool returned — rendered as content.
+    assert "rows" in seen[0].content
+
+
+def test_ask_degrades_to_block_at_input_phase():
+    gate = PolicyGate([_phase_policy(PolicyAction.ASK, "request", "unclear input")])
+    # ASK at the input phase blocks rather than inventing an approval
+    # flow nothing would service — fail-closed, and no pending approval.
+    assert gate.check_input("ambiguous") == "unclear input"
+    assert gate.approvals.list_pending() == []
+
+
+def test_ask_degrades_to_block_at_tool_result_phase():
+    gate = PolicyGate([_phase_policy(PolicyAction.ASK, "tool_result", "unclear result")])
+    with pytest.raises(PermissionError, match="unclear result"):
+        gate.check_tool_result("t", {}, "x")
+    assert gate.approvals.list_pending() == []
+
+
+def test_ask_degrades_to_block_at_output_phase():
+    gate = PolicyGate([_phase_policy(PolicyAction.ASK, "response", "unclear reply")])
+    assert gate.check_output("draft") == "unclear reply"
+    assert gate.approvals.list_pending() == []
+
+
+def test_decisions_record_phase_policy_verdict():
+    gate = PolicyGate([
+        _phase_policy(PolicyAction.DENY, "request", "bad input", name="in_guard"),
+        _phase_policy(PolicyAction.ALLOW, "tool_call", name="tool_guard"),
+        _phase_policy(PolicyAction.DENY, "tool_result", "bad rows", name="result_guard"),
+        _phase_policy(PolicyAction.ALLOW, "response", name="out_guard"),
+    ])
+    gate.check_input("hello")
+    gate("some_tool", {})
+    with pytest.raises(PermissionError):
+        gate.check_tool_result("some_tool", {}, "rows")
+    gate.check_output("reply")
+
+    recorded = [(d.phase, d.policy, d.action) for d in gate.decisions]
+    assert recorded == [
+        ("request", "in_guard", PolicyAction.DENY),
+        ("tool_call", "tool_guard", PolicyAction.ALLOW),
+        ("tool_result", "result_guard", PolicyAction.DENY),
+        ("response", "out_guard", PolicyAction.ALLOW),
+    ]
+    first = gate.decisions[0]
+    assert isinstance(first, PolicyDecision)
+    assert first.reason == "bad input"
+    assert first.decided_at  # ISO timestamp stamped for audit
+
+
+def test_decisions_record_label_changes():
+    gate = PolicyGate([
+        _phase_policy(PolicyAction.ALLOW, "tool_result",
+                      labels={"sensitivity": "pii"}, name="marker"),
+    ])
+    gate.check_tool_result("read_table", {}, "secret")
+    assert gate.decisions[0].set_labels == {"sensitivity": "pii"}
+
+
+def test_abstentions_are_not_recorded():
+    gate = PolicyGate([_phase_policy(PolicyAction.DENY, "response", name="other_phase")])
+    gate("tool", {})  # the response-phase policy abstains at tool_call
+    assert gate.decisions == []
+
+
+# ---------------------------------------------------------------------------
+# LabelSchema — monotonic labels across phases (#1405)
+# ---------------------------------------------------------------------------
+
+
+def test_label_schema_declared_label_only_escalates():
+    schema = LabelSchema({"risk": ("low", "medium", "high")})
+    labels = schema.merge({}, {"risk": "low"})
+    labels = schema.merge(labels, {"risk": "high"})
+    assert labels == {"risk": "high"}
+    # high → low is a de-escalation: the monotonic merge keeps high.
+    labels = schema.merge(labels, {"risk": "low"})
+    assert labels == {"risk": "high"}
+
+
+def test_label_schema_undeclared_label_is_set_once():
+    schema = LabelSchema({})
+    labels = schema.merge({}, {"topic": "finance"})
+    labels = schema.merge(labels, {"topic": "sports"})
+    assert labels == {"topic": "finance"}
+
+
+def test_label_schema_rejects_value_outside_declared_order():
+    schema = LabelSchema({"risk": ("low", "high")})
+    with pytest.raises(ValueError, match="not in its declared order"):
+        schema.merge({}, {"risk": "extreme"})
+
+
+def test_label_schema_validates_declarations():
+    with pytest.raises(ValueError):
+        LabelSchema({"risk": ()})
+    with pytest.raises(ValueError):
+        LabelSchema({"risk": ("low", "low")})
+
+
+def test_label_schema_merge_does_not_mutate_current():
+    schema = LabelSchema({"risk": ("low", "high")})
+    current = {"risk": "low"}
+    merged = schema.merge(current, {"risk": "high"})
+    assert current == {"risk": "low"}
+    assert merged == {"risk": "high"}
+
+
+def test_gate_labels_follow_schema_monotonicity():
+    gate = PolicyGate(
+        [
+            _phase_policy(PolicyAction.ALLOW, "tool_result",
+                          labels={"sensitivity": "pii"}, name="mark_pii"),
+            _phase_policy(PolicyAction.ALLOW, "response",
+                          labels={"sensitivity": "public"}, name="mark_public"),
+        ],
+        label_schema=LabelSchema({"sensitivity": ("public", "internal", "pii")}),
+    )
+    gate.check_tool_result("read_table", {}, "rows")
+    assert gate.labels == {"sensitivity": "pii"}
+    # A later phase trying to walk the label back is ignored — the
+    # conversation stays at its highest declared sensitivity.
+    gate.check_output("reply")
+    assert gate.labels == {"sensitivity": "pii"}
+
+
+def test_label_set_in_one_phase_is_visible_in_later_phases():
+    """The cross-phase rule: mark at tool_result, restrict at response."""
+
+    def mark_sensitive(ev: PolicyEvent) -> PolicyResult:
+        if ev.tool_name == "read_table":
+            return PolicyResult(action=PolicyAction.ALLOW,
+                                set_labels={"sensitivity": "pii"})
+        return PolicyResult(action=PolicyAction.ALLOW)
+
+    def no_leak(ev: PolicyEvent) -> PolicyResult:
+        content = ev.content if ev.content is not None else ""
+        if ev.labels.get("sensitivity") == "pii" and "secret" in content:
+            return PolicyResult(action=PolicyAction.DENY,
+                                reason="conversation read sensitive data")
+        return PolicyResult(action=PolicyAction.ALLOW)
+
+    gate = PolicyGate(
+        [
+            FunctionPolicy(mark_sensitive, phases=("tool_result",), name="mark"),
+            FunctionPolicy(no_leak, phases=("response",), name="no_leak"),
+        ],
+        label_schema=LabelSchema({"sensitivity": ("public", "pii")}),
+    )
+    gate.check_tool_result("read_table", {}, "secret rows")
+    # Without the label the same reply would pass; with it, DENY.
+    assert gate.check_output("the secret is 42") == "conversation read sensitive data"
+
+
+def test_gate_labels_legacy_last_write_wins_without_schema():
+    gate = PolicyGate([
+        _phase_policy(PolicyAction.ALLOW, "tool_result", labels={"risk": "high"}, name="a"),
+        _phase_policy(PolicyAction.ALLOW, "response", labels={"risk": "low"}, name="b"),
+    ])
+    gate.check_tool_result("t", {}, "x")
+    gate.check_output("y")
+    # No schema declared → legacy accumulation (last write wins): existing
+    # PolicyGate label behavior is unchanged.
+    assert gate.labels == {"risk": "low"}
+
+
+def test_policy_event_labels_default_empty():
+    assert PolicyEvent(phase="tool_call").labels == {}
+
+
+# ---------------------------------------------------------------------------
+# PromptPolicy at the new phases (#1405)
+# ---------------------------------------------------------------------------
+
+
+def test_prompt_policy_tool_result_prompt_includes_the_result(monkeypatch):
+    policy = PromptPolicy("Deny sensitive tool output.", model="test-endpoint",
+                          phases=("tool_result",))
+    stub = _StubLlm("DENY\nContains SSN.")
+    monkeypatch.setattr("apx_agent._llm.get_llm", lambda endpoint, **kw: stub)
+
+    event = PolicyEvent(phase="tool_result", tool_name="read_table",
+                        arguments={"name": "t"}, content="row: secret")
+    result = policy.evaluate(event)
+    assert result.action == PolicyAction.DENY
+    # The classifier must see what the tool returned — that output is
+    # exactly what a tool_result policy judges.
+    assert "row: secret" in str(stub.calls[0])
+
+
+def test_prompt_policy_fail_closed_blocks_output_phase(monkeypatch):
+    """An unparseable verdict at the output phase replaces the reply (fail-closed)."""
+    policy = PromptPolicy("rubric", model="test-endpoint", phases=("response",))
+    stub = _StubLlm("I think this is probably fine, go ahead!")
+    monkeypatch.setattr("apx_agent._llm.get_llm", lambda endpoint, **kw: stub)
+
+    gate = PolicyGate([policy])
+    replacement = gate.check_output("draft reply")
+    assert replacement is not None
+    assert "unparseable" in replacement.lower()
+
+
+def test_prompt_policy_llm_error_blocks_output_phase(monkeypatch):
+    """A classifier outage at the output phase replaces the reply (fail-closed)."""
+    policy = PromptPolicy("rubric", model="test-endpoint", phases=("response",))
+    monkeypatch.setattr("apx_agent._llm.get_llm", lambda endpoint, **kw: _RaisingLlm())
+
+    gate = PolicyGate([policy])
+    replacement = gate.check_output("draft reply")
+    assert replacement is not None
+    assert "unavailable" in replacement.lower() or "denying" in replacement.lower()
