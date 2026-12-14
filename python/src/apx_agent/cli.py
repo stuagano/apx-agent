@@ -18907,6 +18907,173 @@ def dashboard_open(dashboard_id: str) -> None:
     click.echo(f"{host}/dashboardsv3/{dashboard_id}")
 
 
+# ---------------------------------------------------------------------------
+# sandbox — single-owner hosting in a Databricks Sandbox (#1418)
+# ---------------------------------------------------------------------------
+
+
+@main.group(cls=_ApxGroup)
+def sandbox() -> None:
+    """Host this agent in a Databricks Sandbox: single-owner dev/eval loops."""
+
+
+def _sandbox_client(profile: str | None) -> Any:
+    from databricks.sdk import WorkspaceClient
+
+    from ._sandbox_host import SdkSandboxClient
+
+    return SdkSandboxClient(WorkspaceClient(profile=profile) if profile else WorkspaceClient())
+
+
+def _sandbox_project(spec: str | None) -> Path:
+    project = Path(spec).resolve() if spec else Path.cwd()
+    if not project.is_dir():
+        raise click.ClickException(f"project directory not found: {project}")
+    return project
+
+
+def _sandbox_up_options(f: Any) -> Any:
+    options = [
+        click.option("--port", default=14800, type=int, show_default=True,
+                     help="Sandbox port the server binds (10000-65535; 10101/18767/19090 reserved)."),
+        click.option("--env", "env_pairs", multiple=True, metavar="KEY[=VALUE]",
+                     help="Server env var. KEY=VALUE sets it; bare KEY passes the local value "
+                          "through. Repeatable. Reaches the sandbox as process env only, never on disk."),
+        click.option("--experiment", default=None,
+                     help="MLflow experiment for traces (tracking URI databricks)."),
+        click.option("--trace-uc", "trace_uc", default=None, metavar="CATALOG.SCHEMA.TABLE_PREFIX",
+                     help="Bind the experiment to a Unity Catalog trace destination."),
+        click.option("--warehouse-id", default=None,
+                     help="SQL warehouse for UC trace storage (required with --trace-uc)."),
+        click.option("--inactivity-timeout", "inactivity_minutes", type=int, default=None,
+                     metavar="MINUTES", help="Idle auto-stop timeout for a new sandbox."),
+        click.option("--apx-version", default=None,
+                     help="apx-agent version installed in the sandbox. Default: the local release."),
+        click.option("--profile", default=None, help="Databricks CLI profile for the workspace."),
+    ]
+    for option in reversed(options):
+        f = option(f)
+    return f
+
+
+def _sandbox_up_kwargs(sh: Any, port: int, env_pairs: tuple[str, ...], experiment: str | None,
+                       trace_uc: str | None, warehouse_id: str | None,
+                       inactivity_minutes: int | None, apx_version: str | None) -> dict[str, Any]:
+    return {
+        "port": port, "env_pairs": env_pairs, "experiment": experiment,
+        "uc": sh.parse_uc_destination(trace_uc) if trace_uc is not None else None,
+        "warehouse_id": warehouse_id, "inactivity_minutes": inactivity_minutes,
+        "apx_version": apx_version,
+    }
+
+
+@sandbox.command("up")
+@click.argument("spec", default=None, required=False, metavar="PROJECT")
+@_sandbox_up_options
+def sandbox_up(spec: str | None, port: int, env_pairs: tuple[str, ...], experiment: str | None,
+               trace_uc: str | None, warehouse_id: str | None, inactivity_minutes: int | None,
+               apx_version: str | None, profile: str | None) -> None:
+    """Launch the agent project into a sandbox: create or reuse, install, serve."""
+    from . import _sandbox_host as sh
+
+    result = sh.up(
+        _sandbox_project(spec), client=_sandbox_client(profile),
+        **_sandbox_up_kwargs(sh, port, env_pairs, experiment, trace_uc,
+                             warehouse_id, inactivity_minutes, apx_version))
+    verb = "created" if result.created else "reused"
+    click.echo(f"sandbox {result.sandbox.name} {verb}; uploaded {result.uploaded_files} project files; "
+               f"server ready on sandbox port {result.remote_port}")
+    for skipped in result.skipped_secrets:
+        click.echo(f"  not uploaded (secret file; use --env instead): {skipped}", err=True)
+    if result.experiment is not None:
+        click.echo(f"traces: {result.experiment}")
+    click.echo(f"reach it (owner-only): apx sandbox forward{f' {spec}' if spec else ''}")
+
+
+@sandbox.command("status")
+@click.argument("spec", default=None, required=False, metavar="PROJECT")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
+def sandbox_status(spec: str | None, profile: str | None) -> None:
+    """Show the recorded sandbox, its age against the 24h cap, and readiness."""
+    from . import _sandbox_host as sh
+
+    result = sh.status(_sandbox_project(spec), client=_sandbox_client(profile))
+    if result is None:
+        click.echo("no sandbox recorded for this project; run `apx sandbox up`")
+        return
+    if result.info is None:
+        click.echo(f"sandbox {result.state.sandbox_name} is gone; `up` relaunches, `down` clears state")
+        return
+    age = ""
+    if result.age is not None:
+        hours = result.age.days * 24 + result.age.seconds // 3600
+        minutes = result.age.seconds % 3600 // 60
+        age = f", age {hours}h{minutes:02d}m"
+    click.echo(f"sandbox {result.info.name}: {result.info.state}{age}, "
+               f"server {'ready' if result.ready else 'not ready'} on port {result.state.remote_port}")
+    if result.state.experiment is not None:
+        click.echo(f"traces: {result.state.experiment}")
+    remaining = result.cap_remaining
+    if remaining is not None and remaining < sh.RUN_CAP - sh.REUSE_LIMIT:
+        click.echo(f"warning: {remaining} left before the 24h cap; "
+                   "run `apx sandbox restart` to move to a fresh sandbox", err=True)
+
+
+@sandbox.command("restart")
+@click.argument("spec", default=None, required=False, metavar="PROJECT")
+@_sandbox_up_options
+def sandbox_restart(spec: str | None, port: int, env_pairs: tuple[str, ...], experiment: str | None,
+                    trace_uc: str | None, warehouse_id: str | None, inactivity_minutes: int | None,
+                    apx_version: str | None, profile: str | None) -> None:
+    """Re-launch the server; near the 24h cap, move to a fresh sandbox first."""
+    from . import _sandbox_host as sh
+
+    result = sh.restart(
+        _sandbox_project(spec), client=_sandbox_client(profile),
+        **_sandbox_up_kwargs(sh, port, env_pairs, experiment, trace_uc,
+                             warehouse_id, inactivity_minutes, apx_version))
+    verb = "fresh sandbox" if result.created else "relaunched"
+    click.echo(f"{verb} {result.sandbox.name}; server ready on sandbox port {result.remote_port}")
+
+
+@sandbox.command("down")
+@click.argument("spec", default=None, required=False, metavar="PROJECT")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
+def sandbox_down(spec: str | None, profile: str | None) -> None:
+    """Delete the launcher-created sandbox and local state. Never deletes anything else."""
+    from . import _sandbox_host as sh
+
+    deleted = sh.down(_sandbox_project(spec), client=_sandbox_client(profile))
+    if deleted is None:
+        click.echo("nothing recorded for this project")
+    else:
+        click.echo(f"deleted sandbox {deleted} and cleared local state")
+
+
+@sandbox.command("forward")
+@click.argument("spec", default=None, required=False, metavar="PROJECT")
+@click.option("--local-port", type=int, default=0,
+              help="Loopback port to listen on. Default: the SDK picks a free one.")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
+def sandbox_forward(spec: str | None, local_port: int, profile: str | None) -> None:
+    """Forward the sandbox server to 127.0.0.1 (owner-only). Blocks until Ctrl-C."""
+    from . import _sandbox_host as sh
+
+    project = _sandbox_project(spec)
+    state = sh.load_state(project)
+    if state is None:
+        raise click.ClickException("no sandbox recorded for this project; run `apx sandbox up` first")
+    handle = _sandbox_client(profile).forward(state.sandbox_name, state.remote_port, local_port=local_port)
+    click.echo(f"{handle.url} -> sandbox port {state.remote_port} (owner-only tunnel; Ctrl-C to stop)")
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        handle.close()
+
+
 # Names the navigation tests import. ``main`` is the real Click root.
 cli = main
 _w = _require_sdk

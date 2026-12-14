@@ -717,6 +717,31 @@ existing invocation while its record is retained; reusing the `id` for a
 *different* request returns `409`. APX adds only `GET /readyz` on top of this
 contract.
 
+## Run in a Databricks Sandbox (single-owner)
+
+A [Databricks Sandbox](https://docs.databricks.com/aws/en/compute/serverless/sandbox)
+can host the durable server for **single-owner** use — a personal agent, a dev
+loop, or a CI/eval harness — without an Apps deployment. A sandbox is a *host*,
+not a fourth serving contract: `apx sandbox up` stages the project into the
+sandbox, installs `apx-agent` with `uv`, and starts the same packaged durable
+entrypoint (`apx_agent._serve`) an Apps deployment runs. The invocation API and
+`/readyz` above are unchanged.
+
+The host's capabilities differ from Apps, and `apx sandbox` reports them
+honestly rather than papering over them:
+
+- **Identity:** the sandbox runs as one fixed identity (the creating user);
+  there is no per-request on-behalf-of credential, so the `user_identity`
+  capability collapses to "always the owner". Tools that take a user client act
+  as the owner every time.
+- **Ingress:** closed except the owner's loopback port forward (`apx sandbox
+  forward`); multi-user serving is out of scope.
+- **Lifetime:** 24h cap per start, one machine, no replicas. `apx sandbox
+  status` tracks the cap; `restart` moves to a fresh sandbox near it.
+
+How-to, including config/secrets handling and trace destinations:
+[**Run an agent in a Databricks Sandbox**](sandbox-host.md) (#1418).
+
 ## Compatibility checks
 
 `RuntimeRequirements` describes required behavior. `inspect_target` returns a

@@ -174,7 +174,8 @@ serving, not single-owner use:
   into sandboxes or multi-user ingress; either would change Q2/Q4 materially.
 
 Follow-up issue: [#1418 — Sandbox runtime target for single-owner
-agents](https://github.com/stuagano/apx-agent/issues/1418).
+agents](https://github.com/stuagano/apx-agent/issues/1418). The launcher shipped as `apx sandbox up|status|restart|forward|down` —
+see [../running/sandbox-host.md](../running/sandbox-host.md).
 
 ## Reproduce
 
