@@ -475,7 +475,7 @@ class TestPredictSeamPrincipalThreading:
         user_ws = MagicMock(name="user_ws")
         service_ws = MagicMock(name="service_ws")
 
-        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None):
+        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None, steering=None):
             captured["ws"] = ws
             captured["service_ws"] = service_ws
             captured["headers"] = headers
@@ -522,7 +522,7 @@ class TestPredictSeamPrincipalThreading:
         user_ws = MagicMock(name="user_ws")
         service_ws = MagicMock(name="service_ws")
 
-        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None):
+        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None, steering=None):
             captured["ws"] = ws
             captured["service_ws"] = service_ws
             captured["headers"] = headers
@@ -569,7 +569,7 @@ class TestPredictSeamPrincipalThreading:
         user_ws = MagicMock(name="user_ws")
         service_ws = MagicMock(name="service_ws")
 
-        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None):
+        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None, steering=None):
             captured["ws"] = ws
             captured["service_ws"] = service_ws
             captured["headers"] = headers

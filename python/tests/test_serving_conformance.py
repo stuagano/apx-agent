@@ -165,6 +165,7 @@ def _spy_compile_and_graph(cap: _Capture, final_text: str) -> Any:
         service_ws: Any,
         model: Any,
         headers: Any = None,
+        steering: Any = None,
     ) -> Any:
         cap.ws = ws
         cap.service_ws = service_ws

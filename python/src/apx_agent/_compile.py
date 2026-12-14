@@ -133,6 +133,10 @@ class CompileContext:
     """The agent declares ``tenant_sql``: principals are tenant-scoped."""
     tenant: "TenantSqlSession | None" = None
     """The request's resolved tenant; never stored on ``user_ws``."""
+    steering: Any | None = None
+    """Optional ``SteeringDrain`` (#1404): drained at every ``before_model``
+    loop boundary, so pending steering input enters as user messages between
+    model calls, never mid tool call."""
 
 
 def _request_principal(ctx: CompileContext) -> str | None:
@@ -568,6 +572,34 @@ def _memory_recall_middleware(agent: LlmAgent, ctx: CompileContext) -> Any | Non
     return _MemoryRecallMiddleware()
 
 
+def _steering_middleware(steering: Any) -> Any:
+    """Drain pending steering input into the turn at every model-call boundary.
+
+    ``before_model`` runs at the head of every agent loop iteration — after a
+    tool batch has fully returned, never in the middle of a tool call — so an
+    injected ``HumanMessage`` always lands after complete tool results, and is
+    persisted with the turn in application order (#1404).
+    """
+    from langchain.agents.middleware import AgentMiddleware
+    from langchain_core.messages import HumanMessage
+
+    def _drained() -> list[Any]:
+        return [
+            HumanMessage(content=p.content, id=p.message_id)
+            for p in steering.drain()
+        ]
+
+    class _SteeringMiddleware(AgentMiddleware):
+        def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+            messages = _drained()
+            return {"messages": messages} if messages else None
+
+        async def abefore_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+            return self.before_model(state, runtime)
+
+    return _SteeringMiddleware()
+
+
 def _compile_llm_agent(
     agent: LlmAgent,
     ctx: CompileContext,
@@ -619,6 +651,8 @@ def _compile_llm_agent(
         raise ValueError(f"{agent._name}: duplicate tool name(s) {', '.join(map(repr, duplicates))}; "
                          "rename the Python tool or the platform tool.")
     middleware = [_gateway_refusal_middleware(), _governance_exception_middleware()]
+    if ctx.steering is not None:
+        middleware.append(_steering_middleware(ctx.steering))
     if agent._output_tool is not None:
         middleware.append(_authoritative_output_middleware(agent._output_tool))
     if ctx.escalate_failures:
@@ -2138,6 +2172,7 @@ def compile_to_langgraph(
     checkpointer: Any | None = None,
     platform_tools: dict[str, list[Any]] | None = None,
     tenant: "TenantSqlSession | None" = None,
+    steering: Any | None = None,
 ) -> Any:
     """Compile an apx-agent declarative agent tree to a LangGraph runtime.
 
@@ -2163,6 +2198,10 @@ def compile_to_langgraph(
             ``Dependencies.TenantSql`` closes over. ``None`` refuses those
             tools. When the agent declares ``tenant_sql``, every tool must be
             able to run in tenant mode or compilation raises.
+        steering: Optional ``SteeringDrain`` (#1404). When set, pending
+            steering input is drained into the turn as user messages at every
+            model-call boundary. Applies to the ``create_agent`` (LlmAgent)
+            path; author-built ``GraphAgent`` graphs manage their own loop.
 
     Returns:
         A LangGraph ``CompiledStateGraph``. Invoke with
@@ -2215,5 +2254,6 @@ def compile_to_langgraph(
         platform_tools=None if platform_tools is None else dict(platform_tools),
         tenant_mode=tenant_cfg is not None,
         tenant=tenant,
+        steering=steering,
     )
     return _compile_any(agent, ctx)

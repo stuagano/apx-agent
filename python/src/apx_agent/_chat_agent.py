@@ -369,6 +369,41 @@ def _tenant_compile_kwargs(agent: BaseAgent, tenant_id: str | None, service_ws: 
     return {"tenant": open_tenant_session(cfg, tenant_id, host=service_ws.config.host)}
 
 
+def _begin_steering(
+    conv_id: str | None,
+    custom_inputs: dict[str, Any] | None,
+    tenant_id: str | None,
+) -> Any | None:
+    """Register the running turn's owner and return its steering drain (#1404).
+
+    ``None`` when there is no conversation to steer. The owner is the same
+    effective principal ``scope_session_key`` namespaces the conversation id
+    with, so ``steer()`` accepts exactly the callers who can resume the
+    conversation.
+    """
+    if conv_id is None:
+        return None
+    from ._obo import extract_obo_headers
+    from ._steering import DEFAULT_REGISTRY, SteeringDrain
+
+    principal = extract_obo_headers(custom_inputs=custom_inputs).get("user_id") if custom_inputs else None
+    if tenant_id is not None:
+        from ._tenant_sql import tenant_principal
+
+        principal = tenant_principal(principal, tenant_id)
+    DEFAULT_REGISTRY.begin_turn(conv_id, principal)
+    return SteeringDrain(DEFAULT_REGISTRY, conv_id)
+
+
+def _end_steering(conv_id: str | None) -> None:
+    """Mark the turn finished; queued steering input survives for the next turn."""
+    if conv_id is None:
+        return
+    from ._steering import DEFAULT_REGISTRY
+
+    DEFAULT_REGISTRY.end_turn(conv_id)
+
+
 # ---------------------------------------------------------------------------
 # Message conversion: ChatAgentMessage ↔ langchain BaseMessage
 # ---------------------------------------------------------------------------
@@ -935,70 +970,77 @@ def chat_agent_for(
                     span,
                     user_hash=user_hash(_auth.headers.user_id if _auth.headers else None),
                 )
-                with safe_span(
-                    "compile_to_langgraph", span_type="CHAIN",
-                    attributes={AuditAttrs.MODEL_ENDPOINT: effective_model},
-                ):
-                    graph = compile_to_langgraph(
-                        self._agent,
-                        ws=_auth.user_ws,
-                        service_ws=_auth.service_ws,
-                        model=effective_model,
-                        headers=_auth.headers,
-                        **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
-                        **({"checkpointer": checkpointer} if checkpointer else {}),
+                # Steering (#1404): register this turn so concurrent callers
+                # can append input the running loop drains at safe boundaries.
+                steering = _begin_steering(conv_id, custom_inputs, turn.tenant_id)
+                try:
+                    with safe_span(
+                        "compile_to_langgraph", span_type="CHAIN",
+                        attributes={AuditAttrs.MODEL_ENDPOINT: effective_model},
+                    ):
+                        graph = compile_to_langgraph(
+                            self._agent,
+                            ws=_auth.user_ws,
+                            service_ws=_auth.service_ws,
+                            model=effective_model,
+                            headers=_auth.headers,
+                            steering=steering,
+                            **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
+                            **({"checkpointer": checkpointer} if checkpointer else {}),
+                        )
+
+                    # Session budget (#768): refuse before running if this session's
+                    # cumulative token total already crossed the cap; else remember
+                    # the prior total to add this turn's usage after the run.
+                    budget_cap = cap_for(self._agent)
+                    usd_cap = usd_cap_for(self._agent)
+                    # Cross-turn persistence needs a checkpointer, so key on it, not
+                    # lg_config (conv-store-without-checkpointer leaves lg_config set).
+                    budget_config = lg_config if checkpointer is not None else None
+                    budget_prior = (
+                        enforce_before_turn(graph, budget_config, budget_cap, usd_cap=usd_cap)
+                        if budget_cap is not None or usd_cap is not None
+                        else 0
                     )
 
-                # Session budget (#768): refuse before running if this session's
-                # cumulative token total already crossed the cap; else remember
-                # the prior total to add this turn's usage after the run.
-                budget_cap = cap_for(self._agent)
-                usd_cap = usd_cap_for(self._agent)
-                # Cross-turn persistence needs a checkpointer, so key on it, not
-                # lg_config (conv-store-without-checkpointer leaves lg_config set).
-                budget_config = lg_config if checkpointer is not None else None
-                budget_prior = (
-                    enforce_before_turn(graph, budget_config, budget_cap, usd_cap=usd_cap)
-                    if budget_cap is not None or usd_cap is not None
-                    else 0
-                )
+                    lc_input = with_input_data_parts(_to_langchain_messages(effective_messages), custom_inputs)
+                    input_count = len(lc_input)
+                    # With a checkpointer, invoke returns the FULL thread state
+                    # (prior history + this turn's input + output), not just
+                    # input+output — so slice the new output past the prior state
+                    # too, or turn 2+ would echo prior turns. (Mirrors
+                    # _responses_agent; the #333 test only checked get_state.)
+                    pre_count = 0
+                    if checkpointer is not None:
+                        try:
+                            pre_count = len(graph.get_state(lg_config).values.get("messages", []))
+                        except Exception:
+                            pre_count = 0
+                    # Approval resume: when the caller sends {"resume": <decision>}
+                    # for a checkpointed thread, feed a Command(resume=…) instead of
+                    # new messages — the graph continues from the paused tool call.
+                    resume = _resume_decision(custom_inputs) if lg_config else None
+                    if resume is not None:
+                        set_audit_attrs(span, approval_decision=str(resume))
+                        from langgraph.types import Command  # noqa: PLC0415
 
-                lc_input = with_input_data_parts(_to_langchain_messages(effective_messages), custom_inputs)
-                input_count = len(lc_input)
-                # With a checkpointer, invoke returns the FULL thread state
-                # (prior history + this turn's input + output), not just
-                # input+output — so slice the new output past the prior state
-                # too, or turn 2+ would echo prior turns. (Mirrors
-                # _responses_agent; the #333 test only checked get_state.)
-                pre_count = 0
-                if checkpointer is not None:
-                    try:
-                        pre_count = len(graph.get_state(lg_config).values.get("messages", []))
-                    except Exception:
-                        pre_count = 0
-                # Approval resume: when the caller sends {"resume": <decision>}
-                # for a checkpointed thread, feed a Command(resume=…) instead of
-                # new messages — the graph continues from the paused tool call.
-                resume = _resume_decision(custom_inputs) if lg_config else None
-                if resume is not None:
-                    set_audit_attrs(span, approval_decision=str(resume))
-                    from langgraph.types import Command  # noqa: PLC0415
+                        graph_input: Any = Command(resume=resume)
+                    else:
+                        graph_input = {"messages": lc_input}
+                    from ._app_state import graph_input_with_app_state  # noqa: PLC0415
 
-                    graph_input: Any = Command(resume=resume)
-                else:
-                    graph_input = {"messages": lc_input}
-                from ._app_state import graph_input_with_app_state  # noqa: PLC0415
-
-                graph_input = graph_input_with_app_state(self._agent, graph_input)
-                with safe_span("graph.invoke", span_type="CHAIN") as inv_span:
-                    result = graph.invoke(
-                        graph_input,
-                        **({"config": lg_config} if lg_config else {}),
-                    )
-                    set_audit_attrs(
-                        inv_span,
-                        model_input_messages=input_count,
-                    )
+                    graph_input = graph_input_with_app_state(self._agent, graph_input)
+                    with safe_span("graph.invoke", span_type="CHAIN") as inv_span:
+                        result = graph.invoke(
+                            graph_input,
+                            **({"config": lg_config} if lg_config else {}),
+                        )
+                        set_audit_attrs(
+                            inv_span,
+                            model_input_messages=input_count,
+                        )
+                finally:
+                    _end_steering(conv_id)
 
                 # Mid-turn approval: if a gated tool suspended the run, return an
                 # approval-required response instead of output. The client
@@ -1116,63 +1158,70 @@ def chat_agent_for(
                     span,
                     user_hash=user_hash(_auth.headers.user_id if _auth.headers else None),
                 )
-                graph = compile_to_langgraph(
-                    self._agent,
-                    ws=_auth.user_ws,
-                    service_ws=_auth.service_ws,
-                    model=effective_model,
-                    headers=_auth.headers,
-                    **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
-                    **({"checkpointer": checkpointer} if checkpointer else {}),
-                )
-                # Session budget (#768): refuse before running if already over.
-                budget_cap = cap_for(self._agent)
-                usd_cap = usd_cap_for(self._agent)
-                # Cross-turn persistence needs a checkpointer, so key on it, not
-                # lg_config (conv-store-without-checkpointer leaves lg_config set).
-                budget_config = lg_config if checkpointer is not None else None
-                budget_prior = (
-                    enforce_before_turn(graph, budget_config, budget_cap, usd_cap=usd_cap)
-                    if budget_cap is not None or usd_cap is not None
-                    else 0
-                )
+                # Steering (#1404): register this turn so concurrent callers
+                # can append input the running loop drains at safe boundaries.
+                steering = _begin_steering(conv_id, custom_inputs, turn.tenant_id)
+                try:
+                    graph = compile_to_langgraph(
+                        self._agent,
+                        ws=_auth.user_ws,
+                        service_ws=_auth.service_ws,
+                        model=effective_model,
+                        headers=_auth.headers,
+                        steering=steering,
+                        **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
+                        **({"checkpointer": checkpointer} if checkpointer else {}),
+                    )
+                    # Session budget (#768): refuse before running if already over.
+                    budget_cap = cap_for(self._agent)
+                    usd_cap = usd_cap_for(self._agent)
+                    # Cross-turn persistence needs a checkpointer, so key on it, not
+                    # lg_config (conv-store-without-checkpointer leaves lg_config set).
+                    budget_config = lg_config if checkpointer is not None else None
+                    budget_prior = (
+                        enforce_before_turn(graph, budget_config, budget_cap, usd_cap=usd_cap)
+                        if budget_cap is not None or usd_cap is not None
+                        else 0
+                    )
 
-                lc_input = with_input_data_parts(_to_langchain_messages(effective_messages), custom_inputs)
-                emitted = 0
-                new_messages: list[ChatAgentMessage] = []
-                turn_lc_messages: list[Any] = []
+                    lc_input = with_input_data_parts(_to_langchain_messages(effective_messages), custom_inputs)
+                    emitted = 0
+                    new_messages: list[ChatAgentMessage] = []
+                    turn_lc_messages: list[Any] = []
 
-                # Approval resume: a checkpointed thread resends
-                # {"resume": <decision>} to continue from the paused tool call
-                # instead of sending new messages (mirrors predict).
-                resume = _resume_decision(custom_inputs) if lg_config else None
-                if resume is not None:
-                    set_audit_attrs(span, approval_decision=str(resume))
-                    from langgraph.types import Command  # noqa: PLC0415
-                    stream_input: Any = Command(resume=resume)
-                else:
-                    stream_input = {"messages": lc_input}
-                from ._app_state import graph_input_with_app_state  # noqa: PLC0415
+                    # Approval resume: a checkpointed thread resends
+                    # {"resume": <decision>} to continue from the paused tool call
+                    # instead of sending new messages (mirrors predict).
+                    resume = _resume_decision(custom_inputs) if lg_config else None
+                    if resume is not None:
+                        set_audit_attrs(span, approval_decision=str(resume))
+                        from langgraph.types import Command  # noqa: PLC0415
+                        stream_input: Any = Command(resume=resume)
+                    else:
+                        stream_input = {"messages": lc_input}
+                    from ._app_state import graph_input_with_app_state  # noqa: PLC0415
 
-                stream_input = graph_input_with_app_state(self._agent, stream_input)
+                    stream_input = graph_input_with_app_state(self._agent, stream_input)
 
-                # stream_mode="updates" yields {node_name: {"messages": [...new...]}}
-                # per node completion — same pattern Rand's shortage_intel uses.
-                for chunk in graph.stream(
-                    stream_input, stream_mode="updates",
-                    **({"config": lg_config} if lg_config else {}),
-                ):
-                    if not isinstance(chunk, dict):
-                        continue
-                    for _node_name, node_output in chunk.items():
-                        if not isinstance(node_output, dict):
+                    # stream_mode="updates" yields {node_name: {"messages": [...new...]}}
+                    # per node completion — same pattern Rand's shortage_intel uses.
+                    for chunk in graph.stream(
+                        stream_input, stream_mode="updates",
+                        **({"config": lg_config} if lg_config else {}),
+                    ):
+                        if not isinstance(chunk, dict):
                             continue
-                        for msg in node_output.get("messages", []) or []:
-                            turn_lc_messages.append(msg)
-                            delta = _from_langchain_message(msg, emitted)
-                            emitted += 1
-                            new_messages.append(delta)
-                            yield ChatAgentChunk(delta=delta)
+                        for _node_name, node_output in chunk.items():
+                            if not isinstance(node_output, dict):
+                                continue
+                            for msg in node_output.get("messages", []) or []:
+                                turn_lc_messages.append(msg)
+                                delta = _from_langchain_message(msg, emitted)
+                                emitted += 1
+                                new_messages.append(delta)
+                                yield ChatAgentChunk(delta=delta)
+                finally:
+                    _end_steering(conv_id)
                 if span is not None:
                     try:
                         span.set_attribute("apx.chunks_emitted", emitted)

@@ -6,6 +6,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Steering: send new input to a conversation while its turn is running
+  (#1404).** `apx_agent.steer(conversation_id, content, principal=...)` appends
+  a message to the conversation's per-process steering inbox; the running turn
+  drains it at the next safe loop boundary — `before_model`, after a tool
+  batch has fully returned, never mid tool call — and the model sees it as a
+  user message. Applied messages are persisted in conversation history in
+  application order. Only the conversation's owner can steer it (the served
+  turn registers its principal; principal-namespaced session ids from #491 are
+  verifiable statelessly). A message sent after the turn finished is reported
+  `queued` and delivered at the next turn's first boundary — never silently
+  dropped. The inbox is per-process; a durable cross-process inbox is future
+  work. See `docs/design/steering.md`.
 - **Response ids now carry the turn's MLflow trace id, so a trace is findable
   from a response (#1406).** The Responses adapter returns
   `resp-<32 hex chars>` where the hex is the turn's OpenTelemetry trace id —
