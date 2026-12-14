@@ -6,6 +6,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Response ids now carry the turn's MLflow trace id, so a trace is findable
+  from a response (#1406).** The Responses adapter returns
+  `resp-<32 hex chars>` where the hex is the turn's OpenTelemetry trace id —
+  the same id MLflow records as `tr-<hex>` (v3) or
+  `trace:/<location>/<hex>` (v4) — replacing the independent random
+  `resp-<12 hex>` ids. The mapping is deterministic with no join table:
+  `apx_agent.trace_id_for_response_id(response.id)` returns the trace id, and
+  `_trace_store.get_by_response_id(response.id)` serves the turn from the
+  in-process capture store. Turns that continue an inbound trace keep the
+  inbound trace id and stamp the response id as the `apx.response.id` trace
+  tag and root-span attribute. Untraced turns (MLflow absent or failed) fall
+  back to the legacy random format; tracing failures still never break a
+  request. See `docs/running/tracing.md` → "Finding a trace from a response".
 - docs: changelog databricks-agentbricks 0.13.0 (#1401).
 - **Reasoning blocks from an upstream step are no longer replayed into a
   downstream agent node's model call (#1399).** `_wrap_agent_node` strips

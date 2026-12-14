@@ -64,6 +64,30 @@ def list_recent(max_results: int = 50) -> list[str]:
         return list(reversed(list(_STORE.keys())))[:max_results]
 
 
+def get_by_response_id(response_id: str) -> list[dict] | None:
+    """Return the captured spans for the turn that produced ``response_id``.
+
+    A derived response id (``resp-<trace-id-hex>`` — see
+    ``_mlflow_tracing.response_id_for_current_trace``) carries the turn's
+    OpenTelemetry trace id, which every store key ends with (``tr-<hex>`` v3,
+    ``trace:/<location>/<hex>`` v4) — so the lookup is a suffix match over
+    the bounded buffer, no join table. Returns ``None`` for legacy random
+    ids (untraced turns) and on a buffer miss.
+    """
+    from ._mlflow_tracing import RESPONSE_ID_PREFIX
+
+    if not response_id.startswith(RESPONSE_ID_PREFIX):
+        return None
+    hex_part = response_id[len(RESPONSE_ID_PREFIX):]
+    if len(hex_part) != 32:
+        return None
+    with _LOCK:
+        for trace_id, spans in _STORE.items():
+            if trace_id.endswith(hex_part):
+                return spans
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Capture mechanism — a SpanProcessor that snapshots the trace at root-span-end
 # ---------------------------------------------------------------------------

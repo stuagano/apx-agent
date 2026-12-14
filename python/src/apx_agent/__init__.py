@@ -436,7 +436,9 @@ from ._mlflow_tracing import (
     enable_langchain_autolog,
     inject_tracing_headers,
     is_mlflow_available,
+    response_id_for_current_trace,
     safe_span,
+    trace_id_for_response_id,
 )
 
 # Audit log schema — apx.* span attributes
@@ -821,7 +823,9 @@ __all__ = [
     "enable_langchain_autolog",
     "inject_tracing_headers",
     "is_mlflow_available",
+    "response_id_for_current_trace",
     "safe_span",
+    "trace_id_for_response_id",
     # Audit log schema
     "AuditAttrs",
     "set_audit_attrs",
