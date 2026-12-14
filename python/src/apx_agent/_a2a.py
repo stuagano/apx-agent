@@ -2,10 +2,12 @@
 
 Backs the discovery card's claims (``/.well-known/agent.json``) with the actual
 protocol: ``message/send`` runs the SAME agent the ``/invocations`` path runs and
-returns a sync-complete ``Task``; ``tasks/get`` fetches it from an in-process
-bounded store; ``tasks/cancel`` reports terminal tasks as non-cancelable (real
-cancellation arrives with the async working-state phase). ``message/stream`` and
-push notifications are deferred. See docs/design/a2a-tasks-surface.md.
+returns a terminal ``Task``; ``tasks/get`` fetches it from an in-process bounded
+store; ``tasks/cancel`` cancels an in-flight task for real (#1407) — the turn
+runs supervised by a ``CancelToken`` (``_cancellation.py``) and the cancelled
+client sees a ``canceled`` task — while terminal tasks still report
+non-cancelable. ``message/stream`` and push notifications are deferred. See
+docs/design/a2a-tasks-surface.md.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -41,6 +44,7 @@ from ._a2a_models import (
 )
 from ._agents import BaseAgent
 from ._audit import AuditAttrs
+from ._cancellation import CancelToken, ToolCancelled, run_supervised
 from ._invocations import _inbound_request_span
 from ._models import AgentConfig
 
@@ -68,6 +72,16 @@ class _OwnedTask:
         self.owner = owner
 
 
+class _InflightTask:
+    """The ``CancelToken`` supervising an in-flight turn, plus its owner (#1407)."""
+
+    __slots__ = ("token", "owner")
+
+    def __init__(self, token: CancelToken, owner: str | None) -> None:
+        self.token = token
+        self.owner = owner
+
+
 class TaskStore:
     """Per-process bounded ring of recent tasks, mirroring ``_trace_store``.
 
@@ -78,11 +92,17 @@ class TaskStore:
     task only when ``caller`` matches that owner (both ``None`` for local
     unauthenticated turns). Mismatches look like ``Task not found`` so callers
     cannot probe other users' task ids.
+
+    In-flight turns are tracked separately (#1407): ``message/send`` registers
+    its ``CancelToken`` under the task id while the turn runs, and
+    ``tasks/cancel`` flips it — the same ``_cancellation.py`` machinery that
+    backs ``cancel_sub_agent``.
     """
 
     def __init__(self, max_tasks: int = MAX_TASKS) -> None:
         self._max = max_tasks
         self._store: "OrderedDict[str, _OwnedTask]" = OrderedDict()
+        self._inflight: dict[str, _InflightTask] = {}
         self._lock = threading.Lock()
 
     def put(self, task: Task, *, owner: str | None = None) -> None:
@@ -101,9 +121,26 @@ class TaskStore:
                 return None
             return owned.task
 
+    def put_inflight(self, task_id: str, token: CancelToken, *, owner: str | None = None) -> None:
+        with self._lock:
+            self._inflight[task_id] = _InflightTask(token, owner)
+
+    def get_inflight(self, task_id: str, *, caller: str | None = None) -> CancelToken | None:
+        """The in-flight turn's token, owner-checked like ``get`` (#617)."""
+        with self._lock:
+            inflight = self._inflight.get(task_id)
+            if inflight is None or inflight.owner != caller:
+                return None
+            return inflight.token
+
+    def remove_inflight(self, task_id: str) -> None:
+        with self._lock:
+            self._inflight.pop(task_id, None)
+
     def reset(self) -> None:
         with self._lock:
             self._store.clear()
+            self._inflight.clear()
 
 
 def _now() -> str:
@@ -133,6 +170,26 @@ def _approval_ask_text(payload: Any) -> str:
         + ". Resume by sending message/send on the same contextId with "
         + "configuration={'apx_resume': 'approve' or 'deny'}."
     )
+
+
+async def _await_terminal(
+    store: TaskStore, task_id: str, caller: str | None, *, timeout_s: float = 2.0
+) -> Task | None:
+    """Poll *store* until the task leaves ``working`` (bounded).
+
+    Used by ``tasks/cancel`` after flipping the token: the supervised turn
+    notices within one poll interval (~100 ms) and writes the terminal
+    (``canceled``) task. On timeout the last-seen task is returned as-is —
+    honest even if the worker is stuck.
+    """
+    deadline = time.monotonic() + timeout_s
+    task = store.get(task_id, caller=caller)
+    while task is not None and task.status.state == TaskState.working:
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.05)
+        task = store.get(task_id, caller=caller)
+    return task
 
 
 def _error_response(
@@ -219,6 +276,20 @@ def mount_a2a_route(
         apx_resume = cfg.get("apx_resume")
 
         inbound = message.model_copy(update={"taskId": task_id, "contextId": context_id})
+        # Track the turn as in-flight so tasks/get shows it working and
+        # tasks/cancel can stop it (#1407). The token supervises predict via
+        # run_supervised (_cancellation.py).
+        token = CancelToken()
+        store.put(
+            Task(
+                id=task_id,
+                contextId=context_id,
+                status=TaskStatus(state=TaskState.working, timestamp=_now()),
+                history=[inbound],
+            ),
+            owner=owner,
+        )
+        store.put_inflight(task_id, token, owner=owner)
         try:
             # thread_interrupt compiles the graph, resolves OBO (can raise
             # ApxIdentityError from the fail-closed guard), and reads checkpointer
@@ -235,9 +306,13 @@ def mount_a2a_route(
                 predict_messages: list[Any] = []  # resume feeds Command, not input
             else:
                 predict_messages = [ChatAgentMessage(role="user", content=message.text())]
-            response = chat_agent.predict(
-                predict_messages,
-                custom_inputs=custom_inputs or None,
+            response = run_supervised(
+                lambda: chat_agent.predict(
+                    predict_messages,
+                    custom_inputs=custom_inputs or None,
+                ),
+                token,
+                name=f"a2a-task-{task_id[:8]}",
             )
 
             # Mid-turn approval: a gated tool suspended → input-required Task.
@@ -277,6 +352,26 @@ def mount_a2a_route(
                 history=[inbound, agent_msg],
                 artifacts=[Artifact(artifactId=_new_id(), parts=reply_parts)],
             )
+        except ToolCancelled as exc:
+            # tasks/cancel flipped the token mid-turn (#1407). The canceled
+            # task is terminal; the orphaned worker's late result is discarded
+            # by run_supervised, never written back here.
+            logger.info("A2A task %s cancelled: %s", task_id, exc.reason)
+            err_msg = Message(
+                role="agent",
+                parts=[TextPart(text=str(exc))],
+                messageId=_new_id(),
+                taskId=task_id,
+                contextId=context_id,
+            )
+            task = Task(
+                id=task_id,
+                contextId=context_id,
+                status=TaskStatus(
+                    state=TaskState.canceled, timestamp=_now(), message=err_msg
+                ),
+                history=[inbound],
+            )
         except Exception as exc:  # noqa: BLE001 — surface as a failed Task, not a 500
             logger.exception("A2A message/send execution failed")
             err_msg = Message(
@@ -294,6 +389,8 @@ def mount_a2a_route(
                 ),
                 history=[inbound],
             )
+        finally:
+            store.remove_inflight(task_id)
         store.put(task, owner=owner)
         return task
 
@@ -375,14 +472,29 @@ def mount_a2a_route(
                     caller = extract_obo_headers(
                         custom_inputs={}, headers=request.headers
                     ).get("user_id")
-                    task = store.get(c.id, caller=caller)
-                    if task is None:
-                        resp = _error_response(req_id, _TASK_NOT_FOUND, "Task not found")
+                    token = store.get_inflight(c.id, caller=caller)
+                    if token is not None:
+                        # In-flight turn (#1407): flip the token — the supervised
+                        # predict raises ToolCancelled and the task transitions
+                        # to canceled. Wait (bounded) for that transition so the
+                        # caller gets the terminal task back.
+                        token.cancel("cancelled via tasks/cancel")
+                        task = await _await_terminal(store, c.id, caller)
+                        if task is None:
+                            # Evicted between cancel and read-back (bounded ring).
+                            resp = _error_response(req_id, _TASK_NOT_FOUND, "Task not found")
+                        else:
+                            resp = _success_response(req_id, task)
                     else:
-                        # Sync-complete tasks are already terminal — nothing to cancel.
-                        resp = _error_response(
-                            req_id, _TASK_NOT_CANCELABLE, "Task is not cancelable"
-                        )
+                        task = store.get(c.id, caller=caller)
+                        if task is None:
+                            resp = _error_response(req_id, _TASK_NOT_FOUND, "Task not found")
+                        else:
+                            # Terminal tasks (completed/failed/canceled/input-required
+                            # after the turn returned) have nothing left to cancel.
+                            resp = _error_response(
+                                req_id, _TASK_NOT_CANCELABLE, "Task is not cancelable"
+                            )
             else:
                 resp = _error_response(
                     req_id, _METHOD_NOT_FOUND, f"Method not found: {method}"
