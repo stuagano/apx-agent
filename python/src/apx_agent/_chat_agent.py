@@ -803,6 +803,7 @@ def chat_agent_for(
             """
             if not items or self._conversation_store is None:
                 return items
+            store = self._conversation_store
             budget = (
                 None
                 if self._short_term_thread(custom_inputs) is not None
@@ -818,7 +819,7 @@ def chat_agent_for(
                 ),
                 model_factory=lambda: _build_chat_databricks(model),
                 model_name=model,
-                append=lambda item: self._conversation_store.append(conv_id, [item])[0],
+                append=lambda item: store.append(conv_id, [item])[0],
             )
 
         def _persist_conv_turn(
