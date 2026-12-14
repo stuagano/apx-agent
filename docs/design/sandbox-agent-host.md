@@ -143,27 +143,38 @@ no multi-user ingress. It complements Apps; it does not substitute for them.
 
 ## Q5 — What would apx-agent need? Decision
 
-**Decision: documentation only — no new runtime target, launcher, or adapter.**
+**Decision: yes — add a sandbox runtime target scoped to single-owner use
+(personal agents, dev loops, CI and eval harnesses). Multi-user serving
+remains out of scope until per-request identity exists in sandboxes.**
 
-- The agent loop needs nothing: `pip install apx-agent` works, and
+The findings in Q1–Q4 do not change; what they rule out is multi-user
+serving, not single-owner use:
+
+- Fixed creating-user identity with no per-request on-behalf-of (Q2),
+  owner-only ingress and the 24 h cap (Q4) disqualify a sandbox as a
+  multi-user serving host. They do not disqualify it as a host for the
+  owner's own agent — one fixed, well-governed UC identity is exactly what a
+  personal agent, a dev loop, or a CI/eval harness wants, and traces already
+  reach both MLflow destinations (Q3).
+- The agent loop needs nothing new: `pip install apx-agent` works and
   `LlmAgent.run()` / the compiled graph execute unmodified (Q1). The existing
-  `compile_agent` targets (`durable_agent_server`, `responses_agent`) are about
-  *serving contracts*, and a sandbox is not a serving host (Q4: no multi-user
-  ingress, 24 h cap, one machine).
-- The two sandbox-shaped gaps that would justify platform code are already
-  covered elsewhere: running model-written code safely is `sandbox_tool`
-  (#1266); limiting what such a tool may touch is #1146.
-- A "launcher" would only automate `create → uv pip install → exec` — thin
-  sugar over the Sandbox SDK, with a real maintenance cost (image drift,
-  venv bootstrap) and no declared-behavior gain. The recipe above plus the
-  PoC script capture the value without the surface. On packaging: sandboxes
-  can be created from custom container images stored in Artifact Registry
-  ([sandbox]), so a team that wants `apx-agent` pre-baked can do that today
-  without any apx change.
-- Revisit if the platform adds per-request user identity into sandboxes or
-  multi-user ingress; either would change Q2/Q4 materially.
+  `compile_agent` targets (`durable_agent_server`, `responses_agent`) are
+  about *serving contracts*; the sandbox target is a single-owner host, not a
+  serving host, so it does not compete with them.
+- The sandbox-as-*tool* gaps are already covered elsewhere: running
+  model-written code safely is `sandbox_tool` (#1266); limiting what such a
+  tool may touch is #1146. This decision is about the sandbox as a *host*.
+- What the target adds over the raw recipe above is the declared part:
+  packaging the owner's agent and its dependencies into a sandbox, starting
+  it, and wiring MLflow to the right destination — thin automation over the
+  Sandbox SDK, but worth declaring once instead of hand-wiring per project.
+  Sandboxes can also be created from custom container images stored in
+  Artifact Registry ([sandbox]) for a team that wants `apx-agent` pre-baked.
+- Revisit multi-user serving if the platform adds per-request user identity
+  into sandboxes or multi-user ingress; either would change Q2/Q4 materially.
 
-Follow-up issue: none (the decision is not to add a target).
+Follow-up issue: [#1418 — Sandbox runtime target for single-owner
+agents](https://github.com/stuagano/apx-agent/issues/1418).
 
 ## Reproduce
 
