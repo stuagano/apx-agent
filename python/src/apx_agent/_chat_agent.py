@@ -48,8 +48,10 @@ from ._audit import (
     set_audit_attrs,
     user_hash,
 )
-from ._compile import compile_to_langgraph
+from ._compaction import SUMMARY_PREFIX, maybe_compact_history
+from ._compile import _build_chat_databricks, compile_to_langgraph
 from ._conversation import (
+    CompactionData,
     ConversationItem,
     ConversationStore,
     FunctionCallData,
@@ -215,11 +217,24 @@ def _conv_items_to_chat_msgs(items: list[ConversationItem]) -> list["ChatAgentMe
                 role="tool",
                 content=fco.output,
                 id=item.id,
+                # mlflow requires a name on tool messages; the item doesn't
+                # carry one — same fallback as _from_langchain_message.
+                name="tool",
                 tool_call_id=fco.call_id,
             ))
             i += 1
+        elif item.type == "compaction":
+            # Replay the summary in place of the items it covers (the covered
+            # items were already dropped by collapse_compaction upstream).
+            compaction: CompactionData = item.data  # type: ignore[assignment]
+            result.append(ChatAgentMessage(
+                role="system",
+                content=f"{SUMMARY_PREFIX}\n{compaction.summary}",
+                id=item.id,
+            ))
+            i += 1
         else:
-            i += 1  # skip reasoning, compaction, native_tool
+            i += 1  # skip reasoning, native_tool
     return result
 
 
@@ -756,7 +771,10 @@ def chat_agent_for(
                 page = self._conversation_store.list_items(
                     conv_id, order="desc", limit=10_000
                 )
-                history = _conv_items_to_chat_msgs(list(reversed(page.data)))
+                items = self._maybe_compact_items(
+                    conv_id, list(reversed(page.data)), custom_inputs
+                )
+                history = _conv_items_to_chat_msgs(items)
             except Exception as exc:
                 logger.warning(
                     "_load_or_create_conversation(%s): history unavailable this "
@@ -766,6 +784,41 @@ def chat_agent_for(
                 history = []
             return _ChatConvLoad(
                 conversation_id=conv_id, messages=history, is_new=is_new
+            )
+
+        def _maybe_compact_items(
+            self,
+            conv_id: str,
+            items: list[ConversationItem],
+            custom_inputs: dict[str, Any] | None,
+        ) -> list[ConversationItem]:
+            """Layered compaction stage 2 for the replayed history (#1403).
+
+            Collapses covered items onto the latest stored compaction
+            summary; when the replayed prompt would still exceed
+            ``context_window_tokens`` after stage-1 clearing, summarizes the
+            older turns into a new stored ``compaction`` item. Summarization
+            is skipped when a checkpointer owns the transcript — history is
+            not replayed in that mode.
+            """
+            if not items or self._conversation_store is None:
+                return items
+            budget = (
+                None
+                if self._short_term_thread(custom_inputs) is not None
+                else getattr(self._agent, "_context_window_tokens", None)
+            )
+            model = self._resolve_model()
+            return maybe_compact_history(
+                items,
+                budget=budget,
+                instructions=getattr(self._agent, "_instructions", None),
+                to_messages=lambda its: _to_langchain_messages(
+                    _conv_items_to_chat_msgs(its)
+                ),
+                model_factory=lambda: _build_chat_databricks(model),
+                model_name=model,
+                append=lambda item: self._conversation_store.append(conv_id, [item])[0],
             )
 
         def _persist_conv_turn(

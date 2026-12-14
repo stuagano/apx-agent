@@ -69,8 +69,10 @@ from ._audit import (
     user_hash,
 )
 from ._chat_agent import _pending_interrupt, _resume_decision
-from ._compile import compile_to_langgraph
+from ._compaction import SUMMARY_PREFIX, maybe_compact_history
+from ._compile import _build_chat_databricks, compile_to_langgraph
 from ._conversation import (
+    CompactionData,
     ConversationItem,
     ConversationStore,
     FunctionCallData,
@@ -633,7 +635,7 @@ def _conv_items_to_lc_messages(items: list[ConversationItem]) -> list[Any]:
     :param items: Ascending-ordered ConversationItems from the store.
     :returns: A list of langchain BaseMessage objects.
     """
-    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
     # Drop any tool result whose function_call was never stored (e.g. an approval
     # turn's tool-call lived only in a since-gone checkpointer) — an orphaned tool
@@ -677,9 +679,47 @@ def _conv_items_to_lc_messages(items: list[ConversationItem]) -> list[Any]:
             fco: FunctionCallOutputData = item.data  # type: ignore[assignment]
             result.append(ToolMessage(content=fco.output, tool_call_id=fco.call_id))
             i += 1
+        elif item.type == "compaction":
+            # Replay the summary in place of the items it covers (the covered
+            # items were already dropped by collapse_compaction upstream).
+            compaction: CompactionData = item.data  # type: ignore[assignment]
+            result.append(SystemMessage(content=f"{SUMMARY_PREFIX}\n{compaction.summary}"))
+            i += 1
         else:
-            i += 1  # skip reasoning, compaction, native_tool
+            i += 1  # skip reasoning, native_tool
     return result
+
+
+def _maybe_compact_conv_items(
+    agent: Any,
+    store: ConversationStore | None,
+    conv_id: str | None,
+    items: list[ConversationItem],
+    model_name: str,
+    *,
+    replay_active: bool,
+) -> list[ConversationItem]:
+    """Layered compaction stage 2 for the replayed history (#1403).
+
+    Collapses covered items onto the latest stored compaction summary; when
+    the replayed prompt would still exceed the agent's
+    ``context_window_tokens`` after stage-1 clearing, summarizes the older
+    turns into a new stored ``compaction`` item. Summarization is skipped
+    when a checkpointer owns the transcript (``replay_active=False``) —
+    history is not replayed in that mode.
+    """
+    if not items or store is None or conv_id is None:
+        return items
+    budget = getattr(agent, "_context_window_tokens", None) if replay_active else None
+    return maybe_compact_history(
+        items,
+        budget=budget,
+        instructions=getattr(agent, "_instructions", None),
+        to_messages=_conv_items_to_lc_messages,
+        model_factory=lambda: _build_chat_databricks(model_name),
+        model_name=model_name,
+        append=lambda item: store.append(conv_id, [item])[0],
+    )
 
 
 def _coerce_args(arguments: Any) -> dict[str, Any]:
@@ -1201,6 +1241,10 @@ def compile_to_responses_agent(
             cp: Any = _checkpointer if thread_id else None
             lg_config = {"configurable": {"thread_id": thread_id}} if cp else None
 
+            conv_items = _maybe_compact_conv_items(
+                _agent, _conversation_store, conv_id, conv_items, effective_model,
+                replay_active=cp is None,
+            )
             lc_history = _conv_items_to_lc_messages(conv_items)
             lc_input = with_input_data_parts(
                 _responses_input_to_langchain(list(request.input)), custom_inputs,
@@ -1399,6 +1443,10 @@ def compile_to_responses_agent(
             cp: Any = _checkpointer if thread_id else None
             lg_config = {"configurable": {"thread_id": thread_id}} if cp else None
 
+            conv_items = _maybe_compact_conv_items(
+                _agent, _conversation_store, conv_id, conv_items, effective_model,
+                replay_active=cp is None,
+            )
             lc_history = _conv_items_to_lc_messages(conv_items)
             lc_input = with_input_data_parts(
                 _responses_input_to_langchain(list(request.input)), custom_inputs,
