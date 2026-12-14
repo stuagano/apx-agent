@@ -6,6 +6,7 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- docs: changelog databricks-agentbricks 0.13.0 (#1401).
 - **Reasoning blocks from an upstream step are no longer replayed into a
   downstream agent node's model call (#1399).** `_wrap_agent_node` strips
   reasoning-only content blocks (`reasoning` / `thinking` /
