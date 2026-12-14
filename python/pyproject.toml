@@ -42,14 +42,14 @@ uc = [
 ]
 lakebase = [
     "sqlalchemy>=2.0",
-    "psycopg[binary]>=3.1",
+    "psycopg[binary]>=3.3.6",
     # Durable served short-term memory / mid-turn approvals (#329 Slice C):
     # langgraph PostgresSaver over Lakebase; pulls psycopg_pool for the pool.
     "langgraph-checkpoint-postgres>=2.0",
 ]
 all = ["apx-agent[eval,uc,lakebase,align]"]
 # Host integration is opt-in; ordinary imports and ResponsesAgent do not need it.
-agentbricks = ["databricks-agentbricks[langgraph]>=0.9.0,<0.13"]
+agentbricks = ["databricks-agentbricks[langgraph]>=0.9.0,<0.14"]
 
 [dependency-groups]
 dev = [
