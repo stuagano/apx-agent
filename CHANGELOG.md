@@ -9,7 +9,9 @@ All notable changes to apx-agent. Format loosely follows
 - docs: findings on running an apx `LlmAgent` inside a Databricks Sandbox —
   one-shot runs work with a plain `pip install`, identity is the sandbox's
   fixed identity, and MLflow traces reach both standard and Unity Catalog trace
-  destinations; decision is docs-only, no new runtime target (#1408). See
+  destinations; decision is to add a sandbox runtime target scoped to
+  single-owner, dev, CI and eval use — multi-user serving stays out of scope
+  until per-request identity exists — tracked as #1418 (#1408). See
   `docs/design/sandbox-agent-host.md`.
 - **Response ids now carry the turn's MLflow trace id, so a trace is findable
   from a response (#1406).** The Responses adapter returns
