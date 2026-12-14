@@ -12,9 +12,8 @@ Dates are the PyPI `upload_time` (UTC). The GitHub `published_at` is named when
 a release exists. Every release requires Python `>=3.10`.
 
 The apx extra in `python/pyproject.toml` is
-`databricks-agentbricks[langgraph]>=0.9.0,<0.13`. That range installs 0.9.x,
-0.10.x, 0.11.x, and 0.12.x. It does not install 0.13.0
-([#1401](https://github.com/stuagano/apx-agent/issues/1401)), and this page
+`databricks-agentbricks[langgraph]>=0.9.0,<0.14`. That range installs 0.9.x,
+0.10.x, 0.11.x, 0.12.x, and 0.13.x. It does not install 0.14.0, and this page
 does not change the pin.
 
 PyPI versions, checked 2026-12-14 with `pip index versions databricks-agentbricks`
@@ -100,10 +99,10 @@ None.
 
 ### What this means for apx-agent
 
-The extra `databricks-agentbricks[langgraph]>=0.9.0,<0.13` does not install
-0.13.0. `uv.lock` has 0.12.0 and psycopg 3.3.4, which 0.13.0 rejects, so
-adopting it moves psycopg to `>=3.3.6` — tracked in
-[#1401](https://github.com/stuagano/apx-agent/issues/1401). apx does not use
+The extra `databricks-agentbricks[langgraph]>=0.9.0,<0.14` installs 0.13.0
+([#1401](https://github.com/stuagano/apx-agent/issues/1401)); the lock
+resolves 0.13.0 and psycopg `>=3.3.6`, and apx's own `psycopg[binary]` floor
+is `>=3.3.6` to match. apx does not use
 the OpenAI session adapter
 ([managed-state-contract-map.md](../design/managed-state-contract-map.md)
 lists `Session.pop_item` / `clear_items` as saver internals), so the atomic
