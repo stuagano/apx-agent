@@ -29,6 +29,28 @@ All notable changes to apx-agent. Format loosely follows
   `GraphAgent`, an `after_tool` `PermissionError` is now contained as an
   error tool result, matching the `LlmAgent` path. See
   `docs/safety/policies.md`.
+- **Durable async sub-agents: `spawn_sub_agent`, `check_sub_agents` and
+  `cancel_sub_agent` tools, and A2A `tasks/cancel` that really cancels
+  (#1407).** Every declared sub-agent (`sub_agents=[url]`) can now run in the
+  background: `spawn_sub_agent` returns a task handle immediately so a parent
+  can start several sub-agents, keep working and collect results later;
+  `check_sub_agents` reports `running` / `completed` / `failed` / `cancelled`
+  plus a bounded activity tail without blocking; `cancel_sub_agent` stops a
+  running task for real (its in-flight HTTP call aborts) and refuses finished
+  ones with a clear not-cancelable result. Task state is persisted
+  (JSON-per-task, `~/.apx/sub-agent-tasks/` by default), so a handle survives
+  a restart and a task that was running when the process died reads back
+  truthfully as failed. Spawned sub-agents run with the caller's identity —
+  the OBO token is snapshotted at spawn time and a caller without one fails
+  closed in the Apps runtime rather than falling back to the app service
+  principal; tokens never touch the persisted record. Concurrent tasks per
+  caller are bounded and finished records are evicted oldest-first. On the A2A
+  surface, `tasks/get` now shows an in-flight task as `working` and
+  `tasks/cancel` flips its `CancelToken` (`_cancellation.py`, now with
+  caller-owned-token supervisors `run_supervised` / `await_supervised`): both
+  the cancelling client and the still-waiting `message/send` client receive a
+  `canceled` task, while terminal tasks still return `-32002`. See
+  `docs/design/a2a-tasks-surface.md` (addendum).
 - **Response ids now carry the turn's MLflow trace id, so a trace is findable
   from a response (#1406).** The Responses adapter returns
   `resp-<32 hex chars>` where the hex is the turn's OpenTelemetry trace id —

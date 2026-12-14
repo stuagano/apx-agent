@@ -58,6 +58,8 @@ from ._tool_search import validate_tool_loading
 if TYPE_CHECKING:
     from httpx import AsyncClient
 
+    from ._sub_agent_tasks import SubAgentManager
+
 logger = logging.getLogger(__name__)
 
 # Sub-agent card fetch (#440): bounded retry at startup, lazy repair on first
@@ -462,6 +464,10 @@ class LlmAgent(BaseAgent):
         # URL → the degraded AgentTool descriptor registered when the card
         # fetch failed at startup; repaired lazily on first use (#440).
         self._degraded_sub_agents: dict[str, AgentTool] = {}
+        # Durable async sub-agent task manager (#1407), created lazily on the
+        # first materialized sub-agent — an agent with no sub-agents never
+        # pays for it.
+        self._sub_agent_manager: SubAgentManager | None = None
         self._instructions = instructions or instruction
         self._prompt_variables = _normalized_prompt_variables(prompt_variables)
         # G3: when set, the agent's final text is written to the shared state
@@ -793,6 +799,9 @@ class LlmAgent(BaseAgent):
                 ):
                     continue
                 tools.append(descriptor)
+                # #1407: every materialized sub-agent is also spawnable in the
+                # background via spawn_sub_agent (durable task state).
+                self._sub_agent_task_manager().register_remote_target(tool_name, base_url)
                 if card is None and base_url in self._materialized_sub_agent_urls:
                     self._degraded_sub_agents.setdefault(base_url, descriptor)
                     logger.warning(
@@ -805,6 +814,7 @@ class LlmAgent(BaseAgent):
                 else:
                     logger.info(f"Registered sub-agent '{tool_name}' from {url}")
 
+        self._ensure_sub_agent_lifecycle_tools()
         return tools
 
     async def _fetch_sub_agent_card(
@@ -929,6 +939,35 @@ class LlmAgent(BaseAgent):
         self._register_tool(tool)
         self._materialized_sub_agent_urls.add(base_url)
         return True
+
+    def _sub_agent_task_manager(self) -> "SubAgentManager":
+        """The agent's durable async sub-agent task manager (#1407).
+
+        Created lazily on first use — only agents that actually declare
+        sub-agents pay for the rehydration pass over the task store.
+        """
+        if self._sub_agent_manager is None:
+            from ._sub_agent_tasks import SubAgentManager, default_store  # noqa: PLC0415
+
+            self._sub_agent_manager = SubAgentManager(default_store())
+        return self._sub_agent_manager
+
+    def _ensure_sub_agent_lifecycle_tools(self) -> None:
+        """Register spawn/check/cancel once sub-agents are spawnable (#1407).
+
+        Idempotent: skips names an existing tool already owns (same
+        advertised-equals-callable posture as #636) and no-ops until at least
+        one sub-agent target is registered.
+        """
+        manager = self._sub_agent_task_manager()
+        if not manager.targets:
+            return
+        from ._sub_agent_tasks import make_sub_agent_tools  # noqa: PLC0415
+
+        for fn in make_sub_agent_tools(manager):
+            if any(existing.__name__ == fn.__name__ for existing in self._tool_fns):
+                continue
+            self._register_tool(fn)
 
 
 class _FinishLoopBody(BaseModel):

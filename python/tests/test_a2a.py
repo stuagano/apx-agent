@@ -309,6 +309,62 @@ class TestTasksGetCancel:
         body = _rpc(client, "tasks/cancel", {"id": task_id}).json()
         assert body["error"]["code"] == -32002
 
+    def test_cancel_in_flight_task_cancels_it(self, a2a_client):
+        """#1407: tasks/cancel stops a turn mid-flight — both the cancelling
+        client and the still-waiting message/send client see a canceled task."""
+        import threading
+        import time
+
+        from mlflow.types.agent import ChatAgentMessage, ChatAgentResponse
+
+        client, captured = a2a_client
+        started = threading.Event()
+        release = threading.Event()
+
+        def _blocking_predict(messages, custom_inputs=None):
+            started.set()
+            release.wait(10)
+            return ChatAgentResponse(
+                messages=[ChatAgentMessage(role="assistant", content="late", id="m1")]
+            )
+
+        captured["chat_agent"].predict.side_effect = _blocking_predict
+
+        holder: dict[str, Any] = {}
+
+        def _send() -> None:
+            holder["body"] = _rpc(client, "message/send", _send_params("hi")).json()
+
+        sender = threading.Thread(target=_send, daemon=True)
+        sender.start()
+        try:
+            assert started.wait(5), "predict never started — nothing in flight"
+            # The in-flight task id is only knowable from the store while the
+            # send is still blocked.
+            store = client.app.state.a2a_task_store
+            task_id = None
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                with store._lock:
+                    ids = list(store._inflight.keys())
+                if ids:
+                    (task_id,) = ids
+                    break
+                time.sleep(0.01)
+            assert task_id is not None, "turn never registered as in-flight"
+
+            cancelled = _rpc(client, "tasks/cancel", {"id": task_id}).json()
+            assert "result" in cancelled, cancelled
+            assert cancelled["result"]["status"]["state"] == "canceled"
+
+            sender.join(5)
+            assert not sender.is_alive(), "message/send did not finish after cancel"
+            sent = holder["body"]["result"]
+            assert sent["id"] == task_id
+            assert sent["status"]["state"] == "canceled"
+        finally:
+            release.set()  # let the orphaned predict worker exit
+
 
 # ---------------------------------------------------------------------------
 # JSON-RPC framing

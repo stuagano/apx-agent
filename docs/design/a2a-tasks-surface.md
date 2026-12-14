@@ -1,7 +1,8 @@
 # Design: A2A `/tasks/*` task-execution surface (MVP) (#284)
 
 **Status:** approved (build greenlit 2026-06-24) · **Date:** 2026-06-25 ·
-**Source:** #284
+**Source:** #284 · **Updated:** 2026-12-14 for #1407 — `tasks/cancel` now
+cancels an in-flight task; see the addendum at the end.
 
 The agent already serves an **A2A discovery card** at `/.well-known/agent.json`
 (`AgentCard`, `_models.py:390`) advertising `protocolVersion 0.3.0`,
@@ -24,7 +25,8 @@ terminal `Task` — no background workers, no async `working` state):
 - **`tasks/get`** — fetch a stored `Task` by id (`-32001` TaskNotFound on a miss).
 - **`tasks/cancel`** — sync-complete tasks are already terminal, so this returns
   `-32002` TaskNotCancelable for a known task (`-32001` if unknown). Honest for
-  the MVP; real cancellation arrives with async working-state.
+  the MVP. **Superseded by the #1407 addendum below:** `tasks/cancel` now
+  cancels an in-flight task for real.
 
 Unknown methods → JSON-RPC `-32601` (Method not found).
 
@@ -33,8 +35,10 @@ Unknown methods → JSON-RPC `-32601` (Method not found).
 - **`message/stream`** (SSE) — `capabilities.streaming = true` still over-claims
   until this lands. Reuse the existing streaming agent path (`_stream_chunks` in
   `_invocations.py`). Next slice.
-- **Async working→completed** — needs a task runner + non-terminal state; only
-  then is `tasks/cancel` meaningful.
+- **Async working→completed** — needs a task runner + non-terminal state.
+  Partially landed with #1407 (see addendum): tasks show `working` in flight
+  and `tasks/cancel` is meaningful; `message/send` itself still blocks until
+  the turn ends.
 - **`tasks/pushNotificationConfig/set|get`** — webhook callbacks. Phase 2.
 
 ## Settled design choices (from the issue)
@@ -133,3 +137,59 @@ layer only 4xx/5xx on framing failures.
 - Advertising the exact transport in the card via 0.3.0 `preferredTransport` /
   `additionalInterfaces` — `url == base` + `POST /` suffices for the MVP; revisit
   if a client needs explicit transport metadata.
+
+---
+
+## Addendum (2026-12-14, #1407): in-flight cancellation + async sub-agent tasks
+
+Two changes landed together, both built on the `_cancellation.py` primitives
+(`CancelToken` / `ToolCancelled` / the new caller-owned-token supervisors
+`run_supervised` / `await_supervised`):
+
+**`tasks/cancel` cancels an in-flight task for real.** `message/send` still
+runs to completion and returns a terminal task, but the turn now registers a
+`CancelToken` in the `TaskStore` under its task id while it runs, and
+`tasks/get` shows the task as `working` in the meantime. `tasks/cancel` on an
+in-flight task (owner-checked like `tasks/get`) flips the token; the supervised
+`predict` raises `ToolCancelled`, the task transitions to `canceled`, and both
+the cancelling client and the still-waiting `message/send` client receive the
+`canceled` task. `tasks/cancel` on a terminal task still returns `-32002`, on
+an unknown id `-32001`. Cancellation is cooperative in the Python sense: the
+supervised thread raises immediately and the orphaned worker's late result is
+discarded, never written back.
+
+**Durable async sub-agent tasks (`_sub_agent_tasks.py`).** Sub-agent calls are
+no longer only synchronous: every declared sub-agent a parent materializes
+(`sub_agents=[url]`) is also spawnable in the background via three new tools
+the parent gets automatically:
+
+- `spawn_sub_agent(sub_agent, message)` — starts the sub-agent on a background
+  thread and returns the task handle (`task_id`) immediately, so the parent can
+  start several sub-agents, keep working, and collect results later.
+- `check_sub_agents(task_id?)` — reports `running` / `completed` / `failed` /
+  `cancelled` plus a bounded tail of recent activity, without blocking; with no
+  id it lists every task the caller owns.
+- `cancel_sub_agent(task_id)` — flips the task's `CancelToken`; the worker's
+  coroutine is cancelled for real (an in-flight HTTP call to the peer aborts).
+  Cancelling a finished task returns a clear not-cancelable result.
+
+Task state is durable: one JSON file per task (`SubAgentTaskStore`,
+`~/.apx/sub-agent-tasks/` by default), so a handle survives a process restart
+and reads back truthfully afterwards — a task that was `running` when the
+process died comes back `failed` ("process restarted"), never silently alive.
+Concurrent tasks per caller are bounded (`max_concurrent`, default 4) and
+finished records are evicted oldest-first past `max_finished` (default 64).
+
+Identity follows the per-hop OBO trust rule
+([a2a-trust-model](a2a-trust-model.md)): the caller's token is snapshotted at
+spawn time on the request thread (`capture_caller_identity`) — the background
+task outlives the request, so the durable host's `auth_headers()` is resolved
+before anything starts. A caller with no resolvable user identity fails closed
+in the Apps runtime (same G2 posture as the sync path) rather than running the
+sub-agent as the app service principal. Tokens live only in the worker
+closure, never in the persisted record. Task visibility is owner-scoped
+(#617 posture): another principal's handle reads as "no such task".
+
+Still deferred: `message/stream` (SSE) and push notifications, and propagating
+a cancel to the *remote* peer's own task (the local HTTP call aborts; the peer
+side is a follow-up).

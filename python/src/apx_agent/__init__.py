@@ -285,6 +285,16 @@ from ._cancellation import (
     cancellable,
 )
 
+# Durable async sub-agent tasks — spawn, check and cancel (#1407)
+from ._sub_agent_tasks import (
+    CallerIdentity,
+    NotCancelableError,
+    SubAgentManager,
+    SubAgentTaskRecord,
+    SubAgentTaskStore,
+    make_sub_agent_tools,
+)
+
 # Tool-facing exceptions — raise ToolError to contain a tool failure as a
 # legible finding instead of a turn-aborting 500 (#562).
 from ._errors import GatewayRefusal, OutputValidationError, SessionBudgetExceeded, ToolError
@@ -695,6 +705,13 @@ __all__ = [
     "CancelToken",
     "ToolCancelled",
     "cancellable",
+    # Durable async sub-agent tasks (#1407)
+    "CallerIdentity",
+    "NotCancelableError",
+    "SubAgentManager",
+    "SubAgentTaskRecord",
+    "SubAgentTaskStore",
+    "make_sub_agent_tools",
     # Tool-facing exceptions
     "SessionBudgetExceeded",
     "GatewayRefusal",
