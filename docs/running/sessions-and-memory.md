@@ -174,6 +174,18 @@ disturbing the original thread. Deleting a session that has such descendants
 requires a forced cascade (`force=True`). Forking is a managed-store capability;
 the local and Lakebase `ConversationStore` backends do not implement it.
 
+### Steering — new input while a turn is running
+
+`apx_agent.steer(session_id, content, principal=...)` appends a message for a
+conversation whose turn is still running. The turn drains it at the next safe
+loop boundary — between model calls, after a tool batch has fully returned,
+never mid tool call — and the model sees it as a user message; applied messages
+are persisted in history in application order. Only the conversation's owner
+can steer it. The returned receipt's `status` is `pending` (applies this turn)
+or `queued` (no turn running — applies at the next turn's first boundary), so a
+late message is never silently dropped. The inbox is per-process; see
+`docs/design/steering.md`.
+
 ---
 
 ## Memory bank — long-lived recall across conversations

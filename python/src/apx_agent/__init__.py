@@ -219,6 +219,14 @@ from ._conversation import (
     synthesize_conversation_title,
 )
 from ._conversation_lakebase import LakebaseConversationStore
+from ._steering import (
+    PendingSteering,
+    SteeringDrain,
+    SteeringForbiddenError,
+    SteeringReceipt,
+    SteeringRegistry,
+    steer,
+)
 
 # Durable memory + few-shot examples
 from ._memory import (
@@ -653,6 +661,13 @@ __all__ = [
     "paginate_in_memory",
     "parse_item_data",
     "synthesize_conversation_title",
+    # Steering (#1404)
+    "PendingSteering",
+    "SteeringDrain",
+    "SteeringForbiddenError",
+    "SteeringReceipt",
+    "SteeringRegistry",
+    "steer",
     # Durable memory + examples
     "EmbeddingFn",
     "InMemoryMemoryStore",

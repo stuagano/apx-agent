@@ -163,7 +163,7 @@ class TestUserScopeAuth:
         fake_graph = _make_fake_graph()
         captured: dict[str, Any] = {}
 
-        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None):
+        def _spy_compile(agent_arg, *, ws, service_ws, model, headers=None, steering=None):
             captured["ws"] = ws
             captured["service_ws"] = service_ws
             captured["model"] = model
