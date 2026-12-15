@@ -6,18 +6,75 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
-- **Steering: send new input to a conversation while its turn is running
-  (#1404).** `apx_agent.steer(conversation_id, content, principal=...)` appends
-  a message to the conversation's per-process steering inbox; the running turn
-  drains it at the next safe loop boundary — `before_model`, after a tool
-  batch has fully returned, never mid tool call — and the model sees it as a
-  user message. Applied messages are persisted in conversation history in
-  application order. Only the conversation's owner can steer it (the served
-  turn registers its principal; principal-namespaced session ids from #491 are
-  verifiable statelessly). A message sent after the turn finished is reported
-  `queued` and delivered at the next turn's first boundary — never silently
-  dropped. The inbox is per-process; a durable cross-process inbox is future
-  work. See `docs/design/steering.md`.
+- **Policies now enforce ALLOW / ASK / DENY at all four phases — input,
+  tool call, tool result and output — with label policies carrying state
+  across phases (#1405).** One `PolicyGate` wires onto the existing hook
+  surfaces: `before_tool=gate` (tool call, ASK approval flow unchanged),
+  `after_tool=gate.check_tool_result` (a DENY replaces the tool output
+  with the policy reason as an error tool result),
+  `input_guardrails=[gate.check_input]` (a DENY short-circuits the turn
+  with the reason as the reply) and
+  `output_guardrails=[gate.check_output]` (a DENY replaces the reply).
+  ASK degrades to a block off the tool-call phase (fail-closed), and
+  prompt policies stay fail-closed everywhere. Policies can set labels
+  on the conversation (`set_labels`); with a declared `LabelSchema` the
+  labels are monotonic (declared labels only escalate, undeclared ones
+  are set-once) and visible to policies in later phases via
+  `PolicyEvent.labels`, so a tool-result policy can mark a conversation
+  as having read sensitive data and an output policy can then refuse to
+  leak it. Every evaluation is recorded on `gate.decisions` as a
+  `PolicyDecision` (phase, policy, verdict, reason, label changes), and
+  non-ALLOW verdicts are stamped on the active trace span as
+  `apx.policy.phase` / `apx.policy.action` / `apx.policy.reason`. On
+  `GraphAgent`, an `after_tool` `PermissionError` is now contained as an
+  error tool result, matching the `LlmAgent` path. See
+  `docs/safety/policies.md`.
+- **Durable async sub-agents: `spawn_sub_agent`, `check_sub_agents` and
+  `cancel_sub_agent` tools, and A2A `tasks/cancel` that really cancels
+  (#1407).** Every declared sub-agent (`sub_agents=[url]`) can now run in the
+  background: `spawn_sub_agent` returns a task handle immediately so a parent
+  can start several sub-agents, keep working and collect results later;
+  `check_sub_agents` reports `running` / `completed` / `failed` / `cancelled`
+  plus a bounded activity tail without blocking; `cancel_sub_agent` stops a
+  running task for real (its in-flight HTTP call aborts) and refuses finished
+  ones with a clear not-cancelable result. Task state is persisted
+  (JSON-per-task, `~/.apx/sub-agent-tasks/` by default), so a handle survives
+  a restart and a task that was running when the process died reads back
+  truthfully as failed. Spawned sub-agents run with the caller's identity —
+  the OBO token is snapshotted at spawn time and a caller without one fails
+  closed in the Apps runtime rather than falling back to the app service
+  principal; tokens never touch the persisted record. Concurrent tasks per
+  caller are bounded and finished records are evicted oldest-first. On the A2A
+  surface, `tasks/get` now shows an in-flight task as `working` and
+  `tasks/cancel` flips its `CancelToken` (`_cancellation.py`, now with
+  caller-owned-token supervisors `run_supervised` / `await_supervised`): both
+  the cancelling client and the still-waiting `message/send` client receive a
+  `canceled` task, while terminal tasks still return `-32002`. See
+  `docs/design/a2a-tasks-surface.md` (addendum).
+- docs: findings on running an apx `LlmAgent` inside a Databricks Sandbox —
+  one-shot runs work with a plain `pip install`, identity is the sandbox's
+  fixed identity, and MLflow traces reach both standard and Unity Catalog trace
+  destinations; decision is to add a sandbox runtime target scoped to
+  single-owner, dev, CI and eval use — multi-user serving stays out of scope
+  until per-request identity exists — tracked as #1418 (#1408). See
+  `docs/design/sandbox-agent-host.md`.
+- **`apx sandbox up|status|restart|forward|down`: run an agent project in a
+  Databricks Sandbox for single-owner dev/eval loops (#1418).** The launcher
+  treats a sandbox as a *host*, not a new serving contract: it creates or
+  reuses a sandbox (tracked in `~/.apx-agent/sandboxes/`), stages the project
+  with the SDK's `upload_file`, installs the locally released `apx-agent` plus
+  the project with `uv` (the sandbox image ships `uv`, no `pip`), starts the
+  packaged `durable_agent_server` entrypoint bound to `0.0.0.0`, and waits on
+  `/readyz`. `forward` opens the sandbox's owner-only loopback tunnel — the
+  only ingress; `status` reports age against the 24h cap; `restart` relaunches
+  in place or moves to a fresh sandbox near the cap; `down` deletes only the
+  sandbox the local state records as launcher-created. Secrets reach the
+  server as start-command env vars only (never staged files), and `--experiment`
+  / `--trace-uc` + `--warehouse-id` point traces at an MLflow experiment or a
+  Unity Catalog destination. Requires `databricks-sdk>=0.166` on the launching
+  machine; the whole SDK surface sits behind a fake-able `SandboxClient`, so
+  the suite makes no live calls. Docs: `docs/running/sandbox-host.md`;
+  findings: `docs/design/sandbox-agent-host.md` (#1408).
 - **Response ids now carry the turn's MLflow trace id, so a trace is findable
   from a response (#1406).** The Responses adapter returns
   `resp-<32 hex chars>` where the hex is the turn's OpenTelemetry trace id —

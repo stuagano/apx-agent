@@ -1,0 +1,96 @@
+# Databricks Asset Bundle config for evidence-agent (Apps target).
+#
+# Deploys the evidence-gated analytics agent as a Databricks App. Requires the
+# fixture schema from fixtures/setup.sql (see README).
+#
+# Deploy:
+#   uv sync
+#   apx deploy --target apps          # or: databricks bundle deploy + bundle run
+
+bundle:
+  name: evidence-agent
+
+# Root .gitignore excludes ``**/.build/`` — bundle deploy needs to upload
+# .build/ (the staged source tree referenced by source_code_path).
+sync:
+  include:
+    - .build/**
+
+variables:
+  llm_endpoint_name:
+    description: Foundation model endpoint the agent calls.
+    default: databricks-claude-sonnet-4-6
+  mlflow_experiment_id:
+    description: |
+      MLflow experiment ID for tracing.
+    default: ""
+  evidence_warehouse_id:
+    description: SQL warehouse every query runs on (pinned).
+    default: ""
+  evidence_genie_space_id:
+    description: Optional Genie space ID. Empty means SQL-only.
+    default: ""
+  evidence_catalog:
+    description: UC catalog holding the fixture schema.
+    default: main
+  evidence_schema:
+    description: UC schema created by fixtures/setup.sql.
+    default: evidence_demo
+
+artifacts:
+  default:
+    build: |
+      set -e
+      mkdir -p .build
+      # User-authored: top-level agent.py + evidence.py + app.py.
+      cp agent.py .build/ 2>/dev/null || true
+      cp evidence.py .build/ 2>/dev/null || true
+      cp app.py .build/ 2>/dev/null || true
+      cp README.md .build/ 2>/dev/null || true
+      cp apx_agent-*.whl .build/ 2>/dev/null || true
+      # pyproject.toml and uv.lock are written by apx deploy (wheel-pinned).
+      # Do NOT copy or re-`uv lock` them here: bundle deploy re-runs this
+      # script AFTER apx's rewrite, and a local lock would undo it.
+
+resources:
+  apps:
+    evidence-agent:
+      name: evidence-agent
+      description: |
+        apx-agent evidence-agent — evidence-gated analytics. Answers carry
+        takeaways, findings, figures, sources, executed SQL and caveats, or a
+        typed refusal; a parse-based SQL guard keeps queries read-only on the
+        declared relations, and every query runs as the calling user.
+      source_code_path: ./.build
+
+      config:
+        command:
+          - python
+          - -m
+          - app
+        env:
+          - name: APX_APPS_HOST
+            value: agentbricks
+          - name: APX_MODEL
+            value: ${var.llm_endpoint_name}
+          - name: MLFLOW_TRACKING_URI
+            value: databricks
+          - name: MLFLOW_EXPERIMENT_ID
+            value: ${var.mlflow_experiment_id}
+          - name: EVIDENCE_WAREHOUSE_ID
+            value: ${var.evidence_warehouse_id}
+          - name: EVIDENCE_GENIE_SPACE_ID
+            value: ${var.evidence_genie_space_id}
+          - name: EVIDENCE_CATALOG
+            value: ${var.evidence_catalog}
+          - name: EVIDENCE_SCHEMA
+            value: ${var.evidence_schema}
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

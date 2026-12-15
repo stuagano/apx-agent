@@ -1941,8 +1941,10 @@ def _hooked_and_contained(tool: Any, agent: GraphAgent) -> Any:
     A callback raising in ``on_tool_start`` escapes the tool's own error handling, so a
     blocked call would abort the author's ToolNode. Inside the tool, the same exceptions
     ``_governance_exception_middleware`` contains become an error ToolMessage in any
-    ToolNode; interrupts (approvals) and genuine bugs still propagate. Hooks are read at
-    call time, so config guards composed onto ``agent._before_tool`` apply.
+    ToolNode; interrupts (approvals) and genuine bugs still propagate. The ``after_tool``
+    hook runs inside the same containment so a tool-result policy DENY (PermissionError)
+    replaces the output with the reason instead of aborting the author's graph. Hooks
+    are read at call time, so config guards composed onto ``agent._before_tool`` apply.
     """
     from langchain_core.tools import ToolException
 
@@ -1966,9 +1968,9 @@ def _hooked_and_contained(tool: Any, agent: GraphAgent) -> Any:
             try:
                 before(arguments)
                 output = inner(**arguments)
+                after(arguments, output)
             except contained as exc:
                 raise ToolException(f"Error: {exc}") from exc
-            after(arguments, output)
             return output
 
         tool.func = run
@@ -1977,9 +1979,9 @@ def _hooked_and_contained(tool: Any, agent: GraphAgent) -> Any:
             try:
                 before(arguments)
                 output = await inner_async(**arguments)
+                after(arguments, output)
             except contained as exc:
                 raise ToolException(f"Error: {exc}") from exc
-            after(arguments, output)
             return output
 
         tool.coroutine = arun

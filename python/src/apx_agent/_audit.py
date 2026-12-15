@@ -138,6 +138,13 @@ class AuditAttrs:
     SCOPE_REASON = "apx.scope.reason"
     SCOPE_OBJECT = "apx.scope.object"  # the out-of-scope UC object / secret scope
 
+    # Policy verdicts (PolicyGate phases, #1405). Stamped on the active span
+    # when a phase evaluation composes to ASK or DENY. The reason is
+    # policy-authored text, never raw tool arguments or message content.
+    POLICY_PHASE = "apx.policy.phase"  # request | tool_call | tool_result | response
+    POLICY_ACTION = "apx.policy.action"  # ask | deny
+    POLICY_REASON = "apx.policy.reason"
+
     # Service Policy decisions — names, modes, and fingerprints only; never
     # raw prompts, SQL bodies, arguments, or model payloads.
     SERVICE_POLICY_NAME = "apx.service_policy.name"
@@ -260,6 +267,9 @@ _KWARG_TO_KEY: dict[str, str] = {
     "scope_action": AuditAttrs.SCOPE_ACTION,
     "scope_reason": AuditAttrs.SCOPE_REASON,
     "scope_object": AuditAttrs.SCOPE_OBJECT,
+    "policy_phase": AuditAttrs.POLICY_PHASE,
+    "policy_action": AuditAttrs.POLICY_ACTION,
+    "policy_reason": AuditAttrs.POLICY_REASON,
     "service_policy_name": AuditAttrs.SERVICE_POLICY_NAME,
     "service_policy_kind": AuditAttrs.SERVICE_POLICY_KIND,
     "service_policy_phase": AuditAttrs.SERVICE_POLICY_PHASE,

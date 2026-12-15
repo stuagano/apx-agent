@@ -47,12 +47,13 @@ Cancellation semantics (Python can't kill threads):
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import inspect
 import logging
 import threading
 import time
-from typing import Any, Callable, TypeVar
+from typing import Any, Awaitable, Callable, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +199,108 @@ class CancellationRegistry:
         return cancelled
 
 
+def run_supervised(
+    fn: Callable[[], Any],
+    token: CancelToken,
+    *,
+    canceller: Callable[[], None] | None = None,
+    timeout_s: float | None = None,
+    poll_interval_s: float = _DEFAULT_POLL_INTERVAL_S,
+    name: str = "supervised",
+) -> Any:
+    """Run *fn* in a daemon worker thread supervised by a caller-owned token.
+
+    The supervision half of :func:`cancellable` with the :class:`CancelToken`
+    supplied by the caller, so an out-of-band trigger (A2A ``tasks/cancel``,
+    ``cancel_sub_agent``) can stop THIS call rather than every call in a
+    registry. The calling thread polls for completion, cancellation and
+    ``timeout_s``; on cancellation or timeout it fires *canceller* and raises
+    :class:`ToolCancelled` here while the worker runs on in the background,
+    its result discarded (Python can't kill threads).
+
+    :param fn: The work to run, e.g. ``lambda: chat_agent.predict(...)``.
+    :param token: The caller-owned token the out-of-band trigger cancels.
+    :param canceller: Zero-arg callback invoked once on cancellation/timeout
+        to interrupt the underlying work, e.g. abort an HTTP request.
+    :param timeout_s: Hard wall-clock limit; ``None`` means no timeout.
+    :param poll_interval_s: Supervisor poll cadence in seconds.
+    :param name: Name for the :class:`ToolCancelled` and the worker thread.
+    :returns: Whatever *fn* returned.
+    """
+    done = threading.Event()
+    # Single-slot holders for the worker's outcome.
+    outcome: dict[str, Any] = {}
+    # The worker gets the caller's contextvars, so the active trace/conversation
+    # context (and LangGraph's get_runtime()) survives the thread hop.
+    ctx = contextvars.copy_context()
+
+    def _run() -> None:
+        try:
+            outcome["result"] = ctx.run(fn)
+        except BaseException as exc:  # noqa: BLE001 — re-raised on the caller thread
+            outcome["error"] = exc
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_run, name=f"supervised-{name}", daemon=True)
+    worker.start()
+    deadline = (time.monotonic() + timeout_s) if timeout_s is not None else None
+
+    while True:
+        if done.wait(poll_interval_s):
+            if "error" in outcome:
+                raise outcome["error"]
+            return outcome["result"]
+        if token.is_cancelled:
+            _fire_canceller(canceller, name)
+            raise ToolCancelled(name, token.reason or "cancelled")
+        if deadline is not None and time.monotonic() >= deadline:
+            token.cancel(f"timed out after {timeout_s}s")
+            _fire_canceller(canceller, name)
+            raise ToolCancelled(name, f"timed out after {timeout_s}s")
+
+
+async def await_supervised(
+    awaitable: Awaitable[Any],
+    token: CancelToken,
+    *,
+    canceller: Callable[[], None] | None = None,
+    timeout_s: float | None = None,
+    poll_interval_s: float = _DEFAULT_POLL_INTERVAL_S,
+    name: str = "supervised",
+) -> Any:
+    """Await *awaitable*, really stopping it when the caller-owned token flips.
+
+    Unlike thread-based :func:`run_supervised`, cancellation here is real:
+    the inner task is cancelled, so an interrupted HTTP call or sub-agent run
+    actually aborts. Raises :class:`ToolCancelled` on cancellation or timeout.
+
+    :param awaitable: The coroutine or task to supervise.
+    :param token: The caller-owned token the out-of-band trigger cancels.
+    :param canceller: Zero-arg callback invoked once on cancellation/timeout.
+    :param timeout_s: Hard wall-clock limit; ``None`` means no timeout.
+    :param poll_interval_s: Supervisor poll cadence in seconds.
+    :param name: Name for the :class:`ToolCancelled`.
+    :returns: Whatever the awaitable returned.
+    """
+    task = asyncio.ensure_future(awaitable)
+    deadline = (time.monotonic() + timeout_s) if timeout_s is not None else None
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=poll_interval_s)
+            if done:
+                return task.result()
+            if deadline is not None and time.monotonic() >= deadline:
+                token.cancel(f"timed out after {timeout_s}s")
+            if token.is_cancelled:
+                _fire_canceller(canceller, name)
+                raise ToolCancelled(name, token.reason or "cancelled")
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 def _accepts_cancel_token(fn: Callable[..., Any]) -> bool:
     """Whether *fn* declares a ``cancel_token`` parameter (cooperative mode).
 
@@ -280,48 +383,15 @@ def cancellable(
             if cooperative:
                 kwargs.setdefault("cancel_token", token)
 
-            done = threading.Event()
-            # Single-slot holders for the worker's outcome. A dataclass
-            # would be heavier than warranted for this private plumbing.
-            outcome: dict[str, Any] = {}
-
-            def _run() -> None:
-                try:
-                    outcome["result"] = target(*args, **kwargs)
-                except BaseException as exc:  # noqa: BLE001 — re-raised on the caller thread
-                    outcome["error"] = exc
-                finally:
-                    done.set()
-
-            worker = threading.Thread(
-                target=_run,
-                name=f"cancellable-{getattr(target, '__name__', 'tool')}",
-                daemon=True,
-            )
-            worker.start()
-
-            import time as _time
-            deadline = (_time.monotonic() + timeout_s) if timeout_s is not None else None
-
             try:
-                while True:
-                    if done.wait(poll_interval_s):
-                        if "error" in outcome:
-                            raise outcome["error"]
-                        return outcome["result"]
-                    if token.is_cancelled:
-                        _fire_canceller(canceller, target)
-                        raise ToolCancelled(
-                            getattr(target, "__name__", "tool"),
-                            token.reason or "cancelled",
-                        )
-                    if deadline is not None and _time.monotonic() >= deadline:
-                        token.cancel(f"timed out after {timeout_s}s")
-                        _fire_canceller(canceller, target)
-                        raise ToolCancelled(
-                            getattr(target, "__name__", "tool"),
-                            f"timed out after {timeout_s}s",
-                        )
+                return run_supervised(
+                    lambda: target(*args, **kwargs),
+                    token,
+                    canceller=canceller,
+                    timeout_s=timeout_s,
+                    poll_interval_s=poll_interval_s,
+                    name=getattr(target, "__name__", "tool"),
+                )
             finally:
                 if registry is not None:
                     registry.unregister(token)
@@ -338,23 +408,16 @@ def cancellable(
                 registry.register(token)
             if cooperative:
                 kwargs.setdefault("cancel_token", token)
-            task = asyncio.ensure_future(target(*args, **kwargs))
-            deadline = (time.monotonic() + timeout_s) if timeout_s is not None else None
-            name = getattr(target, "__name__", "tool")
             try:
-                while True:
-                    done, _ = await asyncio.wait({task}, timeout=poll_interval_s)
-                    if done:
-                        return task.result()
-                    if deadline is not None and time.monotonic() >= deadline:
-                        token.cancel(f"timed out after {timeout_s}s")
-                    if token.is_cancelled:
-                        _fire_canceller(canceller, target)
-                        raise ToolCancelled(name, token.reason or "cancelled")
+                return await await_supervised(
+                    target(*args, **kwargs),
+                    token,
+                    canceller=canceller,
+                    timeout_s=timeout_s,
+                    poll_interval_s=poll_interval_s,
+                    name=getattr(target, "__name__", "tool"),
+                )
             finally:
-                if not task.done():
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
                 if registry is not None:
                     registry.unregister(token)
 
@@ -374,14 +437,16 @@ def _fire_canceller(canceller: Callable[[], None] | None, target: Any) -> None:
     best-effort cleanup of the remote side.
 
     :param canceller: The zero-arg interrupt callback, or ``None``.
-    :param target: The wrapped tool function (for the log message).
+    :param target: The wrapped tool function, or a plain name string (for the
+        log message).
     """
     if canceller is None:
         return
+    name = target if isinstance(target, str) else getattr(target, "__name__", "tool")
     try:
         canceller()
     except Exception:
         logger.exception(
             "canceller for %s raised — remote work may still be running",
-            getattr(target, "__name__", "tool"),
+            name,
         )
