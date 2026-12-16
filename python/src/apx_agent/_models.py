@@ -128,8 +128,9 @@ class GatewayConfig(BaseModel):
 
 
 StoreType = Literal["inmemory", "lakebase", "managed"]
-RuntimeTarget = Literal["responses_agent", "durable_agent_server"]
-"""``durable_agent_server`` is the native default; ``responses_agent`` (MLflow ResponsesAgent on Apps) is deprecated (ADR 0001)."""
+RuntimeTarget = Literal["responses_agent", "durable_agent_server", "omnigent"]
+"""``durable_agent_server`` is the native default; ``responses_agent`` (MLflow ResponsesAgent on Apps) is deprecated (ADR 0001).
+``omnigent`` (spike) compiles to a managed-Omnigent custom-agent bundle — see docs/running/runtime-targets.md."""
 DeployBackend = Literal["agentbricks", "apps_api"]
 
 # Default embedding endpoint for the "persistent" knob's Lakebase memory —

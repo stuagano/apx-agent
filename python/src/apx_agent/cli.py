@@ -7259,13 +7259,14 @@ def _deploy_from_yaml(
               '"agent:agent" (ADK-style top-level layout).')
 @click.option(
     "--target", "target", default=None,
-    type=click.Choice(["model-serving", "apps"]),
+    type=click.Choice(["model-serving", "apps", "omnigent"]),
     callback=_reject_model_serving("agents deploy"),
     help="Deployment destination (where the agent is hosted), auto-detected "
          "from the project when omitted. Distinct from the agent runtime in "
          "the agent's target. Apps hosts native durable_agent_server "
          "projects with Agent Bricks; existing Bundle projects keep their "
-         "databricks.yml flow.",
+         "databricks.yml flow. omnigent (spike) emits a managed-Omnigent "
+         "custom-agent bundle for a declared target='omnigent' workflow agent.",
 )
 @click.option(
     "--profile", default=None,
@@ -7499,6 +7500,11 @@ def deploy(
     else:
         target_reason = "explicit --target"
 
+    if target == "omnigent":
+        _deploy_omnigent(module=module or "agent:agent", dry_run=dry_run, json_output=json_output,
+                         env_pairs=env_pairs)
+        return
+
     if target == "apps":
         if dry_run:
             if smoke_input is not None:
@@ -7547,6 +7553,82 @@ def deploy(
             smoke_input=smoke_input,
         )
         return
+
+
+
+def _deploy_omnigent(*, module: str, dry_run: bool, json_output: bool, env_pairs: tuple[str, ...] = ()) -> None:
+    """Emit the managed-Omnigent custom-agent bundle for the project (spike).
+
+    Reads the agent declaration (which must declare ``target="omnigent"``),
+    checks the capability report, and writes ``config.yaml`` +
+    ``runtime_shim.py`` + the project's ``workflow.py`` under
+    ``.build/omnigent/``, plus a tarball. Upload/registration on the workspace
+    is a separate step — the managed-Omnigent bundle path is Beta and verified
+    per workspace.
+    """
+    from ._omnigent_target import bundle_tarball, emit_bundle
+    from ._runtime_targets import inspect_target
+
+    cwd = Path.cwd()
+    config, agent = _config_from_project_or_agent(cwd, module)
+    if agent is None:
+        agent = _load_finalized_agent(module)
+    config = _merged_config(agent, config)
+    if config.target != "omnigent":
+        raise click.ClickException(
+            f"--target omnigent requires the agent to declare target=\"omnigent\" "
+            f"(declared: {config.target!r}). Set it on the Agent constructor in agent.py."
+        )
+    workflow_source = cwd / "workflow.py"
+    if not workflow_source.is_file():
+        raise click.ClickException(
+            "--target omnigent needs a workflow.py beside agent.py — the bundle runs "
+            "that durable workflow inside the Omnigent session's Sandbox host."
+        )
+    try:
+        inspect_target(agent, target="omnigent", config=config).require_compatible()
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    out_dir = cwd / ".build" / "omnigent"
+    if dry_run:
+        plan = {
+            "plan": True,
+            "target": "omnigent",
+            "name": config.name,
+            "model": config.model,
+            "bundle_dir": str(out_dir),
+            "files": ["config.yaml", "runtime_shim.py", "workflow.py"],
+        }
+        click.echo(json.dumps(plan) if json_output else
+                   "omnigent bundle plan: " + ", ".join(f"{k}={v}" for k, v in plan.items()))
+        return
+
+    env: dict[str, str] = {}
+    for pair in env_pairs:
+        key, sep, value = pair.partition("=")
+        if not sep:
+            raise click.ClickException(f"--env expects KEY=VALUE, got {pair!r}")
+        env[key] = value
+    # model=None: on managed Omnigent an explicit executor.model fails every
+    # turn with claude_sdk_auth_failed (403); omitting it uses the managed
+    # plane's default route, which authenticates (observed on fevm-stable
+    # 2026-12-15; the emit_bundle model= parameter remains for self-hosted).
+    bundle = emit_bundle(agent, model=None, output_dir=out_dir, workflow_source=workflow_source, env=env)
+    tar_path = bundle_tarball(bundle)
+    summary = {
+        "target": "omnigent",
+        "name": config.name,
+        "bundle_dir": str(bundle.directory),
+        "tarball": str(tar_path),
+    }
+    if json_output:
+        click.echo(json.dumps(summary))
+    else:
+        click.echo(f"Omnigent bundle emitted at {bundle.directory} (tarball: {tar_path}).")
+        click.echo("Next: upload/register the tarball as a custom agent on the workspace "
+                   "(REST /api/2.0/omnigent/v1/... — Beta, verify the current path), then "
+                   "create a session with host_type 'managed'.")
 
 
 

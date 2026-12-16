@@ -742,6 +742,71 @@ honestly rather than papering over them:
 How-to, including config/secrets handling and trace destinations:
 [**Run an agent in a Databricks Sandbox**](sandbox-host.md) (#1418).
 
+## Compile to managed Omnigent (spike)
+
+[Omnigent](https://docs.databricks.com/aws/en/omnigent) (Beta) is Databricks'
+managed agent meta-harness: server-side sessions, scheduled-task triggers,
+session sharing, and managed Sandbox hosts. `target = "omnigent"` declares the
+compilation contract; `apx agents deploy --target omnigent` compiles the agent
+plus the project's `workflow.py` into an Omnigent **custom-agent bundle** —
+a `config.yaml`, a stdio **MCP server** wrapping the runtime shim, the shim,
+and a byte-identical copy of the workflow, tarred under `.build/omnigent/`.
+Upload/registration on the workspace is a separate step
+(`POST /api/2.0/omnigent/v1/agents`, multipart `bundle` part).
+
+Shape constraints verified against managed Omnigent (2026-12-15, fevm-stable):
+
+- **The config must be self-contained.** Uploaded bundles keep only
+  `config.yaml` — sibling files are discarded and the session workspace
+  starts empty — and server-side Python tool files (`tools/python/*.py`) are
+  rejected from untrusted uploads (the runner would import them in-process).
+  The tool path is a stdio MCP server: `tools.expense_workflow` spawns
+  `uv run python -c <bootstrap>` where the bootstrap carries the shim and
+  workflow sources as string literals and `--with` pulls the pip deps
+  (`apx-agent` among them) from PyPI. `uv` and PyPI egress are present on
+  the managed Sandbox image.
+- **No explicit `executor.model`.** A declared model fails every turn with
+  `claude_sdk_auth_failed` (403); omitting it uses the managed plane's
+  default route, which authenticates.
+- **No `os_env.sandbox` by default.** The managed host is already the
+  Sandbox; requesting a nested one fails session start with
+  `HarnessSandboxPreparationError`. Emit it only for the network-policy
+  experiment (`allow_network=False`), where `write_paths` must be relative.
+- **`--env KEY=VALUE` pairs are baked into the shim** (config.yaml has no
+  env mechanism); use them for `APX_OMNIGENT_WAREHOUSE_ID` and
+  `APX_OMNIGENT_TABLE_PREFIX` so the shim's engine is the DeltaEngine rather
+  than in-memory.
+
+The split of responsibilities:
+
+| Concern | Owner on this target |
+|---|---|
+| Session, schedule, sharing, Sandbox host | Managed Omnigent |
+| Durable step replay | apx `WorkflowEngine`, run by the bundle's runtime shim (`_runs`/`_steps` Delta tables) |
+| Approval gates | apx `PolicyGate` + `ApprovalStore` in the shim; the ASK pause surfaces as an Omnigent elicitation |
+| Cheap policy first line (tool allowlist, cost budget) | Omnigent CEL / built-in policies |
+
+Capability losses against `durable_agent_server`, reported by
+`inspect_target` and enforced at deploy:
+
+- **Identity**: the session runs as its owner on every hop. Per-hop user OBO
+  narrowing is unavailable, so an agent with `sub_agents` fails the deploy
+  gate (`user_identity` unsatisfied). The 1-hour owner token inside the
+  Sandbox is not refreshed; a run paused longer than that may resume with a
+  dead token.
+- **Approvals are partial**: the pause/resume works through the shim, but
+  approver identity (`Approval.decided_by`) survives only if the elicitation
+  response carries it — unverified on managed Omnigent.
+- **Policies**: managed Omnigent custom policies are CEL-only. Python
+  policies (`PromptPolicy`, fingerprint replay protection, per-hop trust
+  checks) cannot be expressed there and stay authoritative in the shim.
+- **Memory**: no managed memory binding; durable workflow state lives in the
+  engine's Delta tables.
+
+Example: [`python/examples/omnigent-expense-approval`](../../python/examples/omnigent-expense-approval/)
+— a 3-step durable workflow (fetch → summarize → gated post) with the
+pause/approve/resume replay asserted in `python/tests/test_omnigent_target.py`.
+
 ## Compatibility checks
 
 `RuntimeRequirements` describes required behavior. `inspect_target` returns a
