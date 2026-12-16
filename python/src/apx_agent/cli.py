@@ -993,6 +993,49 @@ def uc() -> None:
     """Browse and publish Unity Catalog resources."""
 
 
+@main.group(cls=_ApxGroup)
+def workflow() -> None:
+    """Validate and compile declarative workflow specs."""
+
+
+@workflow.command("validate")
+@click.argument("spec_path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def workflow_validate(spec_path: Path) -> None:
+    """Validate a declarative workflow spec (offline; no workspace calls)."""
+    from ._workflow_spec import WorkflowSpecError, load_workflow_spec
+
+    try:
+        spec = load_workflow_spec(spec_path)
+    except (WorkflowSpecError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"valid: {spec.name} ({len(spec.steps)} steps)")
+
+
+@workflow.command("compile")
+@click.argument("spec_path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Also write just the platform payload JSON to this path.")
+def workflow_compile(spec_path: Path, output: Path | None) -> None:
+    """Compile a workflow spec to an Omnigent saved-workflow payload (dry-run, offline).
+
+    Prints the POST /v1/workflows body plus every declared field the platform
+    format cannot represent yet. Nothing is sent anywhere.
+    """
+    from ._workflow_spec import WorkflowSpecError, compile_workflow, load_workflow_spec
+
+    try:
+        result = compile_workflow(load_workflow_spec(spec_path))
+    except (WorkflowSpecError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    report = {
+        "payload": result.payload,
+        "unsupported": [{"path": field.path, "reason": field.reason} for field in result.unsupported],
+    }
+    if output is not None:
+        output.write_text(json.dumps(result.payload, indent=2) + "\n", encoding="utf-8")
+    click.echo(json.dumps(report, indent=2))
+
+
 # ---------------------------------------------------------------------------
 # version
 # ---------------------------------------------------------------------------

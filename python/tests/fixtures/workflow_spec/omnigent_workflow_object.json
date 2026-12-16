@@ -1,0 +1,34 @@
+{
+  "id": "<workflow-id>",
+  "object": "workflow",
+  "name": "expense-approval",
+  "description": "Reimburse one employee's recorded expenses. The fetched rows are\nsummarized and checked against the spend policy, and a human approves the\nreimbursement before anything is posted; a denial cancels the run.",
+  "created_at": 1000000,
+  "updated_at": 1000001,
+  "is_draft": false,
+  "viewer_role": "owner",
+  "owner_display_name": null,
+  "shareable": true,
+  "planning_session_id": null,
+  "description_source": null,
+  "steps": [
+    {
+      "id": "fetch_expenses",
+      "name": "Fetch expenses",
+      "goal": "Call the `expenses-by-employee` UC function for the employee named in\nthe run's inputs and return the raw expense rows unchanged.",
+      "depends_on": []
+    },
+    {
+      "id": "summarize",
+      "name": "Summarize expenses",
+      "goal": "Total the fetched rows and group them by category. Check the total\nagainst the spend policy through the `spend-policy` Genie space and\nquote the policy line that applies.",
+      "depends_on": ["fetch_expenses"]
+    },
+    {
+      "id": "post_reimbursement",
+      "name": "Post reimbursement",
+      "goal": "Post the reimbursement for the summarized total. Run only after the\napproval gate grants the post; a denial cancels the run and nothing is\nposted.",
+      "depends_on": ["summarize"]
+    }
+  ]
+}
