@@ -1,0 +1,413 @@
+{
+  "$defs": {
+    "GateSpec": {
+      "additionalProperties": false,
+      "description": "An approval gate: a human decision before the gated step's side effect.\n\n``approvers`` are generic principals \u2014 ``role:<name>`` (e.g.\n``role:manager``) or ``user:<email>`` \u2014 never baked-in identities.",
+      "properties": {
+        "approvers": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Approvers",
+          "type": "array"
+        },
+        "decisions": {
+          "items": {
+            "enum": [
+              "approve",
+              "deny"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Decisions",
+          "type": "array"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decisions",
+        "approvers",
+        "reason"
+      ],
+      "title": "GateSpec",
+      "type": "object"
+    },
+    "IdentitySpec": {
+      "additionalProperties": false,
+      "description": "Who the workflow's steps act as.\n\n``session_owner`` is the managed-platform behaviour today; ``per_hop_obo``\ndeclares per-hop on-behalf-of identity, which the platform cannot yet\nrepresent (the compiler reports it).",
+      "properties": {
+        "mode": {
+          "enum": [
+            "session_owner",
+            "per_hop_obo"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "IdentitySpec",
+      "type": "object"
+    },
+    "JsonSchemaNode": {
+      "additionalProperties": false,
+      "description": "The JSON-Schema subset the spec uses for typed inputs and outputs.",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "enum": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enum"
+        },
+        "items": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonSchemaNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "properties": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonSchemaNode"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Properties"
+        },
+        "required": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Required"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "array",
+            "object",
+            "null"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "JsonSchemaNode",
+      "type": "object"
+    },
+    "PolicySpec": {
+      "additionalProperties": false,
+      "description": "A declarative policy over steps, in the apx PolicyGate vocabulary.",
+      "properties": {
+        "effect": {
+          "enum": [
+            "allow",
+            "ask",
+            "deny"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "effect",
+        "steps",
+        "reason"
+      ],
+      "title": "PolicySpec",
+      "type": "object"
+    },
+    "StepSpec": {
+      "additionalProperties": false,
+      "description": "One workflow step: the platform graph fields plus apx declarations.\n\n``id``/``name``/``goal``/``depends_on`` map to the platform step format;\n``tools``/``gate``/``output`` are declarations the compiler reports as\nunrepresentable on the platform today.",
+      "properties": {
+        "depends_on": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Goal"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonSchemaNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "StepSpec",
+      "type": "object"
+    },
+    "ToolSpec": {
+      "additionalProperties": false,
+      "description": "A declared tool: a UC function, a Genie space, or a Python entrypoint.\n\nEach kind takes exactly one locator field: ``name`` (three-part UC name),\n``space_id`` (Genie space) or ``entrypoint`` (``module:function``).",
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "entrypoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entrypoint"
+        },
+        "kind": {
+          "enum": [
+            "uc_function",
+            "genie_space",
+            "python"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "space_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Space Id"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ToolSpec",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/stuagano/apx-agent/blob/main/python/src/apx_agent/schemas/workflow_spec_v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A declarative workflow spec (v1).",
+  "properties": {
+    "description": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "identity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IdentitySpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "inputs": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JsonSchemaNode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "name": {
+      "maxLength": 80,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "outputs": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JsonSchemaNode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "policies": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PolicySpec"
+      },
+      "title": "Policies",
+      "type": "object"
+    },
+    "spec_version": {
+      "title": "Spec Version",
+      "type": "integer"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/StepSpec"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Steps",
+      "type": "array"
+    },
+    "tools": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ToolSpec"
+      },
+      "title": "Tools",
+      "type": "object"
+    }
+  },
+  "required": [
+    "spec_version",
+    "name",
+    "description",
+    "steps"
+  ],
+  "title": "WorkflowSpec",
+  "type": "object"
+}

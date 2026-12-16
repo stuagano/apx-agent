@@ -6,6 +6,21 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Declarative workflow spec and Omnigent plan compiler (#1423).** A
+  workflow is now a reviewable YAML/JSON declaration — steps and
+  dependencies, typed inputs and outputs, approval gates (allowed decisions
+  and approvers), tools (UC functions, Genie spaces, Python entrypoints),
+  policies, identity mode and a spec version — validated with errors that
+  name the field, with a checked-in JSON Schema
+  (`schemas/workflow_spec_v1.schema.json`). `compile_workflow` lowers a valid
+  spec to an Omnigent saved-workflow payload (`POST /v1/workflows`: name,
+  description and the `{"id", "name", "goal", "depends_on"}` step graph) and
+  reports every declared field the platform format cannot represent yet
+  instead of dropping it silently; `parse_saved_workflow` re-implements the
+  platform's normalization for round-trip read-back. Offline dry-run:
+  `apx-agent workflow validate|compile <spec>`; example in
+  `python/examples/omnigent-workflow-spec/`; format and gap list in
+  `docs/design/workflow-spec.md`.
 - **Policies now enforce ALLOW / ASK / DENY at all four phases — input,
   tool call, tool result and output — with label policies carrying state
   across phases (#1405).** One `PolicyGate` wires onto the existing hook

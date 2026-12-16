@@ -1,0 +1,76 @@
+{
+  "payload": {
+    "name": "expense-approval",
+    "description": "Reimburse one employee's recorded expenses. The fetched rows are\nsummarized and checked against the spend policy, and a human approves the\nreimbursement before anything is posted; a denial cancels the run.",
+    "steps": [
+      {
+        "id": "fetch_expenses",
+        "name": "Fetch expenses",
+        "goal": "Call the `expenses-by-employee` UC function for the employee named in\nthe run's inputs and return the raw expense rows unchanged.",
+        "depends_on": []
+      },
+      {
+        "id": "summarize",
+        "name": "Summarize expenses",
+        "goal": "Total the fetched rows and group them by category. Check the total\nagainst the spend policy through the `spend-policy` Genie space and\nquote the policy line that applies.",
+        "depends_on": [
+          "fetch_expenses"
+        ]
+      },
+      {
+        "id": "post_reimbursement",
+        "name": "Post reimbursement",
+        "goal": "Post the reimbursement for the summarized total. Run only after the\napproval gate grants the post; a denial cancels the run and nothing is\nposted.",
+        "depends_on": [
+          "summarize"
+        ]
+      }
+    ]
+  },
+  "unsupported": [
+    {
+      "path": "inputs",
+      "reason": "a saved workflow has no typed input declaration; a run starts from the workflow description and the step goals"
+    },
+    {
+      "path": "outputs",
+      "reason": "a saved workflow has no typed output declaration; a run's result is the session's journal"
+    },
+    {
+      "path": "tools.expenses-by-employee",
+      "reason": "a saved workflow declares no tools; the executing agent picks tools itself"
+    },
+    {
+      "path": "tools.spend-policy",
+      "reason": "a saved workflow declares no tools; the executing agent picks tools itself"
+    },
+    {
+      "path": "policies.reimbursement-needs-approval",
+      "reason": "the platform has no policy declarations on saved workflows"
+    },
+    {
+      "path": "steps[0].tools",
+      "reason": "a platform step is a prose goal; it cannot declare the tools it may call"
+    },
+    {
+      "path": "steps[0].output",
+      "reason": "a platform step has no typed output declaration"
+    },
+    {
+      "path": "steps[1].tools",
+      "reason": "a platform step is a prose goal; it cannot declare the tools it may call"
+    },
+    {
+      "path": "steps[1].output",
+      "reason": "a platform step has no typed output declaration"
+    },
+    {
+      "path": "steps[2].gate",
+      "reason": "a platform step has no structured approval gate; approval is the session's elicitation flow, not part of the plan"
+    },
+    {
+      "path": "steps[2].output",
+      "reason": "a platform step has no typed output declaration"
+    }
+  ]
+}
