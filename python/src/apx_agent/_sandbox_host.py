@@ -558,6 +558,7 @@ class UpResult:
     skipped_secrets: list[str]
     experiment: str | None
     remote_port: int
+    apx_version: str  # resolved install pin, recorded in the registry preview row
 
 
 def _age(info: SandboxInfo, *, now: datetime) -> timedelta:
@@ -631,7 +632,7 @@ def up(
     return UpResult(
         sandbox=info, created=created, uploaded_files=len(staged.files),
         skipped_secrets=[str(p) for p in staged.skipped_secrets],
-        experiment=experiment, remote_port=port)
+        experiment=experiment, remote_port=port, apx_version=version)
 
 
 def restart(

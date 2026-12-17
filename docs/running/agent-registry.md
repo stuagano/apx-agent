@@ -45,8 +45,22 @@ Routing-ledger columns (#1436, all nullable):
 `RUNTIME_TARGETS` / `STAGES` in `apx_agent._publish` (`validate_runtime_target`,
 `validate_stage`) and reject any other value. The deploy / advertise writer
 maps the legacy `endpoint_type` onto `runtime_target` (`apps` → `app`,
-`model-serving` → `model-serving`) and records `stage='prod'`; sandbox and
-preview writers are separate work (#1437, #1438).
+`model-serving` → `model-serving`) and records `stage='prod'`. The sandbox
+writer (`register_sandbox_preview`, wired into `apx sandbox up|down|status`)
+records `runtime_target='sandbox'`, `stage='preview'`, the sandbox name and an
+`expires_at` TTL, and retires the row on `apx sandbox down`; see
+[sandbox hosting](sandbox-host.md#registry-recording). Promoting a preview to
+`prod` is #1438.
+
+## Expiry: readers retire expired rows
+
+Short-lived previews carry `expires_at` (epoch seconds; NULL = never). A row
+past its `expires_at` is reported by `list_registry_agents` with
+`stage='retired'` even when no lifecycle command ran: an expired preview is a
+dead host, so readers stop routing to it instead of waiting on a cleanup
+sweep. The stored row is not rewritten on read — retiring it in the table is
+the lifecycle commands' job (`apx sandbox down`) or, for rows whose host
+vanished silently, name-based cleanup (#1439).
 
 ## Card storage: `card_json`, not a hash
 

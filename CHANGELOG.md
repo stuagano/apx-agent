@@ -6,6 +6,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx sandbox up|down|status` now record sandbox-hosted previews in the
+  `agent_registry` (#1437).** `up` upserts a row with `runtime_target='sandbox'`,
+  `stage='preview'`, the sandbox name, the installed apx version, the calling
+  principal as owner, and `expires_at` 24h out (the sandbox cap); re-running
+  `up` extends the TTL and re-activates a retired row. `down` marks the row
+  `retired`; `status` refreshes `last_seen` while the sandbox runs. Readers
+  treat a row past `expires_at` as retired, so expired previews stop being
+  routed to even before cleanup sweeps them. Registry writes are advisory —
+  a failure warns and never breaks the sandbox lifecycle — with
+  `--strict-registry` to make one fail the command and `--no-registry` to
+  skip the write entirely. See `docs/running/sandbox-host.md`.
 - **The `agent_registry` table is now a runtime routing ledger (#1436).** New
   nullable columns record where an agent runs (`runtime_target`:
   `app`/`sandbox`/`model-serving`), its lifecycle `stage`

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
 
 import click
 import pytest
@@ -500,6 +502,11 @@ def cli_client(monkeypatch: pytest.MonkeyPatch) -> FakeSandboxClient:
     monkeypatch.setattr(cli_mod, "_sandbox_client", lambda profile: client)
     # The experiment bind is a live mlflow call; the suite never makes one.
     monkeypatch.setattr(sh, "ensure_experiment", lambda *, experiment, uc: None)
+    # The registry write is a live workspace call; record it instead (#1437).
+    client.registry_calls = []
+    monkeypatch.setattr(
+        cli_mod, "_record_sandbox_preview",
+        lambda action, **kw: client.registry_calls.append((action, kw)))
     return client
 
 
@@ -560,3 +567,145 @@ def test_cli_status_and_down(project: Path, cli_client: FakeSandboxClient) -> No
     assert result.exit_code == 0, result.output
     assert "deleted sandbox" in result.output
     assert len(cli_client.deleted) == 1
+
+
+# ---------------------------------------------------------------------------
+# CLI registry recording (#1437)
+# ---------------------------------------------------------------------------
+
+
+def test_cli_up_registers_a_sandbox_preview(project: Path, cli_client: FakeSandboxClient) -> None:
+    result = CliRunner().invoke(main, ["sandbox", "up", str(project), "--apx-version", "0.7.7"])
+    assert result.exit_code == 0, result.output
+    [(action, kw)] = cli_client.registry_calls
+    assert action == "up"
+    assert kw["sandbox_name"].startswith(f"sandboxes/apx-{project.name}-")
+    assert kw["version"] == "0.7.7"
+    assert kw["skip"] is False and kw["strict"] is False
+
+
+def test_cli_down_retires_the_preview_row(project: Path, cli_client: FakeSandboxClient) -> None:
+    seeded = _seed_state(project, cli_client)
+    result = CliRunner().invoke(main, ["sandbox", "down", str(project)])
+    assert result.exit_code == 0, result.output
+    [(action, kw)] = cli_client.registry_calls
+    assert action == "down" and kw["sandbox_name"] == seeded.sandbox_name
+
+
+def test_cli_down_without_state_records_nothing(project: Path, cli_client: FakeSandboxClient) -> None:
+    result = CliRunner().invoke(main, ["sandbox", "down", str(project)])
+    assert result.exit_code == 0, result.output
+    assert "nothing recorded" in result.output
+    assert cli_client.registry_calls == []
+
+
+def test_cli_status_refreshes_last_seen_when_running(
+    project: Path, cli_client: FakeSandboxClient,
+) -> None:
+    seeded = _seed_state(project, cli_client)
+    result = CliRunner().invoke(main, ["sandbox", "status", str(project)])
+    assert result.exit_code == 0, result.output
+    [(action, kw)] = cli_client.registry_calls
+    assert action == "status" and kw["sandbox_name"] == seeded.sandbox_name
+
+
+def test_cli_status_skips_the_refresh_when_the_sandbox_is_gone(
+    project: Path, cli_client: FakeSandboxClient,
+) -> None:
+    _seed_state(project, cli_client)
+    cli_client.sandboxes.clear()
+    result = CliRunner().invoke(main, ["sandbox", "status", str(project)])
+    assert result.exit_code == 0, result.output
+    assert "is gone" in result.output
+    assert cli_client.registry_calls == []
+
+
+def _real_registry_seam(monkeypatch: pytest.MonkeyPatch) -> FakeSandboxClient:
+    """Run the real ``_record_sandbox_preview`` against a fake workspace + registry."""
+    from apx_agent import cli as cli_mod
+    from apx_agent._registry import RegistryTables
+
+    client = FakeSandboxClient()
+    monkeypatch.setattr(cli_mod, "_sandbox_client", lambda profile: client)
+    monkeypatch.setattr(cli_mod, "_connect_workspace", lambda profile: (MagicMock(), MagicMock()))
+    monkeypatch.setattr(
+        cli_mod, "_cli_registry_tables",
+        lambda *a: RegistryTables("c.apx.agent_registry", "c.apx.agent_tools"))
+    return client
+
+
+def test_cli_up_records_through_the_real_seam(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _real_registry_seam(monkeypatch)
+    register = MagicMock(return_value="agent-id")
+    monkeypatch.setattr("apx_agent._publish.register_sandbox_preview", register)
+
+    result = CliRunner().invoke(main, ["sandbox", "up", str(project), "--apx-version", "0.7.7"])
+    assert result.exit_code == 0, result.output
+    register.assert_called_once()
+    kw = register.call_args.kwargs
+    assert kw["name"] == project.name
+    assert kw["sandbox_name"].startswith(f"sandboxes/apx-{project.name}-")
+    assert kw["version"] == "0.7.7"
+    assert kw["registry_table"] == "c.apx.agent_registry"
+
+
+def test_cli_no_registry_skips_the_write(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _real_registry_seam(monkeypatch)
+    from apx_agent import cli as cli_mod
+
+    register = MagicMock()
+    connect = MagicMock()
+    monkeypatch.setattr("apx_agent._publish.register_sandbox_preview", register)
+    monkeypatch.setattr(cli_mod, "_connect_workspace", connect)
+
+    result = CliRunner().invoke(
+        main, ["sandbox", "up", str(project), "--apx-version", "0.7.7", "--no-registry"])
+    assert result.exit_code == 0, result.output
+    register.assert_not_called()
+    connect.assert_not_called()  # --no-registry returns before any workspace work
+
+
+def test_cli_registry_failure_warns_without_failing_up(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _real_registry_seam(monkeypatch)
+
+    def _boom(**kw: Any) -> None:
+        raise RuntimeError("no warehouse")
+
+    monkeypatch.setattr("apx_agent._publish.register_sandbox_preview", _boom)
+    result = CliRunner().invoke(main, ["sandbox", "up", str(project), "--apx-version", "0.7.7"])
+    assert result.exit_code == 0, result.output
+    assert "server ready on sandbox port 14800" in result.output  # the lifecycle completed
+    assert "warning: agent registry up failed: no warehouse" in result.stderr
+
+
+def test_cli_registry_failure_warns_without_failing_down(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _real_registry_seam(monkeypatch)
+    _seed_state(project, client)
+
+    def _boom(**kw: Any) -> None:
+        raise RuntimeError("no warehouse")
+
+    monkeypatch.setattr("apx_agent._publish.retire_sandbox_preview", _boom)
+    result = CliRunner().invoke(main, ["sandbox", "down", str(project)])
+    assert result.exit_code == 0, result.output
+    assert "deleted sandbox" in result.output
+    assert "warning: agent registry down failed: no warehouse" in result.stderr
+
+
+def test_cli_strict_registry_fails_when_the_write_fails(
+    project: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _real_registry_seam(monkeypatch)
+
+    def _boom(**kw: Any) -> None:
+        raise RuntimeError("no warehouse")
+
+    monkeypatch.setattr("apx_agent._publish.register_sandbox_preview", _boom)
+    result = CliRunner().invoke(
+        main, ["sandbox", "up", str(project), "--apx-version", "0.7.7", "--strict-registry"])
+    assert result.exit_code != 0
+    assert "agent registry up failed: no warehouse" in result.output
