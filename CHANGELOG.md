@@ -28,6 +28,17 @@ All notable changes to apx-agent. Format loosely follows
   versions, workflow export, a policy-decision log, evaluations) report
   not met with a "no such surface" evidence line instead of skipped.
   See `docs/running/omnigent-conformance.md`.
+- **`apx omnigent check` reads every page of the paged list endpoints, so a
+  read-only run grades the workflow's whole history (#1422).** The runs
+  list pages backwards with `before=<next_cursor>` (limit 50) and session
+  items and the journal page forward with `after=<last_id>` while
+  `has_more` is true — previously only the first page of each was read, so
+  `--run-id` could not resolve a run past the first page and f6c4 missed a
+  denied run (and a denial answer) sitting deeper in the history. f6c4 now
+  scans every run of the workflow for a denied one unless `--run-id` names
+  one. Denial text such as "decision=denied" is recognized as a denial in
+  journal status text and approval answers, and f1c2 grades not met (was
+  partial) when recorded decisions carry no approver identity.
 - **Policies now enforce ALLOW / ASK / DENY at all four phases — input,
   tool call, tool result and output — with label policies carrying state
   across phases (#1405).** One `PolicyGate` wires onto the existing hook

@@ -41,7 +41,7 @@ no endpoint, token or identifier is written into the output.
 | `APX_OMNIGENT_BASE_URL` | `--base-url` | yes | Managed Omnigent endpoint |
 | `APX_OMNIGENT_TOKEN` | `--token` | yes | Bearer credentials |
 | `APX_OMNIGENT_WORKFLOW_ID` | `--workflow-id` | yes | The test workflow (a multi-step workflow with steps, a gate and declared tools) |
-| `APX_OMNIGENT_RUN_ID` | `--run-id` | no | A completed run to inspect; read checks otherwise use the latest run |
+| `APX_OMNIGENT_RUN_ID` | `--run-id` | no | A completed run to inspect; read checks otherwise use the latest run (f6c4 instead scans every run for a denied one) |
 | `APX_OMNIGENT_CATALOG` | `--catalog` | no | Allowed catalog for f5c2 and realistic definitions |
 | `APX_OMNIGENT_SCHEMA` | `--schema` | no | Allowed schema for f5c2 and realistic definitions |
 | `APX_OMNIGENT_WRITE_MODE` | `--write-mode` | no | `1`/`true`/`yes` enables write-mode checks |
@@ -125,7 +125,7 @@ One check per acceptance criterion. Modes: **read** (runs by default),
 | f6c1 | f6 | 1 | read | A trace exists for the run with a span per executed step; the managed API has no trace surface, so this grades not met |
 | f6c2 | f6 | 2 | read | Run records are complete (revision, requester via session owner, timed step records, approvals, decisions) and show Unity Catalog residency |
 | f6c3 | f6 | 3 | read | An evaluation records per-case and aggregate scores; the managed API has no evaluation surface, so this grades not met |
-| f6c4 | f6 | 4 | read | A denied run's audit record shows the denied state and approver |
+| f6c4 | f6 | 4 | read | A denied run's audit record shows the denied state and approver; without `--run-id` every run of the workflow is scanned for a denied one |
 | f7c1 | f7 | 1 | write | A full definition saves; invalid fields are rejected by name |
 | f7c2 | f7 | 2 | read | Saving creates a version and runs record it; the managed API has no versions surface, so this grades not met |
 | f7c3 | f7 | 3 | read | Export and import round-trip the definition; the managed API has no export surface, so this grades not met |
@@ -147,18 +147,28 @@ under `/v1`:
   `{"object": "list", "data": [...], "next_cursor": ...}`; each run carries
   `id`, `session_id`, `session_status`, `progress`, the plan `steps`
   (`id`, `name`, `goal`, `depends_on`) and journal `statuses` (per-step
-  `content.status` / `content.text`). There is no per-run endpoint.
+  `content.status` / `content.text`). Runs are newest first and page
+  backwards: the next page is `?limit=50&before=<next_cursor>` (`cursor=`
+  and `after=` are ignored and return page 1); `next_cursor` null ends the
+  list. The suite reads every page, so `--run-id` resolves a run anywhere
+  in the history. There is no per-run endpoint.
 - Run detail comes through the run's session: `GET /v1/sessions/{id}`,
   `GET /v1/sessions/{id}/journal` (entries under `data`; kinds `plan`,
   `plan_status`, `status`, `note`), `GET /v1/sessions/{id}/items` (flat
-  items under `data`, paginated via `has_more`; the suite reads the first
-  page of 100), and `GET /v1/sessions/{id}/owner` for the requesting user.
+  items under `data`), and `GET /v1/sessions/{id}/owner` for the
+  requesting user. Items and the journal page forward: the next page is
+  `?limit=100&after=<last_id>` — the id of the last entry of the page —
+  while `has_more` is true, and the suite reads every page.
 - Approvals are session items: a `function_call` named
   `mcp__omnigent__sys_workflow_request_input` is the gate, and the
   `function_call_output` with the same `call_id` carries the answer. The
   managed API records no approver identity (the approval step's journal
-  text says "approver identity not reported"), so identity-carrying checks
-  grade partial.
+  text says "approver identity not reported" or "decider unknown"), so
+  f1c2 (decisions carry the approver identity) grades not met on the
+  probed workspace, and f6c4 (a denied run shows the denied state and the
+  approver) grades partial. Denials are recognized in any of the probed
+  phrasings: the answer "deny", status text starting "denied", or
+  "decision=denied ...".
 - Policies: `GET /v1/policies`, `GET /v1/policy-registry` (built-in policy
   types) and `GET /v1/sessions/{id}/policies`.
   `GET /v1/workflows/{id}/policies` does not exist (HTTP 404).
