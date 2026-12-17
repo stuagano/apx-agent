@@ -22,6 +22,22 @@ All notable changes to apx-agent. Format loosely follows
   identity. Existing `system.ai.*` bindings, including `sandbox_tool()` and
   `unity_gateway_mcp`, behave as before. See `docs/tools/overview.md` and
   `docs/tools/mcp.md`.
+- **The `agent_registry` table is now a runtime routing ledger (#1436).** New
+  nullable columns record where an agent runs (`runtime_target`:
+  `app`/`sandbox`/`model-serving`), its lifecycle `stage`
+  (`preview`/`prod`/`retired`), `owner`, `run_as`, `version`, `git_sha`,
+  `sandbox_name`, `expires_at`, `status`, `last_seen` and the A2A card as
+  `card_json` (stored inline, not as a hash — routing needs the card's
+  contents; see `docs/running/agent-registry.md`). Tables created before this
+  change gain the columns through an idempotent migration that runs on every
+  deploy and publish: `ALTER TABLE ... ADD COLUMNS IF NOT EXISTS` plus a
+  backfill that maps `endpoint_type` onto `runtime_target`, defaults `owner`
+  to `published_by` and `stage` to `prod`, and only touches NULL values.
+  `runtime_target` and `stage` are validated closed vocabularies
+  (`validate_runtime_target` / `validate_stage`); the deploy/advertise writer
+  rejects an unmappable `endpoint_type` before any SQL runs. Readers tolerate
+  pre-migration tables: `list_registry_agents` falls back to the base column
+  set when the ledger columns are missing.
 - **`apx omnigent check`: an automated conformance suite that scores managed
   Omnigent Workflows against the seven governed-workflow features (#1422).**
   One check per acceptance criterion across approvals, checkpointed steps,

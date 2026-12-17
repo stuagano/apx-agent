@@ -1,0 +1,310 @@
+"""Routing-ledger schema for the agent registry (#1436).
+
+Covers: ledger columns in the DDL for new tables, the idempotent migration for
+existing tables, allowed-value validation for runtime_target / stage, and
+readers that stay tolerant of pre-migration tables.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import NamedTuple
+from unittest.mock import MagicMock
+
+import pytest
+
+from apx_agent._publish import (
+    _REGISTRY_DDL,
+    REGISTRY_LEDGER_COLUMNS,
+    RUNTIME_TARGETS,
+    STAGES,
+    list_registry_agents,
+    migrate_registry_schema,
+    publish_to_registry,
+    runtime_target_for_endpoint_type,
+    validate_runtime_target,
+    validate_stage,
+)
+from apx_agent._registry import RegistryStepError, RegistryTables, provision_registry
+
+_TABLE = "c.apx.agent_registry"
+_TABLES = RegistryTables(_TABLE, "c.apx.agent_tools")
+LEDGER_COLUMN_NAMES = [c.split()[0] for c in REGISTRY_LEDGER_COLUMNS]
+
+
+def _capture(calls: list[str], rows_for: dict[str, list[dict]] | None = None):
+    """A run_sql stand-in that records flattened SQL and serves canned rows."""
+
+    def _fake(_ws, sql, warehouse_id=None, **_kw):
+        flat = " ".join(sql.split())
+        calls.append(flat)
+        for marker, rows in (rows_for or {}).items():
+            if marker in flat:
+                return rows
+        return []
+
+    return _fake
+
+
+def _ws_as(principal: str) -> MagicMock:
+    ws = MagicMock()
+    ws.current_user.me.return_value = SimpleNamespace(
+        user_name=principal, display_name=principal
+    )
+    ws.config.host = "https://ws.example.com"
+    return ws
+
+
+# ---------------------------------------------------------------------------
+# New-table DDL and the idempotent migration
+# ---------------------------------------------------------------------------
+
+
+def test_new_table_ddl_includes_every_ledger_column() -> None:
+    assert set(LEDGER_COLUMN_NAMES) == {
+        "runtime_target", "stage", "owner", "run_as", "version", "git_sha",
+        "sandbox_name", "expires_at", "status", "last_seen", "card_json",
+    }
+    ddl = _REGISTRY_DDL.format(table=_TABLE)
+    assert ddl.startswith(f"CREATE TABLE IF NOT EXISTS {_TABLE}")
+    for col in LEDGER_COLUMN_NAMES:
+        assert col in ddl
+
+
+def test_migration_adds_every_column_then_backfills(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls))
+    migrate_registry_schema(MagicMock(), registry_table=_TABLE)
+
+    assert len(calls) == 2
+    alter, backfill = calls
+    assert alter.startswith(f"ALTER TABLE {_TABLE} ADD COLUMNS IF NOT EXISTS")
+    for col in LEDGER_COLUMN_NAMES:
+        assert col in alter
+    assert backfill.startswith(f"UPDATE {_TABLE} SET")
+    # Backfill defaults: endpoint_type maps onto runtime_target, owner falls
+    # back to the publishing principal, existing rows were production deploys.
+    assert "WHEN 'apps' THEN 'app'" in backfill
+    assert "WHEN 'model-serving' THEN 'model-serving'" in backfill
+    assert "COALESCE(owner, published_by)" in backfill
+    assert "COALESCE(stage, 'prod')" in backfill
+    # Rows already carrying ledger values (e.g. written by newer writers) keep
+    # them: the CASE falls through to the existing value, COALESCE skips non-NULLs.
+    assert "ELSE runtime_target" in backfill
+
+
+def test_migration_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls))
+    ws = MagicMock()
+    migrate_registry_schema(ws, registry_table=_TABLE)
+    migrate_registry_schema(ws, registry_table=_TABLE)
+    assert len(calls) == 4
+    assert calls[:2] == calls[2:]
+
+
+def test_migration_rejects_malformed_table_before_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls))
+    with pytest.raises(ValueError):
+        migrate_registry_schema(MagicMock(), registry_table="bad table; DROP")
+    assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# Provisioning wires the migration for existing tables only
+# ---------------------------------------------------------------------------
+
+
+class _ProvisionFake(NamedTuple):
+    """Fake workspace plus the SQL it ran — one opaque fixture value."""
+    ws: MagicMock
+    calls: list[str]
+
+
+def _provision_ws(monkeypatch: pytest.MonkeyPatch, *, exists: bool) -> _ProvisionFake:
+    calls: list[str] = []
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls))
+    ws = MagicMock()
+    ws.tables.exists.return_value = MagicMock(table_exists=exists)
+    ws.grants.get_effective.return_value = MagicMock(privilege_assignments=[])
+    return _ProvisionFake(ws, calls)
+
+
+def test_provision_migrates_an_existing_agents_table_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    ws, calls = _provision_ws(monkeypatch, exists=True)
+    provision_registry(ws, tables=_TABLES, sp_client_id=None)
+    alters = [s for s in calls if s.startswith("ALTER TABLE")]
+    updates = [s for s in calls if s.startswith("UPDATE")]
+    assert len(alters) == 1 and _TABLE in alters[0]
+    assert len(updates) == 1 and _TABLE in updates[0]
+    assert not any("agent_tools" in s for s in alters + updates)
+
+
+def test_provision_of_new_tables_needs_no_alter(monkeypatch: pytest.MonkeyPatch) -> None:
+    ws, calls = _provision_ws(monkeypatch, exists=False)
+    provision_registry(ws, tables=_TABLES, sp_client_id=None)
+    assert not any(s.startswith(("ALTER", "UPDATE")) for s in calls)
+
+
+def test_provision_wraps_a_migration_failure_as_a_step_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(_ws, sql, warehouse_id=None, **_kw):
+        if sql.lstrip().startswith(("ALTER", "UPDATE")):
+            raise RuntimeError("PERMISSION_DENIED")
+        return []
+
+    ws, _ = _provision_ws(monkeypatch, exists=True)
+    monkeypatch.setattr("apx_agent._sql.run_sql", _boom)
+    with pytest.raises(RegistryStepError) as exc:
+        provision_registry(ws, tables=_TABLES, sp_client_id=None)
+    assert exc.value.step == "migrate the table"
+    assert "MODIFY" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# Allowed-value validation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", sorted(RUNTIME_TARGETS))
+def test_runtime_target_accepts_allowed_values(value: str) -> None:
+    assert validate_runtime_target(value) == value
+
+
+@pytest.mark.parametrize("bad", ["apps", "APP", "model_serving", "serving", "", "pods"])
+def test_runtime_target_rejects_other_values(bad: str) -> None:
+    with pytest.raises(ValueError, match="runtime_target"):
+        validate_runtime_target(bad)
+
+
+@pytest.mark.parametrize("value", sorted(STAGES))
+def test_stage_accepts_allowed_values(value: str) -> None:
+    assert validate_stage(value) == value
+
+
+@pytest.mark.parametrize("bad", ["production", "PREVIEW", "preview ", "", "canary", "deleted"])
+def test_stage_rejects_other_values(bad: str) -> None:
+    with pytest.raises(ValueError, match="stage"):
+        validate_stage(bad)
+
+
+def test_endpoint_type_maps_to_a_validated_runtime_target() -> None:
+    assert runtime_target_for_endpoint_type("apps") == "app"
+    assert runtime_target_for_endpoint_type("model-serving") == "model-serving"
+    with pytest.raises(ValueError, match="runtime_target"):
+        runtime_target_for_endpoint_type("pods")
+
+
+# ---------------------------------------------------------------------------
+# The publish writer records ledger values and migrates first
+# ---------------------------------------------------------------------------
+
+
+def _patch_sql(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls))
+    monkeypatch.setattr("apx_agent._data_governance.run_sql", _capture([]))
+
+
+def test_publish_migrates_before_the_merge_and_records_ledger_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    publish_to_registry(
+        name="fresh", description="x",
+        ws=_ws_as("alice@example.com"), registry_table=_TABLE,
+    )
+    alter_i = next(i for i, s in enumerate(calls) if s.startswith("ALTER TABLE"))
+    merge_i = next(i for i, s in enumerate(calls) if s.startswith("MERGE INTO"))
+    assert alter_i < merge_i
+    merge = calls[merge_i]
+    assert "'app' AS runtime_target" in merge
+    assert "'prod' AS stage" in merge
+    assert "'alice@example.com' AS owner" in merge
+    # A re-publish must not clobber lifecycle values set by other writers.
+    assert "stage = COALESCE(target.stage, src.stage)" in merge
+    assert "owner = COALESCE(target.owner, src.owner)" in merge
+
+
+def test_publish_maps_model_serving_to_its_runtime_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    publish_to_registry(
+        name="ep", description="x", endpoint_type="model-serving",
+        ws=_ws_as("alice@example.com"), registry_table=_TABLE,
+    )
+    merge = next(s for s in calls if s.startswith("MERGE INTO"))
+    assert "'model-serving' AS runtime_target" in merge
+
+
+def test_publish_rejects_an_unknown_endpoint_type_before_any_sql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    with pytest.raises(ValueError, match="runtime_target"):
+        publish_to_registry(
+            name="x", description="x", endpoint_type="pods",
+            ws=_ws_as("alice@example.com"), registry_table=_TABLE,
+        )
+    assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# Readers tolerate tables that have not been migrated yet
+# ---------------------------------------------------------------------------
+
+
+def test_list_reads_the_ledger_columns_on_a_migrated_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"agent_id": "a", "name": "n", "runtime_target": "app", "stage": "prod", "card_json": "{}"}
+    calls: list[str] = []
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls, {f"FROM {_TABLE}": [row]}))
+    rows = list_registry_agents(registry_table=_TABLE, ws=MagicMock())
+    assert rows == [row]
+    for col in LEDGER_COLUMN_NAMES:
+        assert col in calls[0]
+
+
+def test_list_falls_back_to_base_columns_on_an_unmigrated_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"agent_id": "a", "name": "n", "endpoint_type": "apps"}
+    seen: list[str] = []
+
+    def _fake(_ws, sql, warehouse_id=None, **_kw):
+        seen.append(sql)
+        if "runtime_target" in sql:
+            raise RuntimeError("[UNRESOLVED_COLUMN.WITH_SUGGESTION] `runtime_target` cannot be resolved")
+        return [row]
+
+    monkeypatch.setattr("apx_agent._sql.run_sql", _fake)
+    rows = list_registry_agents(registry_table=_TABLE, ws=MagicMock())
+    assert rows == [row]
+    assert len(seen) == 2
+    assert "runtime_target" not in seen[1]
+
+
+def test_list_returns_empty_when_the_table_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        MagicMock(side_effect=RuntimeError("TABLE_OR_VIEW_NOT_FOUND")),
+    )
+    assert list_registry_agents(registry_table=_TABLE, ws=MagicMock()) == []
+
+
+def test_list_returns_empty_when_the_table_vanishes_between_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        MagicMock(side_effect=RuntimeError("UNRESOLVED_COLUMN; TABLE_OR_VIEW_NOT_FOUND")),
+    )
+    assert list_registry_agents(registry_table=_TABLE, ws=MagicMock()) == []
+
+
+def test_list_raises_on_real_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        MagicMock(side_effect=RuntimeError("PERMISSION_DENIED")),
+    )
+    with pytest.raises(RuntimeError, match="agent registry c.apx.agent_registry"):
+        list_registry_agents(registry_table=_TABLE, ws=MagicMock())

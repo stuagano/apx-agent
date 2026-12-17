@@ -149,7 +149,7 @@ def provision_registry(
     Every grant that still fails is reported together.
     """
     from . import _sql
-    from ._publish import _REGISTRY_DDL, _TOOLS_DDL
+    from ._publish import _REGISTRY_DDL, _TOOLS_DDL, migrate_registry_schema
 
     # Reject a malformed table name or SP id before any SQL runs. ``grants=False``
     # keeps that check and then drops the statements so nothing is read or granted.
@@ -162,7 +162,8 @@ def provision_registry(
     for table, ddl, wanted in plans:
         schema = table.rsplit(".", 1)[0]
         try:
-            if not ws.tables.exists(full_name=table).table_exists:
+            existed = ws.tables.exists(full_name=table).table_exists
+            if not existed:
                 _sql.run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema}", warehouse_id=warehouse_id)
                 _sql.run_sql(ws, ddl.format(table=table), warehouse_id=warehouse_id)
         except Exception as e:
@@ -172,6 +173,18 @@ def provision_registry(
                      "(or CREATE TABLE on the schema), or set registry_table and tools_table "
                      "in [tool.apx.deploy] to a schema you can write"),
             ) from e
+        if existed and table == tables.agents:
+            # Tables created before #1436 lack the routing-ledger columns; add
+            # them here (idempotent) so every deploy brings the schema current.
+            try:
+                migrate_registry_schema(ws, registry_table=table, warehouse_id=warehouse_id)
+            except Exception as e:
+                raise RegistryStepError(
+                    step="migrate the table", table=table, cause=e,
+                    fix=(f"the deployer needs MODIFY on {table} to add the routing-ledger "
+                         "columns, or the table owner can run the ALTER from "
+                         "docs/running/agent-registry.md"),
+                ) from e
         for grant in wanted:
             try:
                 missing = grant.privileges - _held(ws, grant)

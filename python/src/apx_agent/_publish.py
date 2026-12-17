@@ -285,22 +285,115 @@ def publish_genie_space_to_supervisor(
 # UC Delta agent registry
 # ---------------------------------------------------------------------------
 
-_REGISTRY_DDL = """
-CREATE TABLE IF NOT EXISTS {table} (
-  agent_id      STRING  COMMENT 'Stable key: name + workspace host',
-  name          STRING  COMMENT 'Serving endpoint / app name',
-  display_name  STRING,
-  description   STRING,
-  endpoint_url  STRING,
-  endpoint_type STRING  COMMENT 'apps or model-serving',
-  workspace_host STRING,
-  supervisor_agent_id STRING COMMENT 'Supervisor Agent ID if registered',
-  published_by  STRING,
-  published_at  DOUBLE,
-  updated_at    DOUBLE
-) USING DELTA
-  COMMENT 'apx-agent org registry — all published agents in this workspace'
+# Routing-ledger value sets (#1436). Writers validate against these before
+# recording a row so orchestrators can rely on a closed vocabulary.
+RUNTIME_TARGETS = frozenset({"app", "sandbox", "model-serving"})
+STAGES = frozenset({"preview", "prod", "retired"})
+
+
+def validate_runtime_target(value: str) -> str:
+    """Return *value* when it is an allowed ``runtime_target``, else ``ValueError``."""
+    if value not in RUNTIME_TARGETS:
+        raise ValueError(f"runtime_target must be one of {sorted(RUNTIME_TARGETS)}, got {value!r}")
+    return value
+
+
+def validate_stage(value: str) -> str:
+    """Return *value* when it is an allowed ``stage``, else ``ValueError``."""
+    if value not in STAGES:
+        raise ValueError(f"stage must be one of {sorted(STAGES)}, got {value!r}")
+    return value
+
+
+_RUNTIME_TARGET_BY_ENDPOINT_TYPE = {"apps": "app", "model-serving": "model-serving"}
+
+
+def runtime_target_for_endpoint_type(endpoint_type: str) -> str:
+    """Map the legacy ``endpoint_type`` to a validated ``runtime_target``."""
+    return validate_runtime_target(
+        _RUNTIME_TARGET_BY_ENDPOINT_TYPE.get(endpoint_type, endpoint_type)
+    )
+
+
+_REGISTRY_BASE_COLUMNS = (
+    "agent_id      STRING  COMMENT 'Stable key: name + workspace host'",
+    "name          STRING  COMMENT 'Serving endpoint / app name'",
+    "display_name  STRING",
+    "description   STRING",
+    "endpoint_url  STRING",
+    "endpoint_type STRING  COMMENT 'apps or model-serving'",
+    "workspace_host STRING",
+    "supervisor_agent_id STRING COMMENT 'Supervisor Agent ID if registered'",
+    "published_by  STRING",
+    "published_at  DOUBLE",
+    "updated_at    DOUBLE",
+)
+
+# The routing-ledger columns (#1436): where the agent runs, which stage it is
+# in, who owns it, which identity it runs as, what version it is, when it
+# expires, and its A2A card. All nullable so pre-migration rows stay valid;
+# see docs/running/agent-registry.md.
+REGISTRY_LEDGER_COLUMNS = (
+    "runtime_target STRING COMMENT 'Where the agent runs: app, sandbox, or model-serving'",
+    "stage         STRING COMMENT 'Lifecycle stage: preview, prod, or retired'",
+    "owner         STRING COMMENT 'Principal that owns this registration'",
+    "run_as        STRING COMMENT 'Identity the agent runs as'",
+    "version       STRING COMMENT 'Deployed agent version'",
+    "git_sha       STRING COMMENT 'Commit the deployment was built from'",
+    "sandbox_name  STRING COMMENT 'Sandbox name when runtime_target is sandbox'",
+    "expires_at    DOUBLE COMMENT 'Epoch seconds after which the row expires; NULL = never'",
+    "status        STRING COMMENT 'Last reported runtime status'",
+    "last_seen     DOUBLE COMMENT 'Epoch seconds the agent was last seen'",
+    "card_json     STRING COMMENT 'A2A agent card as serialized JSON'",
+)
+
+_REGISTRY_DDL = (
+    "CREATE TABLE IF NOT EXISTS {table} (\n  "
+    + ",\n  ".join(_REGISTRY_BASE_COLUMNS + REGISTRY_LEDGER_COLUMNS)
+    + "\n) USING DELTA\n"
+    "  COMMENT 'apx-agent org registry — all published agents in this workspace'\n"
+)
+
+# Idempotent migration for tables created before the ledger columns existed:
+# ADD COLUMNS IF NOT EXISTS is a no-op once they are present, and the backfill
+# only fills NULLs, so both statements are safe to re-run.
+_REGISTRY_MIGRATION_ALTER = (
+    "ALTER TABLE {table} ADD COLUMNS IF NOT EXISTS (\n  "
+    + ",\n  ".join(REGISTRY_LEDGER_COLUMNS)
+    + "\n)"
+)
+
+_REGISTRY_MIGRATION_BACKFILL = """
+UPDATE {table} SET
+  runtime_target = CASE endpoint_type
+    WHEN 'apps' THEN 'app'
+    WHEN 'model-serving' THEN 'model-serving'
+    ELSE runtime_target END,
+  owner = COALESCE(owner, published_by),
+  stage = COALESCE(stage, 'prod')
+WHERE runtime_target IS NULL OR owner IS NULL OR stage IS NULL
 """
+
+
+def migrate_registry_schema(
+    ws: "WorkspaceClient",
+    *,
+    registry_table: str,
+    warehouse_id: str | None = None,
+) -> None:
+    """Bring an existing registry table up to the routing-ledger schema (#1436).
+
+    Idempotent: adds the ledger columns when missing, then backfills
+    ``runtime_target`` from ``endpoint_type``, ``owner`` from ``published_by``
+    and ``stage='prod'`` on rows that predate the columns. Rows written by
+    newer writers keep their values (the backfill only touches NULLs).
+    """
+    from ._sql import run_sql
+    from ._memory import validate_table_name as _validate_table_name
+
+    _validate_table_name(registry_table)
+    run_sql(ws, _REGISTRY_MIGRATION_ALTER.format(table=registry_table), warehouse_id=warehouse_id)
+    run_sql(ws, _REGISTRY_MIGRATION_BACKFILL.format(table=registry_table), warehouse_id=warehouse_id)
 
 _REGISTRY_MERGE = """
 MERGE INTO {table} AS target
@@ -315,7 +408,10 @@ USING (SELECT
   {supervisor_agent_id} AS supervisor_agent_id,
   {published_by} AS published_by,
   {published_at} AS published_at,
-  {updated_at}  AS updated_at
+  {updated_at}  AS updated_at,
+  {runtime_target} AS runtime_target,
+  {stage}       AS stage,
+  {owner}       AS owner
 ) AS src ON target.agent_id = src.agent_id
 WHEN MATCHED THEN UPDATE SET
   name = src.name,
@@ -326,14 +422,19 @@ WHEN MATCHED THEN UPDATE SET
   workspace_host = src.workspace_host,
   supervisor_agent_id = COALESCE(src.supervisor_agent_id, target.supervisor_agent_id),
   published_by = src.published_by,
-  updated_at = src.updated_at
+  updated_at = src.updated_at,
+  runtime_target = src.runtime_target,
+  stage = COALESCE(target.stage, src.stage),
+  owner = COALESCE(target.owner, src.owner)
 WHEN NOT MATCHED THEN INSERT (
   agent_id, name, display_name, description, endpoint_url, endpoint_type,
-  workspace_host, supervisor_agent_id, published_by, published_at, updated_at
+  workspace_host, supervisor_agent_id, published_by, published_at, updated_at,
+  runtime_target, stage, owner
 ) VALUES (
   src.agent_id, src.name, src.display_name, src.description, src.endpoint_url,
   src.endpoint_type, src.workspace_host, src.supervisor_agent_id,
-  src.published_by, src.published_at, src.updated_at
+  src.published_by, src.published_at, src.updated_at,
+  src.runtime_target, src.stage, src.owner
 )
 """
 
@@ -445,6 +546,11 @@ def publish_to_registry(
     from ._memory import validate_table_name as _validate_table_name
 
     _validate_table_name(registry_table)
+    # Validate the deployment type before any SQL runs: the MERGE records the
+    # mapped routing-ledger value (#1436), so an unmappable type is rejected.
+    # This writer handles production app / model-serving publishes; sandbox and
+    # preview writers are #1437/#1438.
+    runtime_target = runtime_target_for_endpoint_type(endpoint_type)
     ws = _ensure_ws(ws)
 
     host = getattr(getattr(ws, "config", None), "host", None) or ""
@@ -461,6 +567,9 @@ def publish_to_registry(
 
     try:
         run_sql(ws, _REGISTRY_DDL.format(table=registry_table), warehouse_id=warehouse_id)
+        # CREATE TABLE IF NOT EXISTS leaves a pre-#1436 table untouched, so add
+        # the ledger columns before the MERGE below references them (idempotent).
+        migrate_registry_schema(ws, registry_table=registry_table, warehouse_id=warehouse_id)
     except Exception as e:
         logger.warning("Could not create registry table %s: %s", registry_table, e)
         raise
@@ -492,6 +601,9 @@ def publish_to_registry(
             published_by=_q(published_by),
             published_at=str(now),
             updated_at=str(now),
+            runtime_target=_q(runtime_target),
+            stage=_q("prod"),
+            owner=_q(published_by),
         ),
         warehouse_id=warehouse_id,
     )
@@ -940,6 +1052,16 @@ def find_registry_dependents(
     return dependents
 
 
+_REGISTRY_LIST_BASE_COLUMNS = (
+    "agent_id", "name", "display_name", "description", "endpoint_url",
+    "endpoint_type", "workspace_host", "published_by", "updated_at",
+)
+
+_REGISTRY_LIST_LEDGER_COLUMNS = tuple(
+    col.split()[0] for col in REGISTRY_LEDGER_COLUMNS
+)
+
+
 def list_registry_agents(
     *,
     registry_table: str,
@@ -950,7 +1072,9 @@ def list_registry_agents(
 
     Reads all rows from ``registry_table`` and returns them as dicts.
     If the table doesn't exist (registry never created), returns an empty
-    list with a clear log message.
+    list with a clear log message. A table not yet migrated to the
+    routing-ledger schema (#1436) is read with the pre-migration column set,
+    so readers keep working before and after the migration.
 
     Args:
         registry_table: Fully-qualified UC table, e.g. ``<catalog>.apx.agent_registry``.
@@ -959,7 +1083,10 @@ def list_registry_agents(
 
     Returns:
         List of agent row dicts with agent_id, name, display_name, description,
-        endpoint_url, endpoint_type, workspace_host, published_by, updated_at.
+        endpoint_url, endpoint_type, workspace_host, published_by, updated_at —
+        plus the routing-ledger columns (runtime_target, stage, owner, run_as,
+        version, git_sha, sandbox_name, expires_at, status, last_seen,
+        card_json) when the table has been migrated.
     """
     from ._sql import run_sql
     from ._memory import validate_table_name as _validate_table_name
@@ -968,18 +1095,33 @@ def list_registry_agents(
     ws = _ensure_ws(ws)
 
     try:
-        rows: list[dict[str, Any]] = []
-        for row in run_sql(
-            ws,
-            (
-                "SELECT agent_id, name, display_name, description, endpoint_url, "
-                "endpoint_type, workspace_host, published_by, updated_at "
-                f"FROM {registry_table}"
-            ),
-            warehouse_id=warehouse_id,
-        ):
-            rows.append(row)
-        return rows
+        try:
+            rows = run_sql(
+                ws,
+                (
+                    "SELECT " + ", ".join(
+                        _REGISTRY_LIST_BASE_COLUMNS + _REGISTRY_LIST_LEDGER_COLUMNS
+                    ) + f" FROM {registry_table}"
+                ),
+                warehouse_id=warehouse_id,
+            )
+        except Exception as e:
+            if "UNRESOLVED_COLUMN" not in str(e):
+                raise
+            # Pre-migration table without the ledger columns: read the base set.
+            logger.info(
+                "Registry table %s predates the routing-ledger columns; reading base columns",
+                registry_table,
+            )
+            rows = run_sql(
+                ws,
+                (
+                    "SELECT " + ", ".join(_REGISTRY_LIST_BASE_COLUMNS)
+                    + f" FROM {registry_table}"
+                ),
+                warehouse_id=warehouse_id,
+            )
+        return list(rows)
     except Exception as e:
         # Table doesn't exist (registry never created) — return empty list with log.
         if "TABLE_OR_VIEW_NOT_FOUND" in str(e):
