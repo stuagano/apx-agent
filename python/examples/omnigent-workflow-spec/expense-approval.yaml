@@ -1,0 +1,104 @@
+# Expense-approval workflow — declarative workflow spec v1.
+#
+# Dry-run (offline; no workspace or endpoint calls):
+#   apx-agent workflow validate python/examples/omnigent-workflow-spec/expense-approval.yaml
+#   apx-agent workflow compile  python/examples/omnigent-workflow-spec/expense-approval.yaml
+#
+# The compile output (payload + unsupported-field report) is checked in as
+# expense-approval.compiled.json; a test keeps them in sync.
+spec_version: 1
+name: expense-approval
+description: |
+  Reimburse one employee's recorded expenses. The fetched rows are
+  summarized and checked against the spend policy, and a human approves the
+  reimbursement before anything is posted; a denial cancels the run.
+
+identity:
+  mode: session_owner
+
+inputs:
+  type: object
+  required: [employee]
+  properties:
+    employee:
+      type: string
+      description: The employee whose expenses are reimbursed.
+
+outputs:
+  type: object
+  required: [reimbursement]
+  properties:
+    reimbursement:
+      type: object
+      required: [receipt_id, status]
+      properties:
+        receipt_id: {type: string}
+        status: {type: string, enum: [posted, refused]}
+
+tools:
+  expenses-by-employee:
+    kind: uc_function
+    name: <catalog>.<schema>.expenses_by_employee
+    description: Returns the employee's recorded expense rows.
+  spend-policy:
+    kind: genie_space
+    space_id: <genie-space-id>
+    description: Answers questions about the spend policy (limits, allowed categories).
+
+policies:
+  reimbursement-needs-approval:
+    effect: ask
+    steps: [post_reimbursement]
+    reason: Posting a reimbursement moves money; a human approves each one.
+
+steps:
+  - id: fetch_expenses
+    name: Fetch expenses
+    tools: [expenses-by-employee]
+    goal: |
+      Call the `expenses-by-employee` UC function for the employee named in
+      the run's inputs and return the raw expense rows unchanged.
+    output:
+      type: array
+      items:
+        type: object
+        required: [id, amount, currency, category]
+        properties:
+          id: {type: string}
+          amount: {type: number}
+          currency: {type: string}
+          category: {type: string}
+
+  - id: summarize
+    name: Summarize expenses
+    depends_on: [fetch_expenses]
+    tools: [spend-policy]
+    goal: |
+      Total the fetched rows and group them by category. Check the total
+      against the spend policy through the `spend-policy` Genie space and
+      quote the policy line that applies.
+    output:
+      type: object
+      required: [total, currency, count]
+      properties:
+        total: {type: number}
+        currency: {type: string}
+        count: {type: integer}
+
+  - id: post_reimbursement
+    name: Post reimbursement
+    depends_on: [summarize]
+    gate:
+      decisions: [approve, deny]
+      approvers: [role:manager, role:finance-reviewer]
+      reason: Posting a reimbursement moves money; a human approves each one.
+    goal: |
+      Post the reimbursement for the summarized total. Run only after the
+      approval gate grants the post; a denial cancels the run and nothing is
+      posted.
+    output:
+      type: object
+      required: [receipt_id, status]
+      properties:
+        receipt_id: {type: string}
+        status: {type: string, enum: [posted, refused]}

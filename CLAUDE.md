@@ -73,9 +73,10 @@ cli.py; the heavy lifting lives in helper modules under
 
 | Task | Open first |
 | --- | --- |
-| Find a CLI command | `cli.py` — grep `def <name>`; groups: `agents`, `traces`, `eval`, `uc`, `preview`, `supervisor`, `handoff`, `fleet`, `label`, `releases`, `canary`, `governance`, `memory`, `examples`, `mcp`, `resources` |
+| Find a CLI command | `cli.py` — grep `def <name>`; groups: `agents`, `traces`, `eval`, `uc`, `preview`, `supervisor`, `handoff`, `fleet`, `label`, `releases`, `canary`, `governance`, `memory`, `examples`, `mcp`, `resources`, `workflow` |
 | Agent construction / wiring | `_agents.py`, `_wiring.py` (`setup_agent`), `_runtime_targets.py` (`compile_agent`), `_models.py`; tests `test_agents*.py`, `test_wiring.py` |
 | Declared resources | `_resources.py`, `_agent_toml.py`; tests `test_resources.py`, `test_agent_toml.py` |
+| Workflow spec / Omnigent plan compiler | `_workflow_spec.py`, `schemas/workflow_spec_v1.schema.json`; `workflow` group in cli.py; `docs/design/workflow-spec.md`; tests `test_workflow_spec.py`; example `python/examples/omnigent-workflow-spec/` |
 | Runtime targets | `docs/running/runtime-targets.md`, `_runtime_targets.py` |
 | Deploy / releases | `agents deploy`, `_deploy_from_yaml` in cli.py; `_agentbricks_deploy.py`, `_apps_api_deploy.py`, `_deploy_state.py`; tests `test_*deploy*.py` |
 | Doctor / diagnostics | `doctor`, `agents doctor`, `mcp doctor` in cli.py; `_doctor.py`, `_doctor_durable.py`; tests `test_doctor*.py` |
