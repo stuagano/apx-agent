@@ -46,6 +46,7 @@
 
 - [multi-agent/overview.md](multi-agent/overview.md) — local vs remote sub-agents, durable execution, deploy boundaries
 - [multi-agent/a2a.md](multi-agent/a2a.md) — A2A discovery and app-to-app auth
+- [running/agent-registry.md](running/agent-registry.md) — the UC agent registry table: routing-ledger columns, allowed values, and the idempotent schema migration
 
 ## Sessions and memory
 
