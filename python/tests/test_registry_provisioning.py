@@ -126,6 +126,12 @@ def _provision_ws(monkeypatch, *, exists: bool, held=None, fail_on: tuple[str, .
     return ws, ran
 
 
+def _grants(ran: list[str]) -> list[str]:
+    """GRANT statements among the SQL run; the idempotent schema migration
+    (ALTER/UPDATE, #1436) rides along on redeploys and is filtered out here."""
+    return [s for s in ran if s.startswith("GRANT")]
+
+
 def test_new_tables_are_created_and_fully_granted(monkeypatch):
     ws, ran = _provision_ws(monkeypatch, exists=False)
     provision_registry(ws, tables=_TABLES, sp_client_id="sp-1")
@@ -146,14 +152,14 @@ def test_redeploy_with_every_privilege_held_issues_no_grants(monkeypatch):
     """A non-owner redeploy must not re-send GRANTs it can't issue."""
     ws, ran = _provision_ws(monkeypatch, exists=True, held=_ALL_HELD, fail_on=("GRANT",))
     provision_registry(ws, tables=_TABLES, sp_client_id="sp-1")
-    assert ran == []
+    assert _grants(ran) == []
 
 
 def test_only_the_missing_privilege_is_granted(monkeypatch):
     held = {**_ALL_HELD, ("TABLE", "c.apx.agent_registry", "sp-1"): {"SELECT"}}
     ws, ran = _provision_ws(monkeypatch, exists=True, held=held)
     provision_registry(ws, tables=_TABLES, sp_client_id="sp-1")
-    assert ran == ["GRANT MODIFY ON TABLE c.apx.agent_registry TO `sp-1`"]
+    assert _grants(ran) == ["GRANT MODIFY ON TABLE c.apx.agent_registry TO `sp-1`"]
 
 
 def test_missing_use_catalog_is_granted_alone(monkeypatch):
@@ -161,7 +167,7 @@ def test_missing_use_catalog_is_granted_alone(monkeypatch):
     held = {k: v for k, v in _ALL_HELD.items() if k[0] != "CATALOG"}
     ws, ran = _provision_ws(monkeypatch, exists=True, held=held)
     provision_registry(ws, tables=_TABLES, sp_client_id="sp-1")
-    assert set(ran) == {
+    assert set(_grants(ran)) == {
         "GRANT USE CATALOG ON CATALOG c TO `account users`",
         "GRANT USE CATALOG ON CATALOG c TO `sp-1`",
     }
@@ -171,7 +177,7 @@ def test_reader_grant_missing_after_a_failed_first_deploy_is_retried(monkeypatch
     held = {k: v for k, v in _ALL_HELD.items() if k != ("TABLE", "c.apx.agent_registry", "account users")}
     ws, ran = _provision_ws(monkeypatch, exists=True, held=held)
     provision_registry(ws, tables=_TABLES, sp_client_id="sp-1")
-    assert ran == ["GRANT SELECT ON TABLE c.apx.agent_registry TO `account users`"]
+    assert _grants(ran) == ["GRANT SELECT ON TABLE c.apx.agent_registry TO `account users`"]
 
 
 def test_all_failed_grants_are_reported_in_one_error(monkeypatch):
@@ -362,7 +368,7 @@ def test_record_skips_grants_show_grants_already_holds(monkeypatch):
     assert n == 1
     assert wrote == ["c.apx.agent_registry", "c.apx.agent_tools"]
     assert ws.grants.get_effective.called
-    assert ran == []
+    assert _grants(ran) == []
     assert not any("access not granted" in line for line in logs)
 
 
