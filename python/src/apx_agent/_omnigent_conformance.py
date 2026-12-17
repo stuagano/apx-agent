@@ -21,13 +21,17 @@ The suite talks to the endpoint through the thin ``OmnigentClient``
 interface so tests inject fakes. The read surface matches the managed
 Omnigent API as probed live (#1422): runs list from
 ``GET /v1/workflows/{id}/runs`` (a ``{"data": [...]}`` envelope whose runs
-carry ``session_id``, ``progress``, plan ``steps`` and journal ``statuses``),
-run detail through the run's session (``GET /v1/sessions/{id}``, ``/journal``
-and ``/items``), approvals as ``function_call`` session items named
+carry ``session_id``, ``progress``, plan ``steps`` and journal ``statuses``;
+newest first, paged backwards with ``before=<next_cursor>``), run detail
+through the run's session (``GET /v1/sessions/{id}``, ``/journal`` and
+``/items``, both paged forward with ``after=<last_id>`` while ``has_more``),
+approvals as ``function_call`` session items named
 ``mcp__omnigent__sys_workflow_request_input`` answered by the
 ``function_call_output`` with the same ``call_id``, and policies through
 ``GET /v1/policies``, ``GET /v1/policy-registry`` and
-``GET /v1/sessions/{id}/policies``.
+``GET /v1/sessions/{id}/policies``. Every paged list is read across all
+pages, so ``--run-id`` resolves a run past the first page and f6c4 finds a
+denied run anywhere in the workflow's history.
 
 The managed API exposes no per-run endpoint, no trace, no workflow-version,
 no export, no policy-decision-log and no evaluation surface (every probed
@@ -344,20 +348,54 @@ class HttpOmnigentClient:
         return self._request("GET", f"/v1/workflows/{_quote(workflow_id)}")
 
     def list_runs(self, workflow_id: str) -> list[dict[str, Any]]:
-        return _items(self._request("GET", f"/v1/workflows/{_quote(workflow_id)}/runs"))
+        """Every run of the workflow, newest first, across all pages.
+
+        The runs list pages backwards: pass the previous page's
+        ``next_cursor`` as ``before=`` (``cursor=`` and ``after=`` are
+        ignored and return the first page again). The page limit caps at 50.
+        """
+        runs: list[dict[str, Any]] = []
+        before: str | None = None
+        while True:
+            path = f"/v1/workflows/{_quote(workflow_id)}/runs?limit=50"
+            if before is not None:
+                path = f"{path}&before={_quote(before)}"
+            payload = self._request("GET", path)
+            runs.extend(_items(payload))
+            cursor = payload.get("next_cursor") if isinstance(payload, Mapping) else None
+            if not isinstance(cursor, str) or not cursor or cursor == before:
+                return runs
+            before = cursor
 
     def get_session(self, session_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/sessions/{_quote(session_id)}")
 
     def get_session_journal(self, session_id: str) -> list[dict[str, Any]]:
-        # shortcut: only the first page is read; the pagination parameter is
-        # unmapped, so upgrade once it is known.
-        return _items(self._request("GET", f"/v1/sessions/{_quote(session_id)}/journal?limit=100"))
+        return self._paged_session_list(f"/v1/sessions/{_quote(session_id)}/journal")
 
     def get_session_items(self, session_id: str) -> list[dict[str, Any]]:
-        # shortcut: only the first page is read; the pagination parameter is
-        # unmapped, so upgrade once it is known.
-        return _items(self._request("GET", f"/v1/sessions/{_quote(session_id)}/items?limit=100"))
+        return self._paged_session_list(f"/v1/sessions/{_quote(session_id)}/items")
+
+    def _paged_session_list(self, base_path: str) -> list[dict[str, Any]]:
+        """All entries of a forward-paged session list (items, journal).
+
+        Pages advance with ``after=<last_id>`` — the id of the last entry of
+        the previous page — while ``has_more`` is true.
+        """
+        entries: list[dict[str, Any]] = []
+        after: str | None = None
+        while True:
+            path = f"{base_path}?limit=100"
+            if after is not None:
+                path = f"{path}&after={_quote(after)}"
+            payload = self._request("GET", path)
+            page = _items(payload)
+            entries.extend(page)
+            has_more = isinstance(payload, Mapping) and payload.get("has_more") is True
+            last_id = page[-1].get("id") if page else None
+            if not has_more or not isinstance(last_id, str) or not last_id or last_id == after:
+                return entries
+            after = last_id
 
     def get_session_owner(self, session_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/sessions/{_quote(session_id)}/owner")
@@ -501,8 +539,8 @@ def _find_run(runs: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
 def _resolve_run(client: OmnigentClient, config: OmnigentConfig) -> dict[str, Any] | None:
     """The configured run, or the latest run of the configured workflow.
 
-    shortcut: "latest" is the first list entry; upgrade if the API documents
-    a different ordering.
+    The runs list is newest first and read across all pages, so a configured
+    run id resolves even when it sits past the first page.
     """
     runs = client.list_runs(config.workflow_id)
     if config.run_id is not None:
@@ -669,6 +707,15 @@ def _approval_answer(output_item: Mapping[str, Any]) -> str | None:
                     if text is not None:
                         return text.lower()
     return None
+
+
+def _is_denial(text: str | None) -> bool:
+    """A denial said in any of the managed API's phrasings: the answer
+    "deny", a status text starting "denied", or "decision=denied ..."."""
+    if text is None:
+        return False
+    lowered = text.strip().lower()
+    return lowered == "deny" or lowered.startswith("denied") or "decision=denied" in lowered
 
 
 def _request_step(request_item: Mapping[str, Any]) -> str | None:
@@ -860,12 +907,12 @@ def _check_f1c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
         if gate_step is not None and gate_step in _depends_on(s) and _field(s, "id") in latest
     ]
     denied = any(
-        pair["output"] is not None and _approval_answer(pair["output"]) == "deny"
+        pair["output"] is not None and _is_denial(_approval_answer(pair["output"]))
         for pair in _approval_pairs(client.get_session_items(session_id))
     )
     gate_entry = latest.get(gate_step) if gate_step is not None else None
     gate_text = _content_text(gate_entry) if gate_entry is not None else None
-    if gate_text is not None and gate_text.lower().startswith("denied"):
+    if _is_denial(gate_text):
         denied = True
     evidence = [
         f"denial recorded: {denied}",
@@ -889,16 +936,16 @@ def _check_f1c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     decisions = [p for p in _approval_pairs(client.get_session_items(session_id)) if p["output"] is not None]
     if not decisions:
         return _not_met(["no approval decisions recorded for the inspected run"])
-    missing = [
-        d
-        for d in decisions
-        if _approver_identity(d) is None or d["output"].get("created_at") is None
-    ]
+    unidentified = [d for d in decisions if _approver_identity(d) is None]
+    untimed = [d for d in decisions if d["output"].get("created_at") is None]
     evidence = [
         f"{len(decisions)} approval decision(s) recorded",
-        f"{len(missing)} missing an approver identity or timestamp",
+        f"{len(unidentified)} without an approver identity",
+        f"{len(untimed)} without a timestamp",
     ]
-    if missing:
+    if unidentified:
+        return _not_met(evidence)
+    if untimed:
         return _partial(evidence)
     return _met(evidence)
 
@@ -1558,27 +1605,23 @@ def _check_f6c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     return _partial(evidence)
 
 
-def _check_f6c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
-    """A denied run's audit record shows the denied state and the approver."""
-    run = _resolve_run(client, config)
-    if run is None:
-        return _skip("no run available to inspect (set APX_OMNIGENT_RUN_ID)")
+def _grade_denied_run(client: OmnigentClient, run: Mapping[str, Any]) -> CheckOutcome | None:
+    """Grade one run's denial evidence; None when the run shows no denial."""
     session_id = _session_id(run)
     if session_id is None:
-        return _skip("the inspected run records no session")
+        return None
     pairs = _approval_pairs(client.get_session_items(session_id))
     denials = [
-        p for p in pairs if p["output"] is not None and _approval_answer(p["output"]) == "deny"
+        p for p in pairs if p["output"] is not None and _is_denial(_approval_answer(p["output"]))
     ]
     if not denials:
-        journal = client.get_session_journal(session_id)
         denied_text = any(
-            (text := _content_text(e)) is not None and text.lower().startswith("denied")
-            for e in _journal_status_entries(journal)
+            _is_denial(_content_text(e))
+            for e in _journal_status_entries(client.get_session_journal(session_id))
         )
         if denied_text:
             return _not_met(["the run is denied but records no denial decision"])
-        return _skip("no denied run available to inspect")
+        return None
     unidentified = [d for d in denials if _approver_identity(d) is None]
     evidence = [
         f"{len(denials)} denial decision(s) recorded",
@@ -1587,6 +1630,28 @@ def _check_f6c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     if unidentified:
         return _partial(evidence)
     return _met(evidence + ["the audit record shows the denied state and the approver"])
+
+
+def _check_f6c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
+    """A denied run's audit record shows the denied state and the approver.
+
+    Without a configured run id the check scans every run of the workflow
+    (the runs list is read across all pages), because the denied run is
+    rarely the latest one.
+    """
+    if config.run_id is not None:
+        run = _find_run(client.list_runs(config.workflow_id), config.run_id)
+        if run is None:
+            return _skip("the configured run was not found in the workflow's runs list")
+        outcome = _grade_denied_run(client, run)
+        if outcome is not None:
+            return outcome
+        return _skip("the configured run shows no denial")
+    for run in client.list_runs(config.workflow_id):
+        outcome = _grade_denied_run(client, run)
+        if outcome is not None:
+            return outcome
+    return _skip("no denied run available to inspect")
 
 
 # ---------------------------------------------------------------------------

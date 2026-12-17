@@ -28,8 +28,10 @@ from apx_agent._omnigent_conformance import (
     CheckResult,
     ConfigError,
     HttpOmnigentClient,
+    OmnigentClient,
     OmnigentConfig,
     Verdict,
+    _resolve_run,
     _rollup_f7c5,
     _to_result,
     config_from_env,
@@ -164,7 +166,7 @@ def _config(**overrides: Any) -> OmnigentConfig:
     return OmnigentConfig(**base)
 
 
-def _run_single(check_id: str, client: FakeOmnigentClient, config: OmnigentConfig | None = None) -> CheckResult:
+def _run_single(check_id: str, client: OmnigentClient, config: OmnigentConfig | None = None) -> CheckResult:
     """Run one check's runner directly, so queued fakes stay deterministic."""
     cfg = config if config is not None else _config()
     outcome = RUNNERS[check_id](client, cfg)
@@ -214,7 +216,11 @@ def _run_shape(**overrides: Any) -> dict[str, Any]:
 
 
 def _approval_items(
-    *, answered: bool = True, answer: str = "approve", with_identity: bool = False
+    *,
+    answered: bool = True,
+    answer: str = "approve",
+    with_identity: bool = False,
+    with_timestamp: bool = True,
 ) -> list[dict[str, Any]]:
     """Session items carrying one approval request (and, when answered, its
     matching ``function_call_output``)."""
@@ -232,13 +238,14 @@ def _approval_items(
             "id": "item_approval_out",
             "type": "function_call_output",
             "status": "completed",
-            "created_at": 1006,
             "call_id": "call_approval",
             "output": json.dumps([{
                 "type": "text",
                 "text": json.dumps({"answered": True, "answers": [{"question": "Approve?", "answer": answer}]}),
             }]),
         }
+        if with_timestamp:
+            output["created_at"] = 1006
         if with_identity:
             output["decided_by"] = "user@example.com"
         items.append(output)
@@ -318,8 +325,8 @@ def test_http_client_uses_the_probed_paths(monkeypatch: pytest.MonkeyPatch) -> N
         calls.append(f"{request.get_method()} {request.full_url}")
         path = request.full_url.split("/v1/", 1)[1]
         if path.startswith("workflows/wf_example/runs"):
-            return _Response({"object": "list", "data": [{"id": "run_example_1"}], "next_cursor": "c"})
-        if path.endswith("/journal?limit=100") or path.endswith("/items?limit=100"):
+            return _Response({"object": "list", "data": [{"id": "run_example_1"}], "next_cursor": None})
+        if path.startswith("sessions/sess_example/journal") or path.startswith("sessions/sess_example/items"):
             return _Response({"object": "list", "data": [{"id": "entry_1"}], "has_more": False})
         if path == "policies" or path == "policy-registry" or path.endswith("/policies"):
             return _Response({"object": "list", "data": []})
@@ -338,7 +345,7 @@ def test_http_client_uses_the_probed_paths(monkeypatch: pytest.MonkeyPatch) -> N
     assert client.list_policy_registry() == []
     assert client.get_session_policies("sess_example") == []
     assert calls == [
-        "GET https://omnigent.example.invalid/v1/workflows/wf_example/runs",
+        "GET https://omnigent.example.invalid/v1/workflows/wf_example/runs?limit=50",
         "GET https://omnigent.example.invalid/v1/sessions/sess_example/journal?limit=100",
         "GET https://omnigent.example.invalid/v1/sessions/sess_example/items?limit=100",
         "GET https://omnigent.example.invalid/v1/sessions/sess_example",
@@ -346,6 +353,136 @@ def test_http_client_uses_the_probed_paths(monkeypatch: pytest.MonkeyPatch) -> N
         "GET https://omnigent.example.invalid/v1/policies",
         "GET https://omnigent.example.invalid/v1/policy-registry",
         "GET https://omnigent.example.invalid/v1/sessions/sess_example/policies",
+    ]
+
+
+class _PayloadResponse:
+    def __init__(self, payload: Any) -> None:
+        self._payload = payload
+
+    def __enter__(self) -> _PayloadResponse:
+        return self
+
+    def __exit__(self, *args: Any) -> bool:
+        return False
+
+    def read(self) -> bytes:
+        return json.dumps(self._payload).encode("utf-8")
+
+
+def _http_client(
+    monkeypatch: pytest.MonkeyPatch, handler: Any, calls: list[str]
+) -> HttpOmnigentClient:
+    """An HttpOmnigentClient over a recording urlopen fake.
+
+    ``handler`` maps the request path (after ``/v1/``) to the payload to
+    return; it raises on any unexpected path. Requested paths are appended
+    to ``calls``.
+    """
+
+    def _fake_urlopen(request: Any, timeout: float = 0) -> _PayloadResponse:
+        path = request.full_url.split("/v1/", 1)[1]
+        calls.append(path)
+        return _PayloadResponse(handler(path))
+
+    monkeypatch.setattr("apx_agent._omnigent_conformance.urllib.request.urlopen", _fake_urlopen)
+    return HttpOmnigentClient("https://omnigent.example.invalid", "conformance-test-token")
+
+
+def _fill_item(n: int) -> dict[str, Any]:
+    """A filler session item, as on the probed multi-page session."""
+    return {
+        "id": f"item_example_fill_{n:03d}",
+        "type": "function_call",
+        "status": "completed",
+        "created_at": 1000 + n,
+        "name": "Bash",
+        "arguments": json.dumps({"command": "echo step"}),
+        "call_id": f"call_example_fill_{n:03d}",
+    }
+
+
+def test_list_runs_pages_backwards_with_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runs list pages backwards: ``before=<next_cursor>`` fetches the
+    next page until ``next_cursor`` is null (probed live)."""
+
+    def _handler(path: str) -> Any:
+        if path == "workflows/wf_example/runs?limit=50":
+            return {
+                "object": "list",
+                "data": [{"id": "run_example_1"}],
+                "next_cursor": "cursor_example_page1",
+            }
+        if path == "workflows/wf_example/runs?limit=50&before=cursor_example_page1":
+            return {"object": "list", "data": [{"id": "run_example_21"}], "next_cursor": None}
+        raise AssertionError(f"unexpected path {path}")
+
+    calls: list[str] = []
+    client = _http_client(monkeypatch, _handler, calls)
+    assert client.list_runs("wf_example") == [{"id": "run_example_1"}, {"id": "run_example_21"}]
+    assert calls == [
+        "workflows/wf_example/runs?limit=50",
+        "workflows/wf_example/runs?limit=50&before=cursor_example_page1",
+    ]
+
+
+def test_session_lists_page_forward_with_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session items and the journal page forward with ``after=<last_id>``
+    while ``has_more`` is true (probed live)."""
+
+    def _handler(path: str) -> Any:
+        if path == "sessions/sess_example/items?limit=100":
+            return {"object": "list", "data": [_fill_item(n) for n in range(100)], "has_more": True}
+        if path == "sessions/sess_example/items?limit=100&after=item_example_fill_099":
+            return {"object": "list", "data": [_fill_item(100)], "has_more": False}
+        if path == "sessions/sess_example/journal?limit=100":
+            return {
+                "object": "list",
+                "data": [_status_entry("intake", "done", n) for n in range(100)],
+                "has_more": True,
+            }
+        if path == "sessions/sess_example/journal?limit=100&after=entry_intake_99":
+            return {"object": "list", "data": [_status_entry("intake", "done", 100)], "has_more": False}
+        raise AssertionError(f"unexpected path {path}")
+
+    calls: list[str] = []
+    client = _http_client(monkeypatch, _handler, calls)
+    items = client.get_session_items("sess_example")
+    journal = client.get_session_journal("sess_example")
+    assert len(items) == 101
+    assert len(journal) == 101
+    assert calls == [
+        "sessions/sess_example/items?limit=100",
+        "sessions/sess_example/items?limit=100&after=item_example_fill_099",
+        "sessions/sess_example/journal?limit=100",
+        "sessions/sess_example/journal?limit=100&after=entry_intake_99",
+    ]
+
+
+def test_run_id_resolves_a_run_past_the_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _handler(path: str) -> Any:
+        if path == "workflows/wf_example/runs?limit=50":
+            return {
+                "object": "list",
+                "data": [_run_shape()],
+                "next_cursor": "cursor_example_page1",
+            }
+        if path == "workflows/wf_example/runs?limit=50&before=cursor_example_page1":
+            return {
+                "object": "list",
+                "data": [_run_shape(id="run_example_31", session_id="sess_example_31")],
+                "next_cursor": None,
+            }
+        raise AssertionError(f"unexpected path {path}")
+
+    calls: list[str] = []
+    client = _http_client(monkeypatch, _handler, calls)
+    run = _resolve_run(client, _config(workflow_id="wf_example", run_id="run_example_31"))
+    assert run is not None
+    assert run["id"] == "run_example_31"
+    assert calls == [
+        "workflows/wf_example/runs?limit=50",
+        "workflows/wf_example/runs?limit=50&before=cursor_example_page1",
     ]
 
 
@@ -448,15 +585,31 @@ def test_f1c1_not_met_when_dependents_start() -> None:
     assert result.verdict is Verdict.NOT_MET
 
 
-def test_f1c2_partial_when_the_api_records_no_approver_identity() -> None:
+def test_f1c2_not_met_when_decisions_lack_approver_identity() -> None:
     client = FakeOmnigentClient()
     client.responses["list_runs"] = [[_run_shape()]]
     client.responses["get_session_items"] = [_approval_items()]
     result = _run_single("f1c2", client)
+    assert result.verdict is Verdict.NOT_MET
+    assert result.evidence == [
+        "1 approval decision(s) recorded",
+        "1 without an approver identity",
+        "0 without a timestamp",
+    ]
+
+
+def test_f1c2_partial_when_a_decision_lacks_only_the_timestamp() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [
+        _approval_items(with_identity=True, with_timestamp=False)
+    ]
+    result = _run_single("f1c2", client)
     assert result.verdict is Verdict.PARTIAL
     assert result.evidence == [
         "1 approval decision(s) recorded",
-        "1 missing an approver identity or timestamp",
+        "0 without an approver identity",
+        "1 without a timestamp",
     ]
 
 
@@ -776,6 +929,76 @@ def test_f6c4_not_met_when_a_denied_run_records_no_decision() -> None:
     ]]
     result = _run_single("f6c4", client)
     assert result.verdict is Verdict.NOT_MET
+
+
+def test_f6c4_not_met_when_the_journal_says_decision_denied() -> None:
+    """The probed denial text starts "decision=denied", not "denied"."""
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [[]]
+    client.responses["get_session_journal"] = [[
+        _status_entry("approval", "done", 9, "decision=denied (decider unknown); approval.json written"),
+    ]]
+    result = _run_single("f6c4", client)
+    assert result.verdict is Verdict.NOT_MET
+
+
+def test_f6c4_partial_when_the_answer_says_decision_denied() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [_approval_items(answer="decision=denied")]
+    result = _run_single("f6c4", client)
+    assert result.verdict is Verdict.PARTIAL
+
+
+def test_f6c4_inspects_the_configured_run_only() -> None:
+    client = FakeOmnigentClient()
+    denied = _run_shape(id="run_example_denied")
+    client.responses["list_runs"] = [[_run_shape(), denied]]
+    client.responses["get_session_items"] = [_approval_items(answer="deny", with_identity=True)]
+    result = _run_single("f6c4", client, _config(run_id="run_example_denied"))
+    assert result.verdict is Verdict.MET
+    assert client.calls.count("get_session_items") == 1
+
+
+def test_f6c4_finds_a_denied_run_past_page_one_with_the_denial_past_item_100(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probed workspace shape: the denied run sits on runs page 2 and its
+    approval request and "deny" answer sit past item 100 of its session."""
+
+    def _handler(path: str) -> Any:
+        if path == "workflows/wf_example/runs?limit=50":
+            return {
+                "object": "list",
+                "data": [_run_shape(id="run_example_1", session_id="sess_example_1")],
+                "next_cursor": "cursor_example_page1",
+            }
+        if path == "workflows/wf_example/runs?limit=50&before=cursor_example_page1":
+            return {
+                "object": "list",
+                "data": [_run_shape(id="run_example_31", session_id="sess_example_31")],
+                "next_cursor": None,
+            }
+        if path == "sessions/sess_example_1/items?limit=100":
+            return {"object": "list", "data": _approval_items(answer="approve"), "has_more": False}
+        if path == "sessions/sess_example_1/journal?limit=100":
+            return {"object": "list", "data": _journal_shape(), "has_more": False}
+        if path == "sessions/sess_example_31/items?limit=100":
+            return {"object": "list", "data": [_fill_item(n) for n in range(100)], "has_more": True}
+        if path == "sessions/sess_example_31/items?limit=100&after=item_example_fill_099":
+            return {"object": "list", "data": _approval_items(answer="deny"), "has_more": False}
+        raise AssertionError(f"unexpected path {path}")
+
+    calls: list[str] = []
+    client = _http_client(monkeypatch, _handler, calls)
+    result = _run_single("f6c4", client, _config(workflow_id="wf_example"))
+    assert result.verdict is Verdict.PARTIAL
+    assert result.evidence == [
+        "1 denial decision(s) recorded",
+        "1 without an approver identity",
+    ]
+    assert "sessions/sess_example_31/items?limit=100&after=item_example_fill_099" in calls
 
 
 def test_f7c1_met_when_invalid_definition_is_rejected_naming_the_field() -> None:
