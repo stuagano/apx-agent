@@ -6,6 +6,39 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx omnigent check`: an automated conformance suite that scores managed
+  Omnigent Workflows against the seven governed-workflow features (#1422).**
+  One check per acceptance criterion across approvals, checkpointed steps,
+  run-as-user, declared Unity Catalog / Genie tools, platform policies,
+  audit and evaluations, and the declarative language — 35 checks, each
+  reporting met / partial / not met / skipped with evidence, written as JSON
+  and markdown. Read-only by default; write-mode checks (which create, start
+  or modify runs and definitions) run only with `--write-mode` and otherwise
+  report skipped, and criteria that need runner or host control are listed
+  as manual with reasons. Configuration comes from `APX_OMNIGENT_*`
+  environment variables or flags; nothing is hard-coded, and no endpoint,
+  token or identifier is written into the output. Tests fake the thin client,
+  so CI needs no live endpoint. The read surface matches the managed
+  Omnigent API as probed live: runs list from
+  `GET /v1/workflows/{id}/runs` (a `{"data": [...]}` envelope), run detail
+  through the run's session (`GET /v1/sessions/{id}` plus `/journal` and
+  `/items`), approvals as session items, and policies via `GET /v1/policies`,
+  `GET /v1/policy-registry` and `GET /v1/sessions/{id}/policies`. Checks
+  that need a surface the managed API does not have (run traces, workflow
+  versions, workflow export, a policy-decision log, evaluations) report
+  not met with a "no such surface" evidence line instead of skipped.
+  See `docs/running/omnigent-conformance.md`.
+- **`apx omnigent check` reads every page of the paged list endpoints, so a
+  read-only run grades the workflow's whole history (#1422).** The runs
+  list pages backwards with `before=<next_cursor>` (limit 50) and session
+  items and the journal page forward with `after=<last_id>` while
+  `has_more` is true — previously only the first page of each was read, so
+  `--run-id` could not resolve a run past the first page and f6c4 missed a
+  denied run (and a denial answer) sitting deeper in the history. f6c4 now
+  scans every run of the workflow for a denied one unless `--run-id` names
+  one. Denial text such as "decision=denied" is recognized as a denial in
+  journal status text and approval answers, and f1c2 grades not met (was
+  partial) when recorded decisions carry no approver identity.
 - **Declarative workflow spec and Omnigent plan compiler (#1423).** A
   workflow is now a reviewable YAML/JSON declaration — steps and
   dependencies, typed inputs and outputs, approval gates (allowed decisions
