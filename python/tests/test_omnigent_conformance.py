@@ -1,6 +1,12 @@
 """Tests for the Omnigent conformance suite (#1422).
 
-Every test uses a fake client with recorded responses — no live calls.
+Every test uses a fake client with recorded responses — no live calls. The
+response shapes mirror sanitized samples of the managed Omnigent API: runs
+listed under ``data`` from ``GET /v1/workflows/{id}/runs``, run detail
+through the run's session (``GET /v1/sessions/{id}`` plus ``/journal`` and
+``/items``), and approvals as ``function_call`` items named
+``mcp__omnigent__sys_workflow_request_input`` answered by the
+``function_call_output`` with the same ``call_id``.
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ from apx_agent._omnigent_conformance import (
     CheckOutcome,
     CheckResult,
     ConfigError,
+    HttpOmnigentClient,
     OmnigentConfig,
     Verdict,
     _rollup_f7c5,
@@ -60,57 +67,59 @@ class FakeOmnigentClient:
     def get_workflow(self, workflow_id: str) -> dict[str, Any]:
         return self._next("get_workflow", {})
 
+    def list_runs(self, workflow_id: str) -> list[dict[str, Any]]:
+        return self._next("list_runs", [])
+
+    def get_session(self, session_id: str) -> dict[str, Any]:
+        return self._next("get_session", {})
+
+    def get_session_journal(self, session_id: str) -> list[dict[str, Any]]:
+        return self._next("get_session_journal", [])
+
+    def get_session_items(self, session_id: str) -> list[dict[str, Any]]:
+        return self._next("get_session_items", [])
+
+    def get_session_owner(self, session_id: str) -> dict[str, Any]:
+        return self._next("get_session_owner", {})
+
+    def list_policies(self) -> list[dict[str, Any]]:
+        return self._next("list_policies", [])
+
+    def list_policy_registry(self) -> list[dict[str, Any]]:
+        return self._next("list_policy_registry", [])
+
+    def get_session_policies(self, session_id: str) -> list[dict[str, Any]]:
+        return self._next("get_session_policies", [])
+
     def list_workflow_versions(self, workflow_id: str) -> list[dict[str, Any]]:
         return self._next("list_workflow_versions", [])
 
     def export_workflow(self, workflow_id: str) -> dict[str, Any]:
         return self._next("export_workflow", {})
 
-    def list_policies(self, workflow_id: str) -> list[dict[str, Any]]:
-        return self._next("list_policies", [])
-
-    def list_runs(self, workflow_id: str) -> list[dict[str, Any]]:
-        return self._next("list_runs", [])
-
-    def get_run(self, run_id: str) -> dict[str, Any]:
-        return self._next("get_run", {})
-
-    def get_run_steps(self, run_id: str) -> list[dict[str, Any]]:
-        return self._next("get_run_steps", [])
-
     def get_run_trace(self, run_id: str) -> dict[str, Any]:
         return self._next("get_run_trace", {})
-
-    def get_run_approvals(self, run_id: str) -> list[dict[str, Any]]:
-        return self._next("get_run_approvals", [])
 
     def get_run_policy_decisions(self, run_id: str) -> list[dict[str, Any]]:
         return self._next("get_run_policy_decisions", [])
 
-    def get_evaluation(self, evaluation_id: str) -> dict[str, Any]:
-        return self._next("get_evaluation", {})
+    def list_evaluations(self) -> list[dict[str, Any]]:
+        return self._next("list_evaluations", [])
 
     def create_workflow(self, definition: dict[str, Any]) -> dict[str, Any]:
         return self._next("create_workflow", {"id": "wf-created"})
 
-    def update_workflow(self, workflow_id: str, definition: dict[str, Any]) -> dict[str, Any]:
-        return self._next("update_workflow", {})
-
     def delete_workflow(self, workflow_id: str) -> None:
         self._next("delete_workflow", None)
-
-    def import_workflow(self, definition: dict[str, Any]) -> dict[str, Any]:
-        return self._next("import_workflow", {"id": "wf-imported"})
 
     def start_run(
         self,
         workflow_id: str,
         run_input: dict[str, Any],
         *,
-        version: int | None = None,
         budget_usd: float | None = None,
     ) -> dict[str, Any]:
-        return self._next("start_run", {"id": "run-1", "status": "running"})
+        return self._next("start_run", {"id": "run-1"})
 
     def cancel_run(self, run_id: str) -> None:
         self._next("cancel_run", None)
@@ -118,7 +127,7 @@ class FakeOmnigentClient:
     def resume_run(self, run_id: str) -> None:
         self._next("resume_run", None)
 
-    def submit_gate_decision(self, run_id: str, gate_id: str, decision: str) -> None:
+    def submit_gate_decision(self, session_id: str, call_id: str, decision: str) -> None:
         self._next("submit_gate_decision", None)
 
     def create_scheduled_task(self, workflow_id: str, run_at: str) -> dict[str, Any]:
@@ -133,9 +142,6 @@ class FakeOmnigentClient:
     def delete_policy(self, policy_id: str) -> None:
         self._next("delete_policy", None)
 
-    def start_evaluation(self, workflow_id: str, dataset: str) -> dict[str, Any]:
-        return self._next("start_evaluation", {"id": "ev-1"})
-
 
 def _config(**overrides: Any) -> OmnigentConfig:
     base: dict[str, Any] = {
@@ -149,7 +155,6 @@ def _config(**overrides: Any) -> OmnigentConfig:
         "echo_workflow_id": None,
         "scoped_workflow_id": None,
         "other_table": None,
-        "eval_dataset": None,
         "run_budget_usd": 0.05,
         "poll_attempts": 4,
         "poll_interval_s": 0.0,
@@ -165,6 +170,87 @@ def _run_single(check_id: str, client: FakeOmnigentClient, config: OmnigentConfi
     outcome = RUNNERS[check_id](client, cfg)
     spec = next(s for s in CHECKS if s.check_id == check_id)
     return _to_result(spec, outcome, cfg.secrets())
+
+
+# ---------------------------------------------------------------------------
+# Sanitized response shapes of the managed Omnigent API
+# ---------------------------------------------------------------------------
+
+
+def _status_entry(step: str, status: str, position: int, text: str | None = None) -> dict[str, Any]:
+    return {
+        "id": f"entry_{step}_{position}",
+        "position": position,
+        "created_at": 1000 + position,
+        "step": step,
+        "author": {"type": "agent"},
+        "kind": "status",
+        "content": {"status": status, "text": text},
+    }
+
+
+def _run_shape(**overrides: Any) -> dict[str, Any]:
+    """A run as listed by ``GET /v1/workflows/{id}/runs`` (under ``data``)."""
+    run: dict[str, Any] = {
+        "id": "run_example_1",
+        "workflow_id": "wf_example",
+        "plan_graph_revision": "rev_example",
+        "session_id": "sess_example",
+        "title": "example run 1",
+        "started_at": 1000,
+        "session_status": "idle",
+        "progress": {"total": 2, "started": 0, "done": 2, "needs_input": 0, "failed": 0},
+        "steps": [
+            {"id": "intake", "name": "Capture the request", "goal": "goal", "depends_on": []},
+            {"id": "approval", "name": "Reviewer approval", "goal": "goal", "depends_on": ["intake"]},
+        ],
+        "statuses": [
+            _status_entry("intake", "done", 2, "brief written"),
+            _status_entry("approval", "done", 9, "Approved: accepted; approver identity not reported"),
+        ],
+    }
+    run.update(overrides)
+    return run
+
+
+def _approval_items(
+    *, answered: bool = True, answer: str = "approve", with_identity: bool = False
+) -> list[dict[str, Any]]:
+    """Session items carrying one approval request (and, when answered, its
+    matching ``function_call_output``)."""
+    items: list[dict[str, Any]] = [{
+        "id": "item_approval",
+        "type": "function_call",
+        "status": "completed",
+        "created_at": 1005,
+        "name": "mcp__omnigent__sys_workflow_request_input",
+        "arguments": json.dumps({"step": "approval", "questions": [{"question": "Approve?"}]}),
+        "call_id": "call_approval",
+    }]
+    if answered:
+        output: dict[str, Any] = {
+            "id": "item_approval_out",
+            "type": "function_call_output",
+            "status": "completed",
+            "created_at": 1006,
+            "call_id": "call_approval",
+            "output": json.dumps([{
+                "type": "text",
+                "text": json.dumps({"answered": True, "answers": [{"question": "Approve?", "answer": answer}]}),
+            }]),
+        }
+        if with_identity:
+            output["decided_by"] = "user@example.com"
+        items.append(output)
+    return items
+
+
+def _journal_shape() -> list[dict[str, Any]]:
+    """Step-status entries as in ``GET /v1/sessions/{id}/journal`` (under ``data``)."""
+    return [
+        _status_entry("intake", "done", 2, "brief written"),
+        _status_entry("approval", "done", 9, "Approved: accepted; approver identity not reported"),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +294,62 @@ def test_config_resolves_env_and_write_mode() -> None:
 
 
 # ---------------------------------------------------------------------------
+# HTTP client — the probed paths and the "data" list envelope
+# ---------------------------------------------------------------------------
+
+
+def test_http_client_uses_the_probed_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    class _Response:
+        def __init__(self, payload: Any) -> None:
+            self._payload = payload
+
+        def __enter__(self) -> _Response:
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps(self._payload).encode("utf-8")
+
+    def _fake_urlopen(request: Any, timeout: float = 0) -> _Response:
+        calls.append(f"{request.get_method()} {request.full_url}")
+        path = request.full_url.split("/v1/", 1)[1]
+        if path.startswith("workflows/wf_example/runs"):
+            return _Response({"object": "list", "data": [{"id": "run_example_1"}], "next_cursor": "c"})
+        if path.endswith("/journal?limit=100") or path.endswith("/items?limit=100"):
+            return _Response({"object": "list", "data": [{"id": "entry_1"}], "has_more": False})
+        if path == "policies" or path == "policy-registry" or path.endswith("/policies"):
+            return _Response({"object": "list", "data": []})
+        if path.endswith("/owner"):
+            return _Response({"owner": "user@example.com"})
+        return _Response({"id": "sess_example"})
+
+    monkeypatch.setattr("apx_agent._omnigent_conformance.urllib.request.urlopen", _fake_urlopen)
+    client = HttpOmnigentClient("https://omnigent.example.invalid", "conformance-test-token")
+    assert client.list_runs("wf_example") == [{"id": "run_example_1"}]
+    assert client.get_session_journal("sess_example") == [{"id": "entry_1"}]
+    assert client.get_session_items("sess_example") == [{"id": "entry_1"}]
+    assert client.get_session("sess_example") == {"id": "sess_example"}
+    assert client.get_session_owner("sess_example") == {"owner": "user@example.com"}
+    assert client.list_policies() == []
+    assert client.list_policy_registry() == []
+    assert client.get_session_policies("sess_example") == []
+    assert calls == [
+        "GET https://omnigent.example.invalid/v1/workflows/wf_example/runs",
+        "GET https://omnigent.example.invalid/v1/sessions/sess_example/journal?limit=100",
+        "GET https://omnigent.example.invalid/v1/sessions/sess_example/items?limit=100",
+        "GET https://omnigent.example.invalid/v1/sessions/sess_example",
+        "GET https://omnigent.example.invalid/v1/sessions/sess_example/owner",
+        "GET https://omnigent.example.invalid/v1/policies",
+        "GET https://omnigent.example.invalid/v1/policy-registry",
+        "GET https://omnigent.example.invalid/v1/sessions/sess_example/policies",
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Read-only by default; write mode opt-in
 # ---------------------------------------------------------------------------
 
@@ -242,15 +384,50 @@ def test_write_mode_runs_write_checks() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _pending_gate_run() -> dict[str, Any]:
+    return _run_shape(
+        progress={"total": 3, "started": 2, "done": 1, "needs_input": 1, "failed": 0},
+        steps=[
+            {"id": "intake", "name": "i", "goal": "g", "depends_on": []},
+            {"id": "approval", "name": "a", "goal": "g", "depends_on": ["intake"]},
+            {"id": "summary", "name": "s", "goal": "g", "depends_on": ["approval"]},
+        ],
+        statuses=[
+            _status_entry("intake", "done", 2, "brief written"),
+            _status_entry("approval", "needs_input", 8, "Approve?"),
+        ],
+    )
+
+
+def _denied_run(*, dependent_started: bool) -> dict[str, Any]:
+    statuses = [
+        _status_entry("intake", "done", 2, "brief written"),
+        _status_entry("approval", "done", 9, "Denied: rejected; approver identity not reported"),
+    ]
+    if dependent_started:
+        statuses.append(_status_entry("summary", "started", 10))
+    return _run_shape(
+        progress={"total": 3, "started": 2, "done": 2, "needs_input": 0, "failed": 0},
+        steps=[
+            {"id": "intake", "name": "i", "goal": "g", "depends_on": []},
+            {"id": "approval", "name": "a", "goal": "g", "depends_on": ["intake"]},
+            {"id": "summary", "name": "s", "goal": "g", "depends_on": ["approval"]},
+        ],
+        statuses=statuses,
+    )
+
+
 def test_f1c1_met_when_denial_stops_dependents() -> None:
     client = FakeOmnigentClient()
-    client.responses["get_run_approvals"] = [[{"gate_id": "g1", "step_key": "approve", "status": "pending"}]]
-    client.responses["get_run"] = [{"id": "run-1", "status": "denied"}]
-    client.responses["get_run_steps"] = [[
-        {"step_key": "intake", "status": "done", "attempt": 1},
-        {"step_key": "approve", "status": "failed", "attempt": 1},
-        {"step_key": "publish", "status": "pending", "depends_on": ["approve"]},
-    ]]
+    client.responses["start_run"] = [{"id": "run_example_1"}]
+    client.responses["list_runs"] = [
+        [_pending_gate_run()],
+        [_denied_run(dependent_started=False)],
+    ]
+    client.responses["get_session_items"] = [
+        _approval_items(answered=False),
+        _approval_items(answer="deny"),
+    ]
     result = _run_single("f1c1", client, _config(write_mode=True))
     assert result.verdict is Verdict.MET
     assert "submit_gate_decision" in client.calls
@@ -258,64 +435,70 @@ def test_f1c1_met_when_denial_stops_dependents() -> None:
 
 def test_f1c1_not_met_when_dependents_start() -> None:
     client = FakeOmnigentClient()
-    client.responses["get_run_approvals"] = [[{"gate_id": "g1", "step_key": "approve", "status": "pending"}]]
-    client.responses["get_run"] = [{"id": "run-1", "status": "done"}]
-    client.responses["get_run_steps"] = [[
-        {"step_key": "approve", "status": "done", "attempt": 1},
-        {"step_key": "publish", "status": "done", "attempt": 1, "depends_on": ["approve"]},
-    ]]
+    client.responses["start_run"] = [{"id": "run_example_1"}]
+    client.responses["list_runs"] = [
+        [_pending_gate_run()],
+        [_denied_run(dependent_started=True)],
+    ]
+    client.responses["get_session_items"] = [
+        _approval_items(answered=False),
+        _approval_items(answer="deny"),
+    ]
     result = _run_single("f1c1", client, _config(write_mode=True))
     assert result.verdict is Verdict.NOT_MET
 
 
+def test_f1c2_partial_when_the_api_records_no_approver_identity() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [_approval_items()]
+    result = _run_single("f1c2", client)
+    assert result.verdict is Verdict.PARTIAL
+    assert result.evidence == [
+        "1 approval decision(s) recorded",
+        "1 missing an approver identity or timestamp",
+    ]
+
+
 def test_f1c2_met_when_decisions_carry_identity() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
-    client.responses["get_run_approvals"] = [[
-        {
-            "gate_id": "g1",
-            "decision": "approved",
-            "decided_by": "user@example.com",
-            "decided_at": "2026-01-01T00:00:00Z",
-        },
-    ]]
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [_approval_items(with_identity=True)]
     result = _run_single("f1c2", client)
     assert result.verdict is Verdict.MET
 
 
-def test_f1c2_partial_when_decided_by_unknown() -> None:
-    client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
-    client.responses["get_run_approvals"] = [[
-        {"gate_id": "g1", "decision": "denied", "decided_by": "unknown", "decided_at": None},
-    ]]
-    result = _run_single("f1c2", client)
-    assert result.verdict is Verdict.PARTIAL
-
-
 def test_f1c2_not_met_without_decisions() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [[]]
     result = _run_single("f1c2", client)
     assert result.verdict is Verdict.NOT_MET
 
 
-def test_f2c1_met_when_resume_reuses_outputs() -> None:
-    client = FakeOmnigentClient()
-    client.responses["get_run_steps"] = [
-        [{"step_key": "calibrate", "status": "done", "attempt": 1}],
-        [
-            {"step_key": "calibrate", "status": "done", "attempt": 1, "output": {"rate": "x"}},
-            {
-                "step_key": "compound",
-                "status": "done",
-                "attempt": 1,
-                "depends_on": ["calibrate"],
-                "inputs": {"calibrate": {"rate": "x"}},
-            },
+def _checkpoint_run(statuses: list[dict[str, Any]]) -> dict[str, Any]:
+    return _run_shape(
+        progress={"total": 2, "started": 0, "done": 2, "needs_input": 0, "failed": 0},
+        steps=[
+            {"id": "calibrate", "name": "c", "goal": "g", "depends_on": []},
+            {"id": "compound", "name": "c2", "goal": "g", "depends_on": ["calibrate"]},
         ],
+        statuses=statuses,
+    )
+
+
+def test_f2c1_met_when_resume_completes_dependents_without_reruns() -> None:
+    client = FakeOmnigentClient()
+    client.responses["start_run"] = [{"id": "run_example_1"}]
+    client.responses["list_runs"] = [
+        [_checkpoint_run([_status_entry("calibrate", "done", 2)])],
+        [_checkpoint_run([
+            _status_entry("calibrate", "started", 1),
+            _status_entry("calibrate", "done", 2),
+            _status_entry("compound", "started", 3),
+            _status_entry("compound", "done", 4),
+        ])],
     ]
-    client.responses["get_run"] = [{"id": "run-1", "status": "done"}]
     result = _run_single("f2c1", client, _config(write_mode=True))
     assert result.verdict is Verdict.MET
     assert "cancel_run" in client.calls
@@ -324,25 +507,33 @@ def test_f2c1_met_when_resume_reuses_outputs() -> None:
 
 def test_f2c1_not_met_when_a_step_re_executes() -> None:
     client = FakeOmnigentClient()
-    client.responses["get_run_steps"] = [
-        [{"step_key": "calibrate", "status": "done", "attempt": 1}],
-        [
-            {"step_key": "calibrate", "status": "done", "attempt": 1, "output": {"rate": "x"}},
-            {"step_key": "calibrate", "status": "done", "attempt": 2, "output": {"rate": "x"}},
-        ],
+    client.responses["start_run"] = [{"id": "run_example_1"}]
+    client.responses["list_runs"] = [
+        [_checkpoint_run([_status_entry("calibrate", "done", 2)])],
+        [_checkpoint_run([
+            _status_entry("calibrate", "started", 1),
+            _status_entry("calibrate", "done", 2),
+            _status_entry("compound", "started", 3),
+            _status_entry("compound", "done", 4),
+            _status_entry("calibrate", "started", 5),
+            _status_entry("calibrate", "done", 6),
+        ])],
     ]
-    client.responses["get_run"] = [{"id": "run-1", "status": "done"}]
     result = _run_single("f2c1", client, _config(write_mode=True))
     assert result.verdict is Verdict.NOT_MET
+
+
+def _scheduled_run(progress: dict[str, Any]) -> dict[str, Any]:
+    return _run_shape(id="run_9", session_id="sess_9", progress=progress, statuses=[])
 
 
 def test_f3c1_met_when_task_fires_without_entitlement_refusals() -> None:
     client = FakeOmnigentClient()
     client.responses["list_runs"] = [
         [],
-        [{"id": "run-9", "status": "running"}],
+        [_scheduled_run({"total": 2, "started": 1, "done": 0, "needs_input": 0, "failed": 0})],
+        [_scheduled_run({"total": 2, "started": 0, "done": 2, "needs_input": 0, "failed": 0})],
     ]
-    client.responses["get_run"] = [{"id": "run-9", "status": "done"}]
     result = _run_single("f3c1", client, _config(write_mode=True))
     assert result.verdict is Verdict.MET
 
@@ -357,17 +548,19 @@ def test_f3c1_partial_on_entitlement_refusal() -> None:
     client = FakeOmnigentClient()
     client.responses["list_runs"] = [
         [],
-        [{"id": "run-9", "status": "running"}],
+        [_scheduled_run({"total": 2, "started": 1, "done": 0, "needs_input": 0, "failed": 0})],
+        [_scheduled_run({"total": 2, "started": 0, "done": 2, "needs_input": 0, "failed": 0})],
     ]
-    client.responses["get_run"] = [{"id": "run-9", "status": "failed"}]
-    client.responses["get_run_steps"] = [[
-        {
-            "step_key": "query",
-            "status": "failed",
-            "error": "This API is disabled for users without the databricks-sql-access or "
-            "workspace-consume entitlements",
-        },
-    ]]
+    client.responses["get_session_items"] = [[{
+        "id": "item_err",
+        "type": "function_call_output",
+        "status": "completed",
+        "call_id": "call_sql",
+        "output": json.dumps([{
+            "type": "text",
+            "text": "This API is disabled for users without the databricks-sql-access entitlement",
+        }]),
+    }]]
     result = _run_single("f3c1", client, _config(write_mode=True))
     assert result.verdict is Verdict.PARTIAL
 
@@ -405,9 +598,18 @@ def test_f4c2_not_met_without_function_tools() -> None:
     assert result.verdict is Verdict.NOT_MET
 
 
+def test_f5c4_not_met_when_no_decision_log_surface() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_run_policy_decisions"] = [ApiError(404, "/v1/runs/run_example_1/policy-decisions")]
+    result = _run_single("f5c4", client)
+    assert result.verdict is Verdict.NOT_MET
+    assert any("no policy-decision log surface" in line for line in result.evidence)
+
+
 def test_f5c4_met_with_complete_allow_and_deny_log() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
+    client.responses["list_runs"] = [[_run_shape()]]
     client.responses["get_run_policy_decisions"] = [[
         {
             "time": "2026-01-01T00:00:00Z",
@@ -430,7 +632,7 @@ def test_f5c4_met_with_complete_allow_and_deny_log() -> None:
 
 def test_f5c4_partial_with_missing_fields() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
+    client.responses["list_runs"] = [[_run_shape()]]
     client.responses["get_run_policy_decisions"] = [[
         {"policy": "deny-genie", "action": "genie.query", "verdict": "deny"},
     ]]
@@ -440,62 +642,49 @@ def test_f5c4_partial_with_missing_fields() -> None:
 
 def test_f5c4_not_met_with_empty_log() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
+    client.responses["list_runs"] = [[_run_shape()]]
     result = _run_single("f5c4", client)
     assert result.verdict is Verdict.NOT_MET
 
 
+def test_f6c1_not_met_when_no_trace_surface() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_run_trace"] = [ApiError(404, "/v1/runs/run_example_1/trace")]
+    result = _run_single("f6c1", client)
+    assert result.verdict is Verdict.NOT_MET
+    assert any("no run-trace surface" in line for line in result.evidence)
+
+
 def test_f6c1_met_with_a_span_per_step() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
-    client.responses["get_run_steps"] = [[
-        {"step_key": "intake", "status": "done"},
-        {"step_key": "price", "status": "done"},
-    ]]
+    client.responses["list_runs"] = [[_run_shape()]]
     client.responses["get_run_trace"] = [{
         "spans": [
             {"id": "s1", "kind": "step", "name": "intake"},
-            {"id": "s2", "kind": "step", "name": "price"},
+            {"id": "s2", "kind": "step", "name": "approval"},
         ],
     }]
+    client.responses["get_session_journal"] = [_journal_shape()]
     result = _run_single("f6c1", client)
     assert result.verdict is Verdict.MET
 
 
 def test_f6c1_partial_when_a_step_lacks_a_span() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
-    client.responses["get_run_steps"] = [[
-        {"step_key": "intake", "status": "done"},
-        {"step_key": "price", "status": "done"},
-    ]]
+    client.responses["list_runs"] = [[_run_shape()]]
     client.responses["get_run_trace"] = [{"spans": [{"id": "s1", "kind": "step", "name": "intake"}]}]
+    client.responses["get_session_journal"] = [_journal_shape()]
     result = _run_single("f6c1", client)
     assert result.verdict is Verdict.PARTIAL
 
 
-def test_f6c1_not_met_without_a_trace() -> None:
-    client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
-    client.responses["get_run_steps"] = [[{"step_key": "intake", "status": "done"}]]
-    result = _run_single("f6c1", client)
-    assert result.verdict is Verdict.NOT_MET
-
-
 def test_f6c2_met_with_complete_records_and_uc_residency() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
-    client.responses["get_run"] = [{
-        "id": "run-1",
-        "workflow_version": 3,
-        "requester": "user@example.com",
-        "status": "done",
-        "audit_table": "catalog.schema.workflow_runs",
-    }]
-    client.responses["get_run_steps"] = [[{"step_key": "intake", "status": "done", "started_at": "t"}]]
-    client.responses["get_run_approvals"] = [[
-        {"decision": "approved", "decided_by": "user@example.com", "decided_at": "t"},
-    ]]
+    client.responses["list_runs"] = [[_run_shape(audit_table="example_catalog.example_schema.workflow_runs")]]
+    client.responses["get_session_owner"] = [{"owner": "user@example.com"}]
+    client.responses["get_session_journal"] = [_journal_shape()]
+    client.responses["get_session_items"] = [_approval_items()]
     client.responses["get_run_policy_decisions"] = [[
         {"time": "t", "policy": "p", "principal": "user@example.com", "action": "a", "verdict": "allow"},
     ]]
@@ -503,11 +692,89 @@ def test_f6c2_met_with_complete_records_and_uc_residency() -> None:
     assert result.verdict is Verdict.MET
 
 
+def test_f6c2_partial_when_no_decision_log_surface() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_owner"] = [{"owner": "user@example.com"}]
+    client.responses["get_session_journal"] = [_journal_shape()]
+    client.responses["get_session_items"] = [_approval_items()]
+    client.responses["get_run_policy_decisions"] = [ApiError(404, "/v1/runs/run_example_1/policy-decisions")]
+    result = _run_single("f6c2", client)
+    assert result.verdict is Verdict.PARTIAL
+    assert any("no policy-decision log surface" in line for line in result.evidence)
+
+
 def test_f6c2_not_met_when_core_records_missing() -> None:
     client = FakeOmnigentClient()
-    client.responses["list_runs"] = [[{"id": "run-1", "status": "done"}]]
-    client.responses["get_run"] = [{"id": "run-1", "status": "done"}]
+    client.responses["list_runs"] = [[_run_shape(plan_graph_revision=None)]]
     result = _run_single("f6c2", client)
+    assert result.verdict is Verdict.NOT_MET
+    assert any("missing:" in line for line in result.evidence)
+
+
+def test_f6c3_not_met_when_no_evaluation_surface() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_evaluations"] = [ApiError(404, "/v1/evaluations")]
+    result = _run_single("f6c3", client)
+    assert result.verdict is Verdict.NOT_MET
+    assert any("no evaluation surface" in line for line in result.evidence)
+
+
+def test_f6c3_not_met_without_evaluations() -> None:
+    client = FakeOmnigentClient()
+    result = _run_single("f6c3", client)
+    assert result.verdict is Verdict.NOT_MET
+
+
+def test_f6c3_met_with_per_case_and_aggregate_scores() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_evaluations"] = [[
+        {"id": "ev_example", "cases": [{"case": "c1", "score": 1.0}], "aggregate": {"mean": 1.0}},
+    ]]
+    result = _run_single("f6c3", client)
+    assert result.verdict is Verdict.MET
+
+
+def test_f6c3_partial_without_scores() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_evaluations"] = [[{"id": "ev_example"}]]
+    result = _run_single("f6c3", client)
+    assert result.verdict is Verdict.PARTIAL
+
+
+def test_f6c4_partial_when_denial_lacks_approver_identity() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [_approval_items(answer="deny")]
+    result = _run_single("f6c4", client)
+    assert result.verdict is Verdict.PARTIAL
+
+
+def test_f6c4_met_when_denial_records_the_approver() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [_approval_items(answer="deny", with_identity=True)]
+    result = _run_single("f6c4", client)
+    assert result.verdict is Verdict.MET
+
+
+def test_f6c4_skipped_without_a_denied_run() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [_approval_items(answer="approve")]
+    client.responses["get_session_journal"] = [_journal_shape()]
+    result = _run_single("f6c4", client)
+    assert result.verdict is Verdict.SKIPPED
+
+
+def test_f6c4_not_met_when_a_denied_run_records_no_decision() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_runs"] = [[_run_shape()]]
+    client.responses["get_session_items"] = [[]]
+    client.responses["get_session_journal"] = [[
+        _status_entry("approval", "done", 9, "Denied: rejected; approver identity not reported"),
+    ]]
+    result = _run_single("f6c4", client)
     assert result.verdict is Verdict.NOT_MET
 
 
@@ -536,6 +803,57 @@ def test_f7c1_partial_when_rejection_does_not_name_the_field() -> None:
         ApiError(400, "/v1/workflows", "bad request"),
     ]
     result = _run_single("f7c1", client, _config(write_mode=True))
+    assert result.verdict is Verdict.PARTIAL
+
+
+def test_f7c2_not_met_when_no_versions_surface() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_workflow_versions"] = [ApiError(404, "/v1/workflows/wf_example/versions")]
+    result = _run_single("f7c2", client)
+    assert result.verdict is Verdict.NOT_MET
+    assert any("no workflow-versions surface" in line for line in result.evidence)
+
+
+def test_f7c2_not_met_when_versions_empty() -> None:
+    client = FakeOmnigentClient()
+    result = _run_single("f7c2", client)
+    assert result.verdict is Verdict.NOT_MET
+
+
+def test_f7c2_met_when_runs_record_the_revision() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_workflow_versions"] = [[{"version": 1}, {"version": 2}]]
+    client.responses["list_runs"] = [[_run_shape()]]
+    result = _run_single("f7c2", client)
+    assert result.verdict is Verdict.MET
+
+
+def test_f7c2_partial_when_a_run_records_no_revision() -> None:
+    client = FakeOmnigentClient()
+    client.responses["list_workflow_versions"] = [[{"version": 1}]]
+    client.responses["list_runs"] = [[_run_shape(plan_graph_revision=None)]]
+    result = _run_single("f7c2", client)
+    assert result.verdict is Verdict.PARTIAL
+
+
+def test_f7c3_not_met_when_no_export_surface() -> None:
+    client = FakeOmnigentClient()
+    client.responses["export_workflow"] = [ApiError(404, "/v1/workflows/wf_example/export")]
+    result = _run_single("f7c3", client)
+    assert result.verdict is Verdict.NOT_MET
+    assert any("no workflow export surface" in line for line in result.evidence)
+
+
+def test_f7c3_not_met_when_export_returns_no_definition() -> None:
+    client = FakeOmnigentClient()
+    result = _run_single("f7c3", client)
+    assert result.verdict is Verdict.NOT_MET
+
+
+def test_f7c3_partial_when_export_exists_without_import() -> None:
+    client = FakeOmnigentClient()
+    client.responses["export_workflow"] = [{"id": "wf_example", "steps": [{"id": "intake"}]}]
+    result = _run_single("f7c3", client)
     assert result.verdict is Verdict.PARTIAL
 
 

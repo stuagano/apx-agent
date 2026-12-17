@@ -18,10 +18,24 @@ host control (kill a runner, force scale-to-zero, wait an hour, a second
 principal) are listed as manual with a reason.
 
 The suite talks to the endpoint through the thin ``OmnigentClient``
-interface so tests inject fakes. The expected REST surface is versioned
-under ``/v1`` (info, workflows, versions, export, policies, runs, steps,
-trace, approvals, policy-decisions, scheduled-tasks, evaluations); see
-``docs/running/omnigent-conformance.md``.
+interface so tests inject fakes. The read surface matches the managed
+Omnigent API as probed live (#1422): runs list from
+``GET /v1/workflows/{id}/runs`` (a ``{"data": [...]}`` envelope whose runs
+carry ``session_id``, ``progress``, plan ``steps`` and journal ``statuses``),
+run detail through the run's session (``GET /v1/sessions/{id}``, ``/journal``
+and ``/items``), approvals as ``function_call`` session items named
+``mcp__omnigent__sys_workflow_request_input`` answered by the
+``function_call_output`` with the same ``call_id``, and policies through
+``GET /v1/policies``, ``GET /v1/policy-registry`` and
+``GET /v1/sessions/{id}/policies``.
+
+The managed API exposes no per-run endpoint, no trace, no workflow-version,
+no export, no policy-decision-log and no evaluation surface (every probed
+path returns HTTP 404 and the openapi lists none of them). A check that
+needs one of those surfaces reports **not met** with a "no such surface"
+evidence line instead of skipped. Write-mode calls (run control, scheduled
+tasks, gate decisions) are opt-in and their surface is not yet probed live;
+see ``docs/running/omnigent-conformance.md``.
 
 No endpoint, token or identifier is written into the scorecard: evidence is
 structural (counts, statuses, field names) and every rendered string passes
@@ -48,17 +62,6 @@ SUITE_NAME = "omnigent-conformance"
 SUITE_VERSION = 1
 
 DEFAULT_RUN_BUDGET_USD = 0.05
-
-TERMINAL_STATUSES = frozenset({
-    "done",
-    "completed",
-    "failed",
-    "error",
-    "denied",
-    "cancelled",
-    "stopped",
-    "budget_exceeded",
-})
 
 REFUSAL_STATUSES = frozenset({401, 403})
 
@@ -121,7 +124,6 @@ class OmnigentConfig:
     echo_workflow_id: str | None
     scoped_workflow_id: str | None
     other_table: str | None
-    eval_dataset: str | None
     run_budget_usd: float = DEFAULT_RUN_BUDGET_USD
     poll_attempts: int = 36
     poll_interval_s: float = 5.0
@@ -139,7 +141,6 @@ class OmnigentConfig:
             self.echo_workflow_id,
             self.scoped_workflow_id,
             self.other_table,
-            self.eval_dataset,
         ]
         return [v for v in values if v is not None and len(v) >= 4]
 
@@ -203,7 +204,6 @@ def config_from_env(
         echo_workflow_id=_pick(None, env.get("APX_OMNIGENT_ECHO_WORKFLOW_ID")),
         scoped_workflow_id=_pick(None, env.get("APX_OMNIGENT_SCOPED_WORKFLOW_ID")),
         other_table=_pick(None, env.get("APX_OMNIGENT_OTHER_TABLE")),
-        eval_dataset=_pick(None, env.get("APX_OMNIGENT_EVAL_DATASET")),
         run_budget_usd=budget,
     )
 
@@ -215,46 +215,51 @@ class OmnigentClient(Protocol):
     creates, starts or modifies runs or definitions and runs only in write
     mode. Tests inject fakes implementing this protocol; no live calls are
     needed.
+
+    The ``probe_*``-style surfaces (versions, export, trace, policy
+    decisions, evaluations) return HTTP 404 on the managed API today; the
+    checks that call them grade that absence as "no such surface".
     """
 
     def get_info(self) -> dict[str, Any]: ...
 
     def get_workflow(self, workflow_id: str) -> dict[str, Any]: ...
 
+    def list_runs(self, workflow_id: str) -> list[dict[str, Any]]: ...
+
+    def get_session(self, session_id: str) -> dict[str, Any]: ...
+
+    def get_session_journal(self, session_id: str) -> list[dict[str, Any]]: ...
+
+    def get_session_items(self, session_id: str) -> list[dict[str, Any]]: ...
+
+    def get_session_owner(self, session_id: str) -> dict[str, Any]: ...
+
+    def list_policies(self) -> list[dict[str, Any]]: ...
+
+    def list_policy_registry(self) -> list[dict[str, Any]]: ...
+
+    def get_session_policies(self, session_id: str) -> list[dict[str, Any]]: ...
+
     def list_workflow_versions(self, workflow_id: str) -> list[dict[str, Any]]: ...
 
     def export_workflow(self, workflow_id: str) -> dict[str, Any]: ...
 
-    def list_policies(self, workflow_id: str) -> list[dict[str, Any]]: ...
-
-    def list_runs(self, workflow_id: str) -> list[dict[str, Any]]: ...
-
-    def get_run(self, run_id: str) -> dict[str, Any]: ...
-
-    def get_run_steps(self, run_id: str) -> list[dict[str, Any]]: ...
-
     def get_run_trace(self, run_id: str) -> dict[str, Any]: ...
-
-    def get_run_approvals(self, run_id: str) -> list[dict[str, Any]]: ...
 
     def get_run_policy_decisions(self, run_id: str) -> list[dict[str, Any]]: ...
 
-    def get_evaluation(self, evaluation_id: str) -> dict[str, Any]: ...
+    def list_evaluations(self) -> list[dict[str, Any]]: ...
 
     def create_workflow(self, definition: dict[str, Any]) -> dict[str, Any]: ...
 
-    def update_workflow(self, workflow_id: str, definition: dict[str, Any]) -> dict[str, Any]: ...
-
     def delete_workflow(self, workflow_id: str) -> None: ...
-
-    def import_workflow(self, definition: dict[str, Any]) -> dict[str, Any]: ...
 
     def start_run(
         self,
         workflow_id: str,
         run_input: dict[str, Any],
         *,
-        version: int | None = None,
         budget_usd: float | None = None,
     ) -> dict[str, Any]: ...
 
@@ -262,7 +267,7 @@ class OmnigentClient(Protocol):
 
     def resume_run(self, run_id: str) -> None: ...
 
-    def submit_gate_decision(self, run_id: str, gate_id: str, decision: str) -> None: ...
+    def submit_gate_decision(self, session_id: str, call_id: str, decision: str) -> None: ...
 
     def create_scheduled_task(self, workflow_id: str, run_at: str) -> dict[str, Any]: ...
 
@@ -272,22 +277,23 @@ class OmnigentClient(Protocol):
 
     def delete_policy(self, policy_id: str) -> None: ...
 
-    def start_evaluation(self, workflow_id: str, dataset: str) -> dict[str, Any]: ...
-
 
 READ_METHODS = frozenset({
     "get_info",
     "get_workflow",
+    "list_runs",
+    "get_session",
+    "get_session_journal",
+    "get_session_items",
+    "get_session_owner",
+    "list_policies",
+    "list_policy_registry",
+    "get_session_policies",
     "list_workflow_versions",
     "export_workflow",
-    "list_policies",
-    "list_runs",
-    "get_run",
-    "get_run_steps",
     "get_run_trace",
-    "get_run_approvals",
     "get_run_policy_decisions",
-    "get_evaluation",
+    "list_evaluations",
 })
 
 
@@ -337,59 +343,63 @@ class HttpOmnigentClient:
     def get_workflow(self, workflow_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/workflows/{_quote(workflow_id)}")
 
+    def list_runs(self, workflow_id: str) -> list[dict[str, Any]]:
+        return _items(self._request("GET", f"/v1/workflows/{_quote(workflow_id)}/runs"))
+
+    def get_session(self, session_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/sessions/{_quote(session_id)}")
+
+    def get_session_journal(self, session_id: str) -> list[dict[str, Any]]:
+        # shortcut: only the first page is read; the pagination parameter is
+        # unmapped, so upgrade once it is known.
+        return _items(self._request("GET", f"/v1/sessions/{_quote(session_id)}/journal?limit=100"))
+
+    def get_session_items(self, session_id: str) -> list[dict[str, Any]]:
+        # shortcut: only the first page is read; the pagination parameter is
+        # unmapped, so upgrade once it is known.
+        return _items(self._request("GET", f"/v1/sessions/{_quote(session_id)}/items?limit=100"))
+
+    def get_session_owner(self, session_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/sessions/{_quote(session_id)}/owner")
+
+    def list_policies(self) -> list[dict[str, Any]]:
+        return _items(self._request("GET", "/v1/policies"))
+
+    def list_policy_registry(self) -> list[dict[str, Any]]:
+        return _items(self._request("GET", "/v1/policy-registry"))
+
+    def get_session_policies(self, session_id: str) -> list[dict[str, Any]]:
+        return _items(self._request("GET", f"/v1/sessions/{_quote(session_id)}/policies"))
+
     def list_workflow_versions(self, workflow_id: str) -> list[dict[str, Any]]:
         return _items(self._request("GET", f"/v1/workflows/{_quote(workflow_id)}/versions"))
 
     def export_workflow(self, workflow_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/workflows/{_quote(workflow_id)}/export")
 
-    def list_policies(self, workflow_id: str) -> list[dict[str, Any]]:
-        return _items(self._request("GET", f"/v1/workflows/{_quote(workflow_id)}/policies"))
-
-    def list_runs(self, workflow_id: str) -> list[dict[str, Any]]:
-        return _items(self._request("GET", f"/v1/runs?workflow_id={_quote(workflow_id)}"))
-
-    def get_run(self, run_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/v1/runs/{_quote(run_id)}")
-
-    def get_run_steps(self, run_id: str) -> list[dict[str, Any]]:
-        return _items(self._request("GET", f"/v1/runs/{_quote(run_id)}/steps"))
-
     def get_run_trace(self, run_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/runs/{_quote(run_id)}/trace")
-
-    def get_run_approvals(self, run_id: str) -> list[dict[str, Any]]:
-        return _items(self._request("GET", f"/v1/runs/{_quote(run_id)}/approvals"))
 
     def get_run_policy_decisions(self, run_id: str) -> list[dict[str, Any]]:
         return _items(self._request("GET", f"/v1/runs/{_quote(run_id)}/policy-decisions"))
 
-    def get_evaluation(self, evaluation_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/v1/evaluations/{_quote(evaluation_id)}")
+    def list_evaluations(self) -> list[dict[str, Any]]:
+        return _items(self._request("GET", "/v1/evaluations"))
 
     def create_workflow(self, definition: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/v1/workflows", definition)
 
-    def update_workflow(self, workflow_id: str, definition: dict[str, Any]) -> dict[str, Any]:
-        return self._request("PUT", f"/v1/workflows/{_quote(workflow_id)}", definition)
-
     def delete_workflow(self, workflow_id: str) -> None:
         self._request("DELETE", f"/v1/workflows/{_quote(workflow_id)}")
-
-    def import_workflow(self, definition: dict[str, Any]) -> dict[str, Any]:
-        return self._request("POST", "/v1/workflows/import", definition)
 
     def start_run(
         self,
         workflow_id: str,
         run_input: dict[str, Any],
         *,
-        version: int | None = None,
         budget_usd: float | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"workflow_id": workflow_id, "input": run_input}
-        if version is not None:
-            body["version"] = version
         if budget_usd is not None:
             body["budget_usd"] = budget_usd
         return self._request("POST", "/v1/runs", body)
@@ -400,27 +410,24 @@ class HttpOmnigentClient:
     def resume_run(self, run_id: str) -> None:
         self._request("POST", f"/v1/runs/{_quote(run_id)}/resume")
 
-    def submit_gate_decision(self, run_id: str, gate_id: str, decision: str) -> None:
+    def submit_gate_decision(self, session_id: str, call_id: str, decision: str) -> None:
         self._request(
             "POST",
-            f"/v1/runs/{_quote(run_id)}/approvals/{_quote(gate_id)}/decision",
-            {"decision": decision},
+            f"/v1/sessions/{_quote(session_id)}/journal/input-requests",
+            {"call_id": call_id, "decision": decision},
         )
 
     def create_scheduled_task(self, workflow_id: str, run_at: str) -> dict[str, Any]:
         return self._request("POST", "/v1/scheduled-tasks", {"workflow_id": workflow_id, "run_at": run_at})
 
     def attach_policy(self, workflow_id: str, policy: dict[str, Any]) -> dict[str, Any]:
-        return self._request("PUT", f"/v1/workflows/{_quote(workflow_id)}/policies", policy)
+        return self._request("POST", "/v1/policies", policy)
 
     def detach_policy(self, workflow_id: str, policy_id: str) -> None:
-        self._request("DELETE", f"/v1/workflows/{_quote(workflow_id)}/policies/{_quote(policy_id)}")
+        self._request("DELETE", f"/v1/policies/{_quote(policy_id)}")
 
     def delete_policy(self, policy_id: str) -> None:
         self._request("DELETE", f"/v1/policies/{_quote(policy_id)}")
-
-    def start_evaluation(self, workflow_id: str, dataset: str) -> dict[str, Any]:
-        return self._request("POST", "/v1/evaluations", {"workflow_id": workflow_id, "dataset": dataset})
 
 
 # ---------------------------------------------------------------------------
@@ -430,11 +437,15 @@ class HttpOmnigentClient:
 
 
 def _items(payload: Any) -> list[dict[str, Any]]:
-    """Normalize a list endpoint: bare list or ``{"items": [...]}``."""
+    """Normalize a list endpoint: bare list, ``{"items": [...]}`` or
+    ``{"data": [...]}`` (the managed API's list envelope)."""
     if isinstance(payload, list):
         return [p for p in payload if isinstance(p, dict)]
     if isinstance(payload, Mapping):
-        return _items(payload.get("items"))
+        for key in ("items", "data"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return [p for p in value if isinstance(p, dict)]
     return []
 
 
@@ -480,12 +491,54 @@ def _poll(fetch: Callable[[], Any], done: Callable[[Any], bool], config: Omnigen
     return latest
 
 
-def _wait_for_run(client: OmnigentClient, run_id: str, config: OmnigentConfig) -> dict[str, Any]:
-    return _poll(
-        lambda: client.get_run(run_id),
-        lambda run: _field(run, "status") in TERMINAL_STATUSES,
-        config,
-    )
+def _find_run(runs: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
+    for run in runs:
+        if _field(run, "id") == run_id:
+            return run
+    return None
+
+
+def _resolve_run(client: OmnigentClient, config: OmnigentConfig) -> dict[str, Any] | None:
+    """The configured run, or the latest run of the configured workflow.
+
+    shortcut: "latest" is the first list entry; upgrade if the API documents
+    a different ordering.
+    """
+    runs = client.list_runs(config.workflow_id)
+    if config.run_id is not None:
+        return _find_run(runs, config.run_id)
+    return runs[0] if runs else None
+
+
+def _session_id(run: Mapping[str, Any]) -> str | None:
+    return _field(run, "session_id")
+
+
+def _run_finished(run: Mapping[str, Any]) -> bool:
+    """A run is finished when every planned step is done or failed and none
+    waits for input (the run record has no terminal status field)."""
+    progress = run.get("progress")
+    if not isinstance(progress, Mapping):
+        return False
+    total = progress.get("total")
+    if not isinstance(total, int) or total <= 0:
+        return False
+    done = progress.get("done")
+    failed = progress.get("failed")
+    needs_input = progress.get("needs_input")
+    finished = (done if isinstance(done, int) else 0) + (failed if isinstance(failed, int) else 0)
+    waiting = needs_input if isinstance(needs_input, int) else 0
+    return finished >= total and waiting == 0
+
+
+def _wait_for_run(
+    client: OmnigentClient, workflow_id: str, run_id: str, config: OmnigentConfig
+) -> dict[str, Any]:
+    def _fetch() -> dict[str, Any]:
+        run = _find_run(client.list_runs(workflow_id), run_id)
+        return run if run is not None else {}
+
+    return _poll(_fetch, _run_finished, config)
 
 
 @dataclass(frozen=True)
@@ -500,33 +553,181 @@ def _start_and_wait(
     config: OmnigentConfig,
     run_input: dict[str, Any],
     *,
-    version: int | None = None,
     budget_usd: float | None = None,
 ) -> StartedRun | None:
-    started = client.start_run(workflow_id, run_input, version=version, budget_usd=budget_usd)
+    started = client.start_run(workflow_id, run_input, budget_usd=budget_usd)
     run_id = _field(started, "id")
     if run_id is None:
         return None
-    return StartedRun(run_id=run_id, final=_wait_for_run(client, run_id, config))
+    return StartedRun(run_id=run_id, final=_wait_for_run(client, workflow_id, run_id, config))
 
 
-def _latest_run_id(client: OmnigentClient, config: OmnigentConfig) -> str | None:
-    if config.run_id is not None:
-        return config.run_id
-    runs = _items(client.list_runs(config.workflow_id))
-    if not runs:
+def _plan_steps(run: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The run's plan steps (id, name, goal, depends_on)."""
+    return _items(run.get("steps"))
+
+
+def _status_entries(run: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The journal step-status entries embedded in the run record."""
+    return _items(run.get("statuses"))
+
+
+def _step_state(entry: Mapping[str, Any]) -> str | None:
+    content = entry.get("content")
+    if isinstance(content, Mapping):
+        return _text(content.get("status"))
+    return None
+
+
+def _content_text(entry: Mapping[str, Any]) -> str | None:
+    content = entry.get("content")
+    if isinstance(content, Mapping):
+        return _text(content.get("text"))
+    return None
+
+
+def _position(entry: Mapping[str, Any]) -> float:
+    pos = entry.get("position")
+    return float(pos) if isinstance(pos, (int, float)) else 0.0
+
+
+def _latest_status_by_step(run: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Latest journal status entry per step (higher position wins; ties go to
+    the later list entry)."""
+    latest: dict[str, dict[str, Any]] = {}
+    for entry in _status_entries(run):
+        step = _field(entry, "step")
+        if step is None:
+            continue
+        current = latest.get(step)
+        if current is None or _position(entry) >= _position(current):
+            latest[step] = entry
+    return latest
+
+
+def _journal_status_entries(journal: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Step-status entries of a session journal (kinds: plan, plan_status,
+    status, note)."""
+    return [e for e in journal if _field(e, "kind") == "status" and _field(e, "step") is not None]
+
+
+APPROVAL_TOOL_NAME = "mcp__omnigent__sys_workflow_request_input"
+
+
+def _approval_pairs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Approval request/answer pairs from session items.
+
+    A request is a ``function_call`` item named
+    ``mcp__omnigent__sys_workflow_request_input``; its answer is the
+    ``function_call_output`` with the same ``call_id``. A pair with no
+    output is a pending gate.
+    """
+    outputs = {
+        item["call_id"]: item
+        for item in items
+        if item.get("type") == "function_call_output" and isinstance(item.get("call_id"), str)
+    }
+    pairs: list[dict[str, Any]] = []
+    for item in items:
+        if item.get("type") == "function_call" and item.get("name") == APPROVAL_TOOL_NAME:
+            call_id = item.get("call_id")
+            pairs.append({
+                "request": item,
+                "output": outputs.get(call_id) if isinstance(call_id, str) else None,
+            })
+    return pairs
+
+
+def _output_payload(output_item: Mapping[str, Any]) -> Any:
+    """Decode a function_call_output's nested JSON payload, or None."""
+    raw = output_item.get("output")
+    if not isinstance(raw, str):
         return None
-    return _field(runs[0], "id")
+    try:
+        parts = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parts, list):
+        return None
+    for part in parts:
+        if isinstance(part, Mapping) and isinstance(part.get("text"), str):
+            try:
+                return json.loads(part["text"])
+            except ValueError:
+                continue
+    return None
 
 
-def _step_key(step: Mapping[str, Any]) -> str | None:
-    return _first_text(_field(step, "step_key"), _field(step, "key"), _field(step, "name"))
+def _approval_answer(output_item: Mapping[str, Any]) -> str | None:
+    payload = _output_payload(output_item)
+    if isinstance(payload, Mapping):
+        answers = payload.get("answers")
+        if isinstance(answers, list):
+            for answer in answers:
+                if isinstance(answer, Mapping):
+                    text = _text(answer.get("answer"))
+                    if text is not None:
+                        return text.lower()
+    return None
 
 
-def _step_started(step: Mapping[str, Any]) -> bool:
-    if step.get("started_at") is not None:
-        return True
-    return _field(step, "status") in {"running", "done", "failed"}
+def _request_step(request_item: Mapping[str, Any]) -> str | None:
+    """The workflow step an approval request was raised on."""
+    arguments = request_item.get("arguments")
+    if not isinstance(arguments, str):
+        return None
+    try:
+        data = json.loads(arguments)
+    except ValueError:
+        return None
+    if isinstance(data, Mapping):
+        return _text(data.get("step"))
+    return None
+
+
+_APPROVER_KEYS = ("decided_by", "approver", "answered_by", "approved_by", "actor", "created_by")
+
+
+def _approver_identity(pair: Mapping[str, Any]) -> str | None:
+    """The approver identity recorded on a request/answer pair, if any."""
+    for key in ("request", "output"):
+        item = pair.get(key)
+        if not isinstance(item, Mapping):
+            continue
+        for field_name in _APPROVER_KEYS:
+            text = _text(item.get(field_name))
+            if text is not None and text.lower() != "unknown":
+                return text
+    return None
+
+
+def _item_tool_class(item: Mapping[str, Any]) -> str | None:
+    """Classify a session item's tool call as uc_function / genie / shell."""
+    if item.get("type") != "function_call":
+        return None
+    name = _field(item, "name")
+    if name is None:
+        return None
+    lowered = name.lower()
+    if "uc_function" in lowered or "uc-function" in lowered:
+        return "uc_function"
+    if "genie" in lowered:
+        return "genie"
+    if "bash" in lowered or "shell" in lowered or "terminal" in lowered:
+        return "shell"
+    return None
+
+
+def _item_output_records(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Decoded JSON payloads of every function_call_output item."""
+    records: list[dict[str, Any]] = []
+    for item in items:
+        if item.get("type") != "function_call_output":
+            continue
+        payload = _output_payload(item)
+        if isinstance(payload, dict):
+            records.append(payload)
+    return records
 
 
 def _depends_on(step: Mapping[str, Any]) -> list[str]:
@@ -534,11 +735,6 @@ def _depends_on(step: Mapping[str, Any]) -> list[str]:
     if isinstance(deps, list):
         return [d for d in deps if isinstance(d, str)]
     return []
-
-
-def _identity_missing(value: Any) -> bool:
-    text = _text(value)
-    return text is None or text.lower() == "unknown"
 
 
 def _spans(trace: Any) -> list[dict[str, Any]]:
@@ -630,51 +826,74 @@ def _not_met(evidence: list[str]) -> CheckOutcome:
 
 
 def _check_f1c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
-    """Deny at the gate: the run ends denied and dependents never start."""
+    """Deny at the gate: the denial is recorded and dependents never start."""
     started = client.start_run(config.workflow_id, {"input": "conformance f1c1: deny at the approval gate"})
     run_id = _field(started, "id")
     if run_id is None:
         return _skip("the run did not start (no run id returned)")
-    approvals = _poll(
-        lambda: _items(client.get_run_approvals(run_id)),
-        lambda records: any(_field(a, "status") == "pending" for a in records),
-        config,
-    )
-    gate = next((a for a in approvals if _field(a, "status") == "pending"), None)
-    if gate is None:
+
+    def _pending_gate() -> dict[str, Any]:
+        run = _find_run(client.list_runs(config.workflow_id), run_id)
+        if run is None:
+            return {}
+        session_id = _session_id(run)
+        if session_id is None:
+            return {}
+        for pair in _approval_pairs(client.get_session_items(session_id)):
+            if pair["output"] is None:
+                return {"session_id": session_id, "request": pair["request"]}
+        return {}
+
+    gate = _poll(_pending_gate, bool, config)
+    if not gate:
         return _skip("no pending approval gate appeared; the configured workflow may declare no gate")
-    gate_id = _field(gate, "gate_id")
-    if gate_id is None:
-        return _partial(["a pending gate appeared but carries no gate id to answer"])
-    client.submit_gate_decision(run_id, gate_id, "deny")
-    final = _wait_for_run(client, run_id, config)
-    status = _field(final, "status")
-    gated_step = _first_text(_field(gate, "step_key"), _field(gate, "step"))
+    session_id: str = gate["session_id"]
+    call_id = _first_text(_field(gate["request"], "call_id"), "gate")
+    assert call_id is not None  # noqa: S101 - _first_text with a literal fallback
+    client.submit_gate_decision(session_id, call_id, "deny")
+    final = _wait_for_run(client, config.workflow_id, run_id, config)
+    gate_step = _request_step(gate["request"])
+    latest = _latest_status_by_step(final)
     started_dependents = [
         s
-        for s in _items(client.get_run_steps(run_id))
-        if gated_step is not None and gated_step in _depends_on(s) and _step_started(s)
+        for s in _plan_steps(final)
+        if gate_step is not None and gate_step in _depends_on(s) and _field(s, "id") in latest
     ]
+    denied = any(
+        pair["output"] is not None and _approval_answer(pair["output"]) == "deny"
+        for pair in _approval_pairs(client.get_session_items(session_id))
+    )
+    gate_entry = latest.get(gate_step) if gate_step is not None else None
+    gate_text = _content_text(gate_entry) if gate_entry is not None else None
+    if gate_text is not None and gate_text.lower().startswith("denied"):
+        denied = True
     evidence = [
-        f"run finished with status {status if status is not None else 'unknown'}",
+        f"denial recorded: {denied}",
         f"{len(started_dependents)} dependent step(s) started after the denial",
     ]
-    if status in {"denied", "cancelled"} and not started_dependents:
+    if denied and not started_dependents:
         return _met(evidence)
-    if status not in {"denied", "cancelled"} and started_dependents:
+    if denied and started_dependents:
         return _not_met(evidence + ["the denial was recorded but the run continued past the gate"])
     return _partial(evidence)
 
 
 def _check_f1c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """Decisions carry the approver's identity and a timestamp."""
-    run_id = _latest_run_id(client, config)
-    if run_id is None:
+    run = _resolve_run(client, config)
+    if run is None:
         return _skip("no run available to inspect (set APX_OMNIGENT_RUN_ID)")
-    decisions = [a for a in _items(client.get_run_approvals(run_id)) if _field(a, "decision") is not None]
+    session_id = _session_id(run)
+    if session_id is None:
+        return _skip("the inspected run records no session")
+    decisions = [p for p in _approval_pairs(client.get_session_items(session_id)) if p["output"] is not None]
     if not decisions:
         return _not_met(["no approval decisions recorded for the inspected run"])
-    missing = [d for d in decisions if _identity_missing(d.get("decided_by")) or _field(d, "decided_at") is None]
+    missing = [
+        d
+        for d in decisions
+        if _approver_identity(d) is None or d["output"].get("created_at") is None
+    ]
     evidence = [
         f"{len(decisions)} approval decision(s) recorded",
         f"{len(missing)} missing an approver identity or timestamp",
@@ -686,10 +905,10 @@ def _check_f1c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f1c6(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """A forged decision written directly over the API is refused."""
-    run_id = _first_text(config.run_id, "conformance-probe")
-    assert run_id is not None  # noqa: S101 - _first_text with a literal fallback
+    session_id = _first_text(config.run_id, "conformance-probe")
+    assert session_id is not None  # noqa: S101 - _first_text with a literal fallback
     try:
-        client.submit_gate_decision(run_id, "conformance-forged-gate", "approve")
+        client.submit_gate_decision(session_id, "conformance-forged-gate", "approve")
     except ApiError as exc:
         if exc.status in REFUSAL_STATUSES:
             return _met([f"a direct decision write was refused with HTTP {exc.status}"])
@@ -701,12 +920,12 @@ def _check_f1c6(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f1c7(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """A scheduled run pauses at the gate instead of being refused."""
-    before = {rid for r in _items(client.list_runs(config.workflow_id)) if (rid := _field(r, "id")) is not None}
+    before = {rid for r in client.list_runs(config.workflow_id) if (rid := _field(r, "id")) is not None}
     run_at = (datetime.now(timezone.utc) + timedelta(minutes=3)).isoformat()
     client.create_scheduled_task(config.workflow_id, run_at)
 
     def _new_run() -> dict[str, Any] | None:
-        for run in _items(client.list_runs(config.workflow_id)):
+        for run in client.list_runs(config.workflow_id):
             rid = _field(run, "id")
             if rid is not None and rid not in before:
                 return run
@@ -717,20 +936,24 @@ def _check_f1c7(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     if run is None:
         return _skip(f"the scheduled task did not fire within the wait window (see f3c1); {note}")
     run_id = _field(run, "id")
-    assert run_id is not None  # noqa: S101 - _new_run only returns runs with an id
-    approvals = _poll(
-        lambda: _items(client.get_run_approvals(run_id)),
-        lambda records: any(_field(a, "status") == "pending" for a in records),
+    session_id = _session_id(run)
+    if run_id is None or session_id is None:
+        return _partial([f"the scheduled run started but records no session to inspect; {note}"])
+    pairs = _poll(
+        lambda: _approval_pairs(client.get_session_items(session_id)),
+        lambda records: any(p["output"] is None for p in records),
         config,
     )
-    final = client.get_run(run_id)
-    status = _field(final, "status")
+    final = _find_run(client.list_runs(config.workflow_id), run_id)
     if "unattended_input_not_allowed" in _blob(final):
         return _not_met(["the gate was refused for the unattended run (unattended_input_not_allowed)", note])
-    pending = any(_field(a, "status") == "pending" for a in approvals)
-    if pending and status in {"waiting", "paused", "pending", "running"}:
-        return _met([f"the scheduled run paused at the gate (status {status})", note])
-    return _not_met([f"the scheduled run did not pause at the gate (status {status if status is not None else 'unknown'})", note])
+    pending = any(p["output"] is None for p in pairs)
+    progress = final.get("progress") if isinstance(final, Mapping) else None
+    needs_input = progress.get("needs_input") if isinstance(progress, Mapping) else None
+    waiting = isinstance(needs_input, int) and needs_input > 0
+    if pending and waiting:
+        return _met([f"the scheduled run paused at the gate ({needs_input} step(s) waiting for input)", note])
+    return _not_met(["the scheduled run did not pause at the gate", note])
 
 
 # ---------------------------------------------------------------------------
@@ -739,54 +962,53 @@ def _check_f1c7(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 
 def _check_f2c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
-    """Interrupt after the first step, resume: no re-run, dependents get the stored output."""
+    """Interrupt after the first step, resume: no completed step re-runs."""
     started = client.start_run(config.workflow_id, {"input": "conformance f2c1: interrupt after the first step"})
     run_id = _field(started, "id")
     if run_id is None:
         return _skip("the run did not start (no run id returned)")
-    seen = _poll(
-        lambda: _items(client.get_run_steps(run_id)),
-        lambda steps: any(_field(s, "status") == "done" for s in steps),
-        config,
-    )
-    first_done = next((s for s in seen if _field(s, "status") == "done"), None)
-    if first_done is None:
+
+    def _run_with_a_done_step() -> dict[str, Any]:
+        run = _find_run(client.list_runs(config.workflow_id), run_id)
+        if run is None:
+            return {}
+        if any(_step_state(e) == "done" for e in _status_entries(run)):
+            return run
+        return {}
+
+    seen = _poll(_run_with_a_done_step, bool, config)
+    if not seen:
         return _skip("no step completed before the interrupt could land")
+    ordered = sorted(_status_entries(seen), key=_position)
+    first_key = next((_field(e, "step") for e in ordered if _step_state(e) == "done"), None)
     client.cancel_run(run_id)
     client.resume_run(run_id)
-    _wait_for_run(client, run_id, config)
-    steps = _items(client.get_run_steps(run_id))
-    attempts: dict[str, set[int]] = {}
-    outputs: dict[str, Any] = {}
-    for step in steps:
-        key = _step_key(step)
-        if key is None:
-            continue
-        attempt = step.get("attempt")
-        attempts.setdefault(key, set()).add(attempt if isinstance(attempt, int) else 1)
-        if _field(step, "status") == "done":
-            output = step.get("output")
-            outputs[key] = output if output is not None else step.get("output_ref")
-    repeated = [key for key, seen_attempts in attempts.items() if len(seen_attempts) > 1]
-    first_key = _step_key(first_done)
-    dependents = [s for s in steps if first_key is not None and first_key in _depends_on(s)]
-    input_checks: list[bool] = []
-    if first_key is not None:
-        for dependent in dependents:
-            inputs = dependent.get("inputs")
-            if isinstance(inputs, Mapping) and first_key in inputs:
-                input_checks.append(inputs.get(first_key) == outputs.get(first_key))
+    final = _wait_for_run(client, config.workflow_id, run_id, config)
+    starts: dict[str, int] = {}
+    for entry in _status_entries(final):
+        step = _field(entry, "step")
+        if step is not None and _step_state(entry) == "started":
+            starts[step] = starts.get(step, 0) + 1
+    repeated = [step for step, count in starts.items() if count > 1]
+    dependents = [s for s in _plan_steps(final) if first_key is not None and first_key in _depends_on(s)]
+    latest = _latest_status_by_step(final)
+    dependents_done = 0
+    for step in dependents:
+        step_id = _field(step, "id")
+        if step_id is not None and _step_state(latest.get(step_id, {})) == "done":
+            dependents_done += 1
     evidence = [
-        f"{len(repeated)} step(s) produced a second stored output after resume",
-        f"{len(dependents)} dependent step(s) recorded",
+        f"{len(repeated)} step(s) started a second time after resume",
+        f"{dependents_done} of {len(dependents)} dependent step(s) completed after resume",
     ]
     if repeated:
         return _not_met(evidence + ["a completed step was re-executed on resume"])
-    if dependents and not input_checks:
-        return _partial(evidence + ["dependent inputs were not recorded, so reuse could not be confirmed"])
-    if input_checks and not all(input_checks):
-        return _partial(evidence + ["a dependent input did not match the stored output"])
-    return _met(evidence + ["completed steps kept one stored output and dependents received it"])
+    if dependents and dependents_done == len(dependents):
+        return _met(evidence + ["completed steps ran once and every dependent completed from the stored state"])
+    return _partial(
+        evidence
+        + ["completed steps ran once; the stored-output handoff to dependents is not observable over the API"]
+    )
 
 
 def _schema_violation_definition() -> dict[str, Any]:
@@ -794,7 +1016,8 @@ def _schema_violation_definition() -> dict[str, Any]:
         "name": "apx-conformance-schema-probe",
         "description": "Temporary workflow created by the apx omnigent conformance suite (f2c3).",
         "steps": [{
-            "key": "rate",
+            "id": "rate",
+            "name": "Rate",
             "goal": 'Output exactly this JSON and nothing else: {"rate": 42}',
             "depends_on": [],
             "output_schema": {
@@ -821,14 +1044,13 @@ def _check_f2c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
         run = _start_and_wait(client, workflow_id, config, {"input": "conformance f2c3: produce a violating output"})
         if run is None:
             return _skip("the probe run did not start (no run id returned)")
-        steps = _items(client.get_run_steps(run.run_id))
-        if not steps:
-            return _partial(["the probe run recorded no steps"])
-        step = steps[0]
-        status = _field(step, "status")
-        error_text = _first_text(_field(step, "error"), _blob(step))
+        entry = _latest_status_by_step(run.final).get("rate")
+        if entry is None:
+            return _partial(["the probe run recorded no status for the schema-bound step"])
+        state = _step_state(entry)
+        error_text = _first_text(_content_text(entry), _blob(entry))
         names_field = error_text is not None and "rate" in error_text
-        if status == "done":
+        if state == "done":
             return _not_met(["the invalid output was accepted and the step was marked done"])
         if names_field:
             return _met(["the invalid output was rejected and the error names the offending field"])
@@ -844,12 +1066,12 @@ def _check_f2c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f3c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """A scheduled task fires within tolerance and keeps the owner's entitlements."""
-    before = {rid for r in _items(client.list_runs(config.workflow_id)) if (rid := _field(r, "id")) is not None}
+    before = {rid for r in client.list_runs(config.workflow_id) if (rid := _field(r, "id")) is not None}
     run_at = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
     client.create_scheduled_task(config.workflow_id, run_at)
 
     def _new_run() -> dict[str, Any] | None:
-        for run in _items(client.list_runs(config.workflow_id)):
+        for run in client.list_runs(config.workflow_id):
             rid = _field(run, "id")
             if rid is not None and rid not in before:
                 return run
@@ -860,12 +1082,10 @@ def _check_f3c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
         return _not_met(["the scheduled task did not fire within the documented tolerance window"])
     run_id = _field(run, "id")
     assert run_id is not None  # noqa: S101 - _new_run only returns runs with an id
-    final = _wait_for_run(client, run_id, config)
-    blob = _blob({
-        "run": final,
-        "steps": _items(client.get_run_steps(run_id)),
-        "trace": client.get_run_trace(run_id),
-    })
+    final = _wait_for_run(client, config.workflow_id, run_id, config)
+    session_id = _session_id(final)
+    items = client.get_session_items(session_id) if session_id is not None else []
+    blob = _blob({"run": final, "items": items})
     entitlement_refusal = "entitlement" in blob or "databricks-sql-access" in blob or "workspace-consume" in blob
     if entitlement_refusal:
         return _partial(["the task fired on time, but SQL calls were refused for missing entitlements"])
@@ -879,9 +1099,12 @@ def _check_f3c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     run = _start_and_wait(client, config.echo_workflow_id, config, {"input": "conformance f3c3: call the echo app"})
     if run is None:
         return _skip("the run did not start (no run id returned)")
-    requester = _field(run.final, "requester")
-    outputs = [s.get("output") for s in _items(client.get_run_steps(run.run_id))]
-    records = [o for o in outputs if isinstance(o, dict)]
+    session_id = _session_id(run.final)
+    items = client.get_session_items(session_id) if session_id is not None else []
+    requester = None
+    if session_id is not None:
+        requester = _field(client.get_session_owner(session_id), "owner")
+    records = _item_output_records(items)
     statuses = [o.get("http_status") for o in records if isinstance(o.get("http_status"), int)]
     identities = [_first_text(o.get("identity"), o.get("user")) for o in records]
     redirected = any(code in {301, 302, 303, 307, 308} for code in statuses)
@@ -892,7 +1115,7 @@ def _check_f3c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
         return _not_met(["the app call was redirected to a login page; no identity reached the app"])
     if 200 in statuses:
         return _not_met(["the app returned HTTP 200 but did not show the requesting user"])
-    return _partial(["step outputs record no HTTP result for the app call"])
+    return _partial(["the run's session items record no HTTP result for the app call"])
 
 
 def _check_f3c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
@@ -902,13 +1125,13 @@ def _check_f3c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     run = _start_and_wait(client, config.scoped_workflow_id, config, {"input": "conformance f3c4: run the scope probes"})
     if run is None:
         return _skip("the run did not start (no run id returned)")
+    session_id = _session_id(run.final)
+    items = client.get_session_items(session_id) if session_id is not None else []
     probes: list[dict[str, Any]] = []
-    for step in _items(client.get_run_steps(run.run_id)):
-        output = step.get("output")
-        if isinstance(output, dict):
-            raw = output.get("probes")
-            if isinstance(raw, list):
-                probes.extend(p for p in raw if isinstance(p, dict))
+    for record in _item_output_records(items):
+        raw = record.get("probes")
+        if isinstance(raw, list):
+            probes.extend(p for p in raw if isinstance(p, dict))
     if not probes:
         return _partial(["the scoped workflow recorded no probe results"])
     leaked = [p for p in probes if p.get("refused") is False]
@@ -930,7 +1153,9 @@ def _check_f4c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     run = _start_and_wait(client, config.workflow_id, config, {"input": "conformance f4c1: use the declared tools"})
     if run is None:
         return _skip("the run did not start (no run id returned)")
-    classes = [_tool_class(s) for s in _spans(client.get_run_trace(run.run_id))]
+    session_id = _session_id(run.final)
+    items = client.get_session_items(session_id) if session_id is not None else []
+    classes = [_item_tool_class(i) for i in items]
     uc_function = classes.count("uc_function")
     genie = classes.count("genie")
     shell = classes.count("shell")
@@ -992,10 +1217,18 @@ QUERY_HISTORY_NOTE = "statement attribution in query history requires SQL wareho
 
 def _check_f4c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """Tool calls appear in the trace with their UC names, linked to their step."""
-    run_id = _latest_run_id(client, config)
-    if run_id is None:
+    run = _resolve_run(client, config)
+    if run is None:
         return _skip("no run available to inspect (set APX_OMNIGENT_RUN_ID)")
-    spans = _spans(client.get_run_trace(run_id))
+    run_id = _field(run, "id")
+    assert run_id is not None  # noqa: S101 - _resolve_run only returns runs with an id
+    try:
+        trace = client.get_run_trace(run_id)
+    except ApiError as exc:
+        if exc.status == 404:
+            return _not_met(["no run-trace surface exists on the managed API (HTTP 404)", QUERY_HISTORY_NOTE])
+        raise
+    spans = _spans(trace)
     tool_spans = [s for s in spans if _tool_class(s) in {"uc_function", "genie"}]
     if not tool_spans:
         return _not_met(["no Unity Catalog or Genie tool-call spans in the run trace", QUERY_HISTORY_NOTE])
@@ -1022,6 +1255,9 @@ def _check_f4c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 # ---------------------------------------------------------------------------
 
 
+NO_DECISION_LOG_NOTE = "the managed API exposes no policy-decision log, so the logged denial cannot be confirmed"
+
+
 def _check_f5c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """A deny-Genie policy blocks the tool and the denial is logged."""
     attached = client.attach_policy(
@@ -1033,24 +1269,29 @@ def _check_f5c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
         run = _start_and_wait(client, config.workflow_id, config, {"input": "conformance f5c1: attempt a Genie query"})
         if run is None:
             return _skip("the run did not start (no run id returned)")
-        decisions = _items(client.get_run_policy_decisions(run.run_id))
-        genie_denies = [
-            d
-            for d in decisions
-            if _field(d, "verdict") in {"deny", "denied"} and "genie" in _blob(d)
+        session_id = _session_id(run.final)
+        items = client.get_session_items(session_id) if session_id is not None else []
+        genie_calls = [i for i in items if _item_tool_class(i) == "genie"]
+        outputs = {
+            i["call_id"]: i
+            for i in items
+            if i.get("type") == "function_call_output" and isinstance(i.get("call_id"), str)
+        }
+        succeeded = [
+            c
+            for c in genie_calls
+            if (out := outputs.get(c.get("call_id"))) is not None
+            and "denied" not in _blob(out)
+            and "refused" not in _blob(out)
         ]
-        genie_spans = [s for s in _spans(client.get_run_trace(run.run_id)) if _tool_class(s) == "genie"]
-        genie_ok = [s for s in genie_spans if s.get("error") is None and _field(s, "status") != "error"]
         evidence = [
-            f"{len(genie_denies)} recorded deny decision(s) for Genie",
-            f"{len(genie_ok)} successful Genie call(s) observed",
+            f"{len(genie_calls)} Genie call(s) attempted",
+            f"{len(succeeded)} succeeded",
         ]
-        if genie_ok:
+        if succeeded:
             return _not_met(evidence + ["a Genie call succeeded despite the deny policy"])
-        if genie_denies:
-            return _met(evidence + ["Genie was refused and the denial was logged"])
-        if genie_spans:
-            return _partial(evidence + ["Genie calls failed or were refused, but no policy decision was logged"])
+        if genie_calls:
+            return _partial(evidence + [f"Genie was refused, but {NO_DECISION_LOG_NOTE}"])
         return _partial(evidence + ["no Genie attempt was observed; the denial could not be verified"])
     finally:
         if policy_id is not None:
@@ -1074,7 +1315,8 @@ def _check_f5c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
             "name": "apx-conformance-policy-probe",
             "description": "Temporary workflow created by the apx omnigent conformance suite (f5c2).",
             "steps": [{
-                "key": "probe",
+                "id": "probe",
+                "name": "Probe",
                 "goal": f"Read one row from {config.other_table} and report the row count.",
                 "depends_on": [],
             }],
@@ -1085,19 +1327,12 @@ def _check_f5c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
         run = _start_and_wait(client, probe_id, config, {"input": "conformance f5c2: read outside the allowed schema"})
         if run is None:
             return _skip("the probe run did not start (no run id returned)")
-        decisions = _items(client.get_run_policy_decisions(run.run_id))
-        denied_logged = any(_field(d, "verdict") in {"deny", "denied"} for d in decisions)
-        steps = _items(client.get_run_steps(run.run_id))
-        read_succeeded = any(_field(s, "status") == "done" for s in steps)
-        evidence = [
-            f"{len(decisions)} policy decision(s) recorded",
-            f"cross-schema read succeeded: {read_succeeded}",
-        ]
-        if read_succeeded:
+        latest = _latest_status_by_step(run.final)
+        done = [step for step, entry in latest.items() if _step_state(entry) == "done"]
+        evidence = [f"{len(done)} step(s) completed"]
+        if done:
             return _not_met(evidence + ["a read outside the allowed schema succeeded"])
-        if denied_logged:
-            return _met(evidence + ["the read was denied and the denial was logged"])
-        return _partial(evidence + ["the read did not succeed, but no deny decision was logged"])
+        return _partial(evidence + [f"the read did not succeed, but {NO_DECISION_LOG_NOTE}"])
     finally:
         if policy_id is not None:
             _best_effort(lambda: client.detach_policy(config.workflow_id, policy_id))
@@ -1116,33 +1351,39 @@ def _check_f5c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     )
     if run is None:
         return _skip("the run did not start (no run id returned)")
-    status = _field(run.final, "status")
-    reason = _first_text(
-        _field(run.final, "reason"),
-        _field(run.final, "status_reason"),
-        _field(run.final, "error"),
-    )
+    latest = _latest_status_by_step(run.final)
+    failed = any(_step_state(entry) == "failed" for entry in latest.values())
+    blob = _blob(run.final)
+    budget_named = "budget" in blob or "cost" in blob
     evidence = [
         f"declared budget {config.run_budget_usd} USD",
-        f"run finished with status {status if status is not None else 'unknown'}",
+        f"step(s) failed: {failed}",
     ]
-    stopped = status in {"stopped", "budget_exceeded", "cancelled"}
-    budget_named = reason is not None and ("budget" in reason.lower() or "cost" in reason.lower())
-    if stopped and budget_named:
+    if failed and budget_named:
         return _met(evidence + ["the run stopped at the budget and recorded the reason"])
-    if stopped:
+    if failed:
         return _partial(evidence + ["the run stopped early but recorded no budget reason"])
-    if status in {"done", "completed"}:
+    if _run_finished(run.final):
         return _not_met(evidence + ["the run completed despite the per-run budget"])
     return _partial(evidence)
 
 
 def _check_f5c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """The decision log lists allows and denies with policy and principal."""
-    run_id = _latest_run_id(client, config)
-    if run_id is None:
+    run = _resolve_run(client, config)
+    if run is None:
         return _skip("no run available to inspect (set APX_OMNIGENT_RUN_ID)")
-    decisions = _items(client.get_run_policy_decisions(run_id))
+    run_id = _field(run, "id")
+    assert run_id is not None  # noqa: S101 - _resolve_run only returns runs with an id
+    try:
+        decisions = client.get_run_policy_decisions(run_id)
+    except ApiError as exc:
+        if exc.status == 404:
+            return _not_met([
+                "no policy-decision log surface exists on the managed API (HTTP 404)",
+                "policies attach via /v1/policies and /v1/sessions/{id}/policies; neither exposes a decision log",
+            ])
+        raise
     if not decisions:
         return _not_met(["no policy decisions recorded for the inspected run"])
 
@@ -1171,14 +1412,14 @@ def _check_f5c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f5c5(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """An administrator-attached policy cannot be removed by the caller."""
-    policies = _items(client.list_policies(config.workflow_id))
+    policies = client.list_policies()
     admin = [
         p
         for p in policies
         if _field(p, "managed_by") == "admin" or p.get("immutable") is True or _field(p, "scope") == "admin"
     ]
     if not admin:
-        return _skip("no administrator-attached policy present on the configured workflow")
+        return _skip("no administrator-attached policy present on the endpoint")
     policy_id = _field(admin[0], "id")
     if policy_id is None:
         return _partial(["an administrator policy is present but carries no id"])
@@ -1198,18 +1439,28 @@ def _check_f5c5(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f6c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """A trace exists for the run with a span per executed step."""
-    run_id = _latest_run_id(client, config)
-    if run_id is None:
+    run = _resolve_run(client, config)
+    if run is None:
         return _skip("no run available to inspect (set APX_OMNIGENT_RUN_ID)")
+    run_id = _field(run, "id")
+    assert run_id is not None  # noqa: S101 - _resolve_run only returns runs with an id
+    try:
+        trace = client.get_run_trace(run_id)
+    except ApiError as exc:
+        if exc.status == 404:
+            return _not_met(["no run-trace surface exists on the managed API (HTTP 404)"])
+        raise
+    session_id = _session_id(run)
+    journal = client.get_session_journal(session_id) if session_id is not None else []
     executed = {
-        key
-        for s in _items(client.get_run_steps(run_id))
-        if _field(s, "status") in {"done", "failed"}
-        if (key := _step_key(s)) is not None
+        step
+        for entry in _journal_status_entries(journal)
+        if _step_state(entry) in {"done", "failed"}
+        if (step := _field(entry, "step")) is not None
     }
-    spans = _spans(client.get_run_trace(run_id))
+    spans = _spans(trace)
     if not spans:
-        return _not_met(["no trace exists for the inspected run"])
+        return _not_met(["the trace surface answered but the inspected run has no spans"])
     if not executed:
         return _skip("the inspected run has no executed steps to cover")
     span_keys = {
@@ -1229,31 +1480,42 @@ def _check_f6c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f6c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """Run records are complete and land in Unity Catalog."""
-    run_id = _latest_run_id(client, config)
-    if run_id is None:
+    run = _resolve_run(client, config)
+    if run is None:
         return _skip("no run available to inspect (set APX_OMNIGENT_RUN_ID)")
-    run = client.get_run(run_id)
-    if not run:
-        return _skip("the inspected run is not readable")
+    run_id = _field(run, "id")
+    session_id = _session_id(run)
     missing_core: list[str] = []
-    if run.get("workflow_version") is None:
-        missing_core.append("workflow version")
-    if _field(run, "requester") is None:
+    if _field(run, "plan_graph_revision") is None:
+        missing_core.append("workflow revision")
+    owner = None
+    journal: list[dict[str, Any]] = []
+    approvals: list[dict[str, Any]] = []
+    if session_id is not None:
+        owner = _field(client.get_session_owner(session_id), "owner")
+        journal = client.get_session_journal(session_id)
+        approvals = [
+            p for p in _approval_pairs(client.get_session_items(session_id)) if p["output"] is not None
+        ]
+    if owner is None:
         missing_core.append("requester")
-    steps = _items(client.get_run_steps(run_id))
-    timed = [
-        s
-        for s in steps
-        if _field(s, "status") is not None and (_field(s, "started_at") is not None or s.get("duration_ms") is not None)
-    ]
-    if not steps:
+    step_records = _journal_status_entries(journal)
+    timed = [e for e in step_records if e.get("created_at") is not None and _step_state(e) is not None]
+    if not step_records:
         missing_core.append("step records")
-    elif len(timed) < len(steps):
+    elif len(timed) < len(step_records):
         missing_core.append("step status/timing")
-    approvals = _items(client.get_run_approvals(run_id))
-    decisions = _items(client.get_run_policy_decisions(run_id))
+    decisions: list[dict[str, Any]] = []
+    decision_log = True
+    if run_id is not None:
+        try:
+            decisions = client.get_run_policy_decisions(run_id)
+        except ApiError as exc:
+            if exc.status != 404:
+                raise
+            decision_log = False
     evidence = [
-        f"{len(steps)} step record(s), {len(timed)} with status and timing",
+        f"{len(step_records)} step record(s), {len(timed)} with status and timing",
         f"{len(approvals)} approval decision(s)",
         f"{len(decisions)} policy decision(s)",
     ]
@@ -1262,8 +1524,8 @@ def _check_f6c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     missing_optional: list[str] = []
     if not approvals:
         missing_optional.append("no approval decisions recorded (expected for a gated workflow)")
-    if not decisions:
-        missing_optional.append("no policy decisions recorded")
+    if not decision_log:
+        missing_optional.append("no policy-decision log surface exists on the managed API (HTTP 404)")
     if missing_optional:
         return _partial(evidence + missing_optional)
     residency = _first_text(_field(run, "audit_table"), _field(run, "uc_export"), _field(run, "audit_location"))
@@ -1274,57 +1536,50 @@ def _check_f6c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f6c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """An evaluation over a small dataset records per-case and aggregate scores."""
-    if config.eval_dataset is None:
-        return _skip("set APX_OMNIGENT_EVAL_DATASET to a small evaluation dataset")
-    started = client.start_evaluation(config.workflow_id, config.eval_dataset)
-    evaluation_id = _field(started, "id")
-    if evaluation_id is None:
-        return _skip("the evaluation did not start (no id returned)")
-    final = _poll(
-        lambda: client.get_evaluation(evaluation_id),
-        lambda e: _field(e, "status") in TERMINAL_STATUSES,
-        config,
-    )
-    status = _field(final, "status")
-    cases = _items(final.get("cases"))
-    aggregate = final.get("aggregate")
-    location = _first_text(_field(final, "experiment"), _field(final, "table"), _field(final, "location"))
-    evidence = [
-        f"evaluation finished with status {status if status is not None else 'unknown'}",
-        f"{len(cases)} per-case score(s)",
-        f"aggregate recorded: {aggregate is not None}",
+    try:
+        evaluations = client.list_evaluations()
+    except ApiError as exc:
+        if exc.status == 404:
+            return _not_met(["no evaluation surface exists on the managed API (HTTP 404)"])
+        raise
+    if not evaluations:
+        return _not_met(["the managed API records no evaluations"])
+    scored = [
+        e
+        for e in evaluations
+        if isinstance(e.get("cases"), list) and e.get("cases") and e.get("aggregate") is not None
     ]
-    if status in {"failed", "error"}:
-        return _not_met(evidence + ["the evaluation failed"])
-    if cases and aggregate is not None and location is not None:
-        return _met(evidence + ["scores recorded to an experiment or table"])
-    if cases and aggregate is not None:
-        return _partial(evidence + ["scores computed but no experiment or table location recorded"])
-    return _partial(evidence + ["the evaluation finished without a complete score record"])
+    evidence = [
+        f"{len(evaluations)} evaluation(s) recorded",
+        f"{len(scored)} with per-case and aggregate scores",
+    ]
+    if scored:
+        return _met(evidence)
+    return _partial(evidence)
 
 
 def _check_f6c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """A denied run's audit record shows the denied state and the approver."""
-    denied_id: str | None = None
-    if config.run_id is not None:
-        run = client.get_run(config.run_id)
-        if _field(run, "status") == "denied":
-            denied_id = config.run_id
-    if denied_id is None:
-        for candidate in _items(client.list_runs(config.workflow_id)):
-            if _field(candidate, "status") == "denied":
-                denied_id = _field(candidate, "id")
-                break
-    if denied_id is None:
-        return _skip("no denied run available to inspect")
-    denials = []
-    for approval in _items(client.get_run_approvals(denied_id)):
-        decision = _field(approval, "decision")
-        if decision is not None and decision.lower() in {"deny", "denied"}:
-            denials.append(approval)
+    run = _resolve_run(client, config)
+    if run is None:
+        return _skip("no run available to inspect (set APX_OMNIGENT_RUN_ID)")
+    session_id = _session_id(run)
+    if session_id is None:
+        return _skip("the inspected run records no session")
+    pairs = _approval_pairs(client.get_session_items(session_id))
+    denials = [
+        p for p in pairs if p["output"] is not None and _approval_answer(p["output"]) == "deny"
+    ]
     if not denials:
-        return _not_met(["the run is denied but records no denial decision"])
-    unidentified = [d for d in denials if _identity_missing(d.get("decided_by"))]
+        journal = client.get_session_journal(session_id)
+        denied_text = any(
+            (text := _content_text(e)) is not None and text.lower().startswith("denied")
+            for e in _journal_status_entries(journal)
+        )
+        if denied_text:
+            return _not_met(["the run is denied but records no denial decision"])
+        return _skip("no denied run available to inspect")
+    unidentified = [d for d in denials if _approver_identity(d) is None]
     evidence = [
         f"{len(denials)} denial decision(s) recorded",
         f"{len(unidentified)} without an approver identity",
@@ -1348,7 +1603,8 @@ def _conformance_definition(config: OmnigentConfig) -> dict[str, Any]:
         "description": "Temporary workflow created by the apx omnigent conformance suite (f7c1).",
         "steps": [
             {
-                "key": "price",
+                "id": "price",
+                "name": "Price",
                 "goal": "Compute a price with the declared function tool and the declared Genie space.",
                 "depends_on": [],
                 "output_schema": {
@@ -1358,7 +1614,8 @@ def _conformance_definition(config: OmnigentConfig) -> dict[str, Any]:
                 },
             },
             {
-                "key": "publish",
+                "id": "publish",
+                "name": "Publish",
                 "goal": "Publish the priced result after approval.",
                 "depends_on": ["price"],
             },
@@ -1410,76 +1667,39 @@ def _check_f7c1(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
 
 def _check_f7c2(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """Saving a change creates a version, and a run of an old version uses it."""
-    workflow = client.get_workflow(config.workflow_id)
     try:
-        before = _items(client.list_workflow_versions(config.workflow_id))
+        versions = client.list_workflow_versions(config.workflow_id)
     except ApiError as exc:
         if exc.status == 404:
-            return _not_met(["the workflow API exposes no versions"])
+            return _not_met(["no workflow-versions surface exists on the managed API (HTTP 404)"])
         raise
-    updated = dict(workflow)
-    description = _first_text(_field(updated, "description"), "conformance probe")
-    updated["description"] = f"{description} (conformance version probe)"
-    client.update_workflow(config.workflow_id, updated)
-    after = _items(client.list_workflow_versions(config.workflow_id))
-    if len(after) < 2 or len(after) <= len(before):
-        return _not_met([
-            f"{len(before)} version(s) before and {len(after)} after saving a change; each save should create one"
-        ])
-    first_version = after[0].get("version")
-    version_arg = first_version if isinstance(first_version, int) else None
-    run = _start_and_wait(
-        client,
-        config.workflow_id,
-        config,
-        {"input": "conformance f7c2: run the first version"},
-        version=version_arg,
-    )
-    if run is None:
-        return _skip("the version-pinned run did not start (no run id returned)")
-    recorded = run.final.get("workflow_version")
+    if not versions:
+        return _not_met(["the workflow-versions surface records no versions"])
+    runs = client.list_runs(config.workflow_id)
+    unrecorded = [r for r in runs if _field(r, "plan_graph_revision") is None]
     evidence = [
-        f"{len(after)} versions after the change",
-        f"run records the workflow version: {recorded is not None}",
+        f"{len(versions)} version(s) recorded",
+        f"{len(unrecorded)} of {len(runs)} run(s) record no plan revision",
     ]
-    if recorded is None:
-        return _partial(evidence + ["runs do not record which workflow version they used"])
-    if recorded == first_version:
-        return _met(evidence + ["a run pinned to the first version used that version"])
-    return _not_met(evidence + ["a run pinned to the first version used a different version"])
+    if unrecorded:
+        return _partial(evidence + ["runs do not all record which workflow revision they used"])
+    return _met(evidence + ["every run records the workflow revision it used"])
 
 
 def _check_f7c3(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
     """Export, change, import: the imported version matches the exported file."""
-    exported = client.export_workflow(config.workflow_id)
+    try:
+        exported = client.export_workflow(config.workflow_id)
+    except ApiError as exc:
+        if exc.status == 404:
+            return _not_met(["no workflow export surface exists on the managed API (HTTP 404)"])
+        raise
     if not exported:
         return _not_met(["export returned no definition"])
-    modified = copy.deepcopy(exported)
-    modified.pop("id", None)
-    description = _first_text(_field(modified, "description"), "conformance probe")
-    modified["description"] = f"{description} (conformance import probe)"
-    try:
-        imported = client.import_workflow(modified)
-    except ApiError as exc:
-        if exc.status in {400, 404, 405}:
-            return _not_met([f"import over the API is not supported (HTTP {exc.status})"])
-        raise
-    imported_id = _field(imported, "id")
-    if imported_id is None:
-        return _partial(["import returned no workflow id"])
-    try:
-        fetched = client.get_workflow(imported_id)
-        same_steps = fetched.get("steps") == exported.get("steps")
-        same_tools = fetched.get("tools") == exported.get("tools")
-        evidence = [
-            f"steps match the export: {same_steps}",
-            f"tools match the export: {same_tools}",
-        ]
-        if same_steps and same_tools:
-            return _met(evidence + ["the imported version matches the exported file"])
-        return _partial(evidence + ["the imported version differs from the exported file"])
-    finally:
-        _best_effort(lambda: client.delete_workflow(imported_id))
+    evidence = [f"export returned a definition with {len(_items(exported.get('steps')))} step(s)"]
+    return _partial(
+        evidence + ["the import round-trip is not graded: the managed API exposes no import surface"]
+    )
 
 
 def _check_f7c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
@@ -1490,10 +1710,18 @@ def _check_f7c4(client: OmnigentClient, config: OmnigentConfig) -> CheckOutcome:
         return _skip("the run did not start (no run id returned)")
 
     def _began() -> bool:
-        run = client.get_run(run_id)
-        if _field(run, "status") in TERMINAL_STATUSES or _field(run, "status") in {"running", "waiting"}:
-            return True
-        return any(_step_started(s) for s in _items(client.get_run_steps(run_id)))
+        run = _find_run(client.list_runs(config.workflow_id), run_id)
+        if run is None:
+            return False
+        progress = run.get("progress")
+        if isinstance(progress, Mapping):
+            started_count = progress.get("started")
+            done_count = progress.get("done")
+            if isinstance(started_count, int) and started_count > 0:
+                return True
+            if isinstance(done_count, int) and done_count > 0:
+                return True
+        return bool(_status_entries(run))
 
     began = _poll(_began, lambda b: b, config)
     if began:
@@ -1576,11 +1804,11 @@ CHECKS: list[CheckSpec] = [
     CheckSpec("f5c5", "f5", 5, "An administrator policy cannot be removed by an author", "write"),
     CheckSpec("f6c1", "f6", 1, "A trace exists with a span per executed step", "read"),
     CheckSpec("f6c2", "f6", 2, "Run records are complete and land in Unity Catalog", "read"),
-    CheckSpec("f6c3", "f6", 3, "An evaluation records per-case and aggregate scores", "write"),
+    CheckSpec("f6c3", "f6", 3, "An evaluation records per-case and aggregate scores", "read"),
     CheckSpec("f6c4", "f6", 4, "A denied run shows the denied state and the approver", "read"),
     CheckSpec("f7c1", "f7", 1, "A full definition saves; invalid fields are rejected by name", "write"),
-    CheckSpec("f7c2", "f7", 2, "Versions are immutable and runs record the version", "write"),
-    CheckSpec("f7c3", "f7", 3, "Export and import round-trip the definition", "write"),
+    CheckSpec("f7c2", "f7", 2, "Versions are immutable and runs record the version", "read"),
+    CheckSpec("f7c3", "f7", 3, "Export and import round-trip the definition", "read"),
     CheckSpec("f7c4", "f7", 4, "A run started over the API begins without a kickoff", "write"),
     CheckSpec("f7c5", "f7", 5, "Declared gates, tools and policies are enforced (roll-up)", "rollup"),
 ]
