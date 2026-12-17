@@ -548,8 +548,9 @@ def publish_to_registry(
     _validate_table_name(registry_table)
     # Validate the deployment type before any SQL runs: the MERGE records the
     # mapped routing-ledger value (#1436), so an unmappable type is rejected.
-    # This writer handles production app / model-serving publishes; sandbox and
-    # preview writers are #1437/#1438.
+    # This writer handles production app / model-serving publishes; the
+    # sandbox preview writer is register_sandbox_preview (#1437), promotion
+    # to prod is #1438.
     runtime_target = runtime_target_for_endpoint_type(endpoint_type)
     ws = _ensure_ws(ws)
 
@@ -609,6 +610,245 @@ def publish_to_registry(
     )
     logger.info("Registered %s in registry table %s", name, registry_table)
     return agent_id
+
+
+# ---------------------------------------------------------------------------
+# Sandbox preview writer (#1437)
+# ---------------------------------------------------------------------------
+
+#: Default TTL for a sandbox preview row: a sandbox is capped at 24h per start,
+#: so the row outlives its host only briefly when ``down`` never runs.
+SANDBOX_PREVIEW_TTL_S = 24 * 3600.0
+
+
+def _sandbox_agent_id(sandbox_name: str, host: str) -> str:
+    """Stable registry key for a sandbox-hosted preview: sandbox + workspace."""
+    return _slug(f"{sandbox_name}_{host.replace('https://', '').split('.')[0]}")
+
+
+_SANDBOX_PREVIEW_MERGE = """
+MERGE INTO {table} AS target
+USING (SELECT
+  {agent_id}   AS agent_id,
+  {name}       AS name,
+  {display_name} AS display_name,
+  {description} AS description,
+  {workspace_host} AS workspace_host,
+  {published_by} AS published_by,
+  {published_at} AS published_at,
+  {updated_at}  AS updated_at,
+  'sandbox'    AS runtime_target,
+  'preview'    AS stage,
+  {owner}      AS owner,
+  {version}    AS version,
+  {sandbox_name} AS sandbox_name,
+  {expires_at} AS expires_at,
+  {status}     AS status,
+  {last_seen}  AS last_seen
+) AS src ON target.agent_id = src.agent_id
+WHEN MATCHED THEN UPDATE SET
+  name = src.name,
+  display_name = src.display_name,
+  description = src.description,
+  workspace_host = src.workspace_host,
+  published_by = src.published_by,
+  updated_at = src.updated_at,
+  runtime_target = src.runtime_target,
+  stage = src.stage,
+  owner = COALESCE(target.owner, src.owner),
+  version = src.version,
+  sandbox_name = src.sandbox_name,
+  expires_at = src.expires_at,
+  status = src.status,
+  last_seen = src.last_seen
+WHEN NOT MATCHED THEN INSERT (
+  agent_id, name, display_name, description, workspace_host, published_by,
+  published_at, updated_at, runtime_target, stage, owner, version,
+  sandbox_name, expires_at, status, last_seen
+) VALUES (
+  src.agent_id, src.name, src.display_name, src.description, src.workspace_host,
+  src.published_by, src.published_at, src.updated_at, src.runtime_target,
+  src.stage, src.owner, src.version, src.sandbox_name, src.expires_at,
+  src.status, src.last_seen
+)
+"""
+
+_SANDBOX_PREVIEW_RETIRE = """
+UPDATE {table} SET stage = 'retired', status = 'stopped', updated_at = {now}
+WHERE agent_id = {agent_id}
+"""
+
+_SANDBOX_PREVIEW_TOUCH = """
+UPDATE {table} SET last_seen = {now}
+WHERE agent_id = {agent_id} AND stage = 'preview'
+"""
+
+
+def register_sandbox_preview(
+    *,
+    name: str,
+    sandbox_name: str,
+    version: str | None,
+    registry_table: str,
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+    ttl_seconds: float = SANDBOX_PREVIEW_TTL_S,
+    now: float | None = None,
+) -> str:
+    """Upsert the preview row for a sandbox-hosted agent (#1437).
+
+    Same create-migrate-MERGE contract as ``publish_to_registry``, keyed on
+    the sandbox name (one row per sandbox per workspace) with
+    ``runtime_target='sandbox'``, ``stage='preview'`` and ``expires_at`` at
+    ``now + ttl_seconds`` — the sandbox's 24h cap by default. Re-registering
+    (``apx sandbox up`` again) extends the TTL and re-activates a retired row.
+    Returns the agent_id.
+    """
+    import time
+
+    from ._sql import run_sql
+    from ._memory import validate_table_name as _validate_table_name
+
+    _validate_table_name(registry_table)
+    ws = _ensure_ws(ws)
+    host = getattr(getattr(ws, "config", None), "host", None) or ""
+    agent_id = _sandbox_agent_id(sandbox_name, host)
+    now = time.time() if now is None else now
+    published_by = _current_principal(ws)
+
+    parts = registry_table.split(".")
+    if len(parts) == 3:
+        schema_fqn = f"{parts[0]}.{parts[1]}"
+        try:
+            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
+        except Exception:
+            pass  # may lack CREATE SCHEMA; table creation will surface the real error
+    run_sql(ws, _REGISTRY_DDL.format(table=registry_table), warehouse_id=warehouse_id)
+    # CREATE TABLE IF NOT EXISTS leaves a pre-#1436 table untouched; add the
+    # ledger columns before the MERGE references them (idempotent).
+    migrate_registry_schema(ws, registry_table=registry_table, warehouse_id=warehouse_id)
+
+    # Same ownership gate as publish: only the principal that registered this
+    # sandbox's row may rewrite it.
+    _assert_registry_owner(
+        ws, table=registry_table, agent_id=agent_id,
+        caller=published_by, warehouse_id=warehouse_id,
+    )
+
+    run_sql(
+        ws,
+        _SANDBOX_PREVIEW_MERGE.format(
+            table=registry_table,
+            agent_id=_q(agent_id),
+            name=_q(name),
+            display_name=_q(name),
+            description=_q(f"Sandbox-hosted preview of {name}"),
+            workspace_host=_q(host),
+            published_by=_q(published_by),
+            published_at=str(now),
+            updated_at=str(now),
+            owner=_q(published_by),
+            version=_q(version),
+            sandbox_name=_q(sandbox_name),
+            expires_at=str(now + ttl_seconds),
+            status=_q("ready"),
+            last_seen=str(now),
+        ),
+        warehouse_id=warehouse_id,
+    )
+    logger.info("Registered sandbox preview %s in registry table %s", sandbox_name, registry_table)
+    return agent_id
+
+
+def retire_sandbox_preview(
+    *,
+    sandbox_name: str,
+    registry_table: str,
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+    now: float | None = None,
+) -> str:
+    """Mark a sandbox's preview row ``retired`` (#1437).
+
+    Idempotent, and a no-op when no row exists (e.g. ``up`` ran with
+    ``--no-registry``). Returns the retired agent_id.
+    """
+    import time
+
+    from ._sql import run_sql
+    from ._memory import validate_table_name as _validate_table_name
+
+    _validate_table_name(registry_table)
+    ws = _ensure_ws(ws)
+    host = getattr(getattr(ws, "config", None), "host", None) or ""
+    agent_id = _sandbox_agent_id(sandbox_name, host)
+    now = time.time() if now is None else now
+    # Same ownership gate as unregister: only the principal that registered
+    # this sandbox's row may retire it.
+    _assert_registry_owner(
+        ws, table=registry_table, agent_id=agent_id,
+        caller=_current_principal(ws), warehouse_id=warehouse_id,
+    )
+    run_sql(
+        ws,
+        _SANDBOX_PREVIEW_RETIRE.format(table=registry_table, agent_id=_q(agent_id), now=str(now)),
+        warehouse_id=warehouse_id,
+    )
+    logger.info("Retired sandbox preview %s in registry table %s", sandbox_name, registry_table)
+    return agent_id
+
+
+def touch_sandbox_preview(
+    *,
+    sandbox_name: str,
+    registry_table: str,
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+    now: float | None = None,
+) -> None:
+    """Refresh ``last_seen`` on a live sandbox's preview row (#1437).
+
+    Restricted to rows still in ``stage='preview'`` so a retired row stays
+    frozen; a no-op when no row exists.
+    """
+    import time
+
+    from ._sql import run_sql
+    from ._memory import validate_table_name as _validate_table_name
+
+    _validate_table_name(registry_table)
+    ws = _ensure_ws(ws)
+    host = getattr(getattr(ws, "config", None), "host", None) or ""
+    agent_id = _sandbox_agent_id(sandbox_name, host)
+    now = time.time() if now is None else now
+    run_sql(
+        ws,
+        _SANDBOX_PREVIEW_TOUCH.format(table=registry_table, agent_id=_q(agent_id), now=str(now)),
+        warehouse_id=warehouse_id,
+    )
+
+
+def _retire_expired_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report rows past ``expires_at`` as ``stage='retired'`` (#1437).
+
+    Short-lived previews expire even when ``down`` never runs; readers treat
+    the expired row as retired so orchestrators stop routing to a dead host
+    instead of waiting on a cleanup sweep (#1439).
+    """
+    import time
+
+    now = time.time()
+    for row in rows:
+        expires_at = row.get("expires_at")
+        if expires_at is None:
+            continue
+        try:
+            expired = float(expires_at) <= now
+        except (TypeError, ValueError):
+            continue
+        if expired:
+            row["stage"] = "retired"
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -1086,7 +1326,10 @@ def list_registry_agents(
         endpoint_url, endpoint_type, workspace_host, published_by, updated_at —
         plus the routing-ledger columns (runtime_target, stage, owner, run_as,
         version, git_sha, sandbox_name, expires_at, status, last_seen,
-        card_json) when the table has been migrated.
+        card_json) when the table has been migrated. Rows past their
+        ``expires_at`` are reported with ``stage='retired'`` (#1437): an
+        expired preview is a dead host, so readers retire it on read rather
+        than waiting on the lifecycle commands or a cleanup sweep.
     """
     from ._sql import run_sql
     from ._memory import validate_table_name as _validate_table_name
@@ -1121,7 +1364,7 @@ def list_registry_agents(
                 ),
                 warehouse_id=warehouse_id,
             )
-        return list(rows)
+        return _retire_expired_rows(list(rows))
     except Exception as e:
         # Table doesn't exist (registry never created) — return empty list with log.
         if "TABLE_OR_VIEW_NOT_FOUND" in str(e):

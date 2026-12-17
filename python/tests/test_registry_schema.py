@@ -20,7 +20,10 @@ from apx_agent._publish import (
     list_registry_agents,
     migrate_registry_schema,
     publish_to_registry,
+    register_sandbox_preview,
+    retire_sandbox_preview,
     runtime_target_for_endpoint_type,
+    touch_sandbox_preview,
     validate_runtime_target,
     validate_stage,
 )
@@ -308,3 +311,121 @@ def test_list_raises_on_real_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     with pytest.raises(RuntimeError, match="agent registry c.apx.agent_registry"):
         list_registry_agents(registry_table=_TABLE, ws=MagicMock())
+
+
+# ---------------------------------------------------------------------------
+# Sandbox preview writer (#1437)
+# ---------------------------------------------------------------------------
+
+_SANDBOX = "sandboxes/apx-demo-ab12cd34"
+
+
+def test_sandbox_register_writes_a_preview_row_with_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    agent_id = register_sandbox_preview(
+        name="demo", sandbox_name=_SANDBOX, version="0.7.7",
+        ws=_ws_as("user@example.com"), registry_table=_TABLE,
+        now=1000.0, ttl_seconds=60.0,
+    )
+    alter_i = next(i for i, s in enumerate(calls) if s.startswith("ALTER TABLE"))
+    merge_i = next(i for i, s in enumerate(calls) if s.startswith("MERGE INTO"))
+    assert alter_i < merge_i  # ledger columns exist before the MERGE references them
+    merge = calls[merge_i]
+    assert "'sandbox' AS runtime_target" in merge
+    assert "'preview' AS stage" in merge
+    assert f"'{_SANDBOX}' AS sandbox_name" in merge
+    assert "1060.0 AS expires_at" in merge  # now + ttl
+    assert "1000.0 AS last_seen" in merge
+    assert "'0.7.7' AS version" in merge
+    assert "'user@example.com' AS owner" in merge
+    # A re-up overwrites stage and extends the TTL, re-activating a retired row.
+    assert "stage = src.stage" in merge
+    assert "expires_at = src.expires_at" in merge
+    assert agent_id
+
+
+def test_sandbox_register_keys_the_row_on_sandbox_and_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    agent_id = register_sandbox_preview(
+        name="demo", sandbox_name=_SANDBOX, version=None,
+        ws=_ws_as("user@example.com"), registry_table=_TABLE, now=1000.0,
+    )
+    merge = next(s for s in calls if s.startswith("MERGE INTO"))
+    assert f"'{agent_id}' AS agent_id" in merge
+    assert "apx_demo_ab12cd34" in agent_id  # sandbox name slug, not the project name
+
+
+def test_sandbox_register_denies_a_row_owned_by_another_principal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        _capture(calls, {"SELECT published_by": [{"published_by": "other@example.com"}]}),
+    )
+    monkeypatch.setattr("apx_agent._data_governance.run_sql", _capture([]))
+    with pytest.raises(PermissionError, match="other@example.com"):
+        register_sandbox_preview(
+            name="demo", sandbox_name=_SANDBOX, version=None,
+            ws=_ws_as("user@example.com"), registry_table=_TABLE,
+        )
+
+
+def test_sandbox_retire_marks_the_row_retired(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    agent_id = retire_sandbox_preview(
+        sandbox_name=_SANDBOX, ws=_ws_as("user@example.com"),
+        registry_table=_TABLE, now=1000.0,
+    )
+    update = next(s for s in calls if s.startswith("UPDATE"))
+    assert update.startswith(f"UPDATE {_TABLE} SET stage = 'retired'")
+    assert f"agent_id = '{agent_id}'" in update
+
+
+def test_sandbox_retire_denies_a_row_owned_by_another_principal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        _capture(calls, {"SELECT published_by": [{"published_by": "other@example.com"}]}),
+    )
+    with pytest.raises(PermissionError, match="other@example.com"):
+        retire_sandbox_preview(
+            sandbox_name=_SANDBOX, ws=_ws_as("user@example.com"), registry_table=_TABLE,
+        )
+    assert not any(s.startswith("UPDATE") for s in calls)
+
+
+def test_sandbox_touch_refreshes_last_seen_on_live_preview_rows_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    touch_sandbox_preview(
+        sandbox_name=_SANDBOX, ws=_ws_as("user@example.com"),
+        registry_table=_TABLE, now=5000.0,
+    )
+    [update] = [s for s in calls if s.startswith("UPDATE")]
+    assert "SET last_seen = 5000.0" in update
+    assert "stage = 'preview'" in update  # retired rows stay frozen
+
+
+def test_list_treats_an_expired_row_as_retired(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    live = {"agent_id": "a", "name": "n", "stage": "preview", "expires_at": time.time() + 3600.0}
+    stale = {"agent_id": "b", "name": "m", "stage": "preview", "expires_at": 1.0}
+    forever = {"agent_id": "c", "name": "p", "stage": "prod", "expires_at": None}
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        _capture(calls, {f"FROM {_TABLE}": [live, stale, forever]}),
+    )
+    rows = list_registry_agents(registry_table=_TABLE, ws=MagicMock())
+    assert [row["stage"] for row in rows] == ["preview", "retired", "prod"]

@@ -125,15 +125,38 @@ server, deletes exactly the recorded sandbox, and removes the state file. It
 refuses to delete a sandbox the state file does not record as
 launcher-created, and it never touches any other sandbox.
 
+## Registry recording
+
+Sandbox-hosted agents are recorded in the workspace
+[agent registry](agent-registry.md) so orchestrators can discover them and
+cleanup can spot leftovers:
+
+- `up` upserts a row with `runtime_target='sandbox'`, `stage='preview'`, the
+  sandbox name, the installed apx version, the calling principal as `owner`,
+  and `expires_at` set 24h out (the sandbox cap — the row outlives its host
+  only briefly when `down` never runs). Re-running `up` extends the TTL and
+  re-activates a retired row.
+- `down` marks the row `retired`.
+- `status` refreshes `last_seen` on the row while the sandbox is running.
+- Readers treat a row past `expires_at` as `retired`, so an expired preview
+  stops being routed to even before anything sweeps it.
+
+The registry is advisory: a failed write prints a warning and never breaks the
+sandbox lifecycle. Pass `--strict-registry` to make a write failure fail the
+command, or `--no-registry` to skip the write entirely (both flags exist on
+`up`, `status` and `down`). The registry table resolves the same way deploys
+resolve it: `registry_table` in `[tool.apx.deploy]`, else the workspace
+default catalog.
+
 ## Command reference
 
 | Command | What it does |
 |---|---|
-| `apx sandbox up [PROJECT]` | Create or reuse the sandbox, stage the project, `uv pip install apx-agent==<local release>` plus the project, start the server, wait for `/readyz`. Options: `--port`, `--env`, `--experiment`, `--trace-uc`, `--warehouse-id`, `--inactivity-timeout`, `--apx-version`, `--profile`. |
-| `apx sandbox status [PROJECT]` | Sandbox state, age vs the 24h cap, server readiness, trace destination. |
+| `apx sandbox up [PROJECT]` | Create or reuse the sandbox, stage the project, `uv pip install apx-agent==<local release>` plus the project, start the server, wait for `/readyz`, upsert the registry preview row. Options: `--port`, `--env`, `--experiment`, `--trace-uc`, `--warehouse-id`, `--inactivity-timeout`, `--apx-version`, `--profile`, `--no-registry`, `--strict-registry`. |
+| `apx sandbox status [PROJECT]` | Sandbox state, age vs the 24h cap, server readiness, trace destination. Refreshes `last_seen` in the registry while the sandbox runs (`--no-registry`, `--strict-registry`). |
 | `apx sandbox restart [PROJECT]` | Relaunch in place, or replace a sandbox approaching the cap (same options as `up`). |
 | `apx sandbox forward [PROJECT]` | Owner-only tunnel `127.0.0.1:<port>` → sandbox port (`--local-port` to pin it). Blocks until Ctrl-C. |
-| `apx sandbox down [PROJECT]` | Delete the launcher-created sandbox and local state. Never deletes anything else. |
+| `apx sandbox down [PROJECT]` | Delete the launcher-created sandbox and local state, and mark the registry row `retired` (`--no-registry`, `--strict-registry`). Never deletes anything else. |
 
 ## Limits (from the public docs)
 

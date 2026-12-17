@@ -19092,19 +19092,75 @@ def _sandbox_up_kwargs(sh: Any, port: int, env_pairs: tuple[str, ...], experimen
     }
 
 
+def _record_sandbox_preview(
+    action: str, *, project: Path, sandbox_name: str, version: str | None,
+    profile: str | None, skip: bool, strict: bool,
+) -> None:
+    """Best-effort agent-registry write for the sandbox lifecycle (#1437).
+
+    ``up`` upserts the preview row (sandbox name, version, 24h TTL), ``down``
+    retires it and ``status`` refreshes ``last_seen`` on the live row. The
+    registry is advisory here: failures warn and never break the sandbox
+    lifecycle, unless ``strict``; ``skip`` (``--no-registry``) turns the write
+    off entirely.
+    """
+    if skip:
+        return
+    from . import _publish
+
+    try:
+        ws, _ = _connect_workspace(profile)
+        cfg = _read_apx_agent_config(project / "pyproject.toml")
+        table = _cli_registry_tables(ws, cfg, None, None).agents
+        if action == "up":
+            _publish.register_sandbox_preview(
+                name=project.name, sandbox_name=sandbox_name, version=version,
+                registry_table=table, ws=ws)
+        elif action == "down":
+            _publish.retire_sandbox_preview(
+                sandbox_name=sandbox_name, registry_table=table, ws=ws)
+        else:  # status
+            _publish.touch_sandbox_preview(
+                sandbox_name=sandbox_name, registry_table=table, ws=ws)
+    except Exception as e:
+        if strict:
+            raise click.ClickException(f"agent registry {action} failed: {e}") from e
+        click.echo(f"warning: agent registry {action} failed: {e}", err=True)
+
+
+def _sandbox_registry_options(f: Any) -> Any:
+    options = [
+        click.option("--no-registry", "no_registry", is_flag=True,
+                     help="Skip the agent-registry write for this command."),
+        click.option("--strict-registry", "strict_registry", is_flag=True,
+                     help="Fail the command when the registry write fails "
+                          "(default: warn and continue)."),
+    ]
+    for option in reversed(options):
+        f = option(f)
+    return f
+
+
 @sandbox.command("up")
 @click.argument("spec", default=None, required=False, metavar="PROJECT")
 @_sandbox_up_options
+@_sandbox_registry_options
 def sandbox_up(spec: str | None, port: int, env_pairs: tuple[str, ...], experiment: str | None,
                trace_uc: str | None, warehouse_id: str | None, inactivity_minutes: int | None,
-               apx_version: str | None, profile: str | None) -> None:
+               apx_version: str | None, profile: str | None,
+               no_registry: bool, strict_registry: bool) -> None:
     """Launch the agent project into a sandbox: create or reuse, install, serve."""
     from . import _sandbox_host as sh
 
+    project = _sandbox_project(spec)
     result = sh.up(
-        _sandbox_project(spec), client=_sandbox_client(profile),
+        project, client=_sandbox_client(profile),
         **_sandbox_up_kwargs(sh, port, env_pairs, experiment, trace_uc,
                              warehouse_id, inactivity_minutes, apx_version))
+    _record_sandbox_preview(
+        "up", project=project, sandbox_name=result.sandbox.name,
+        version=result.apx_version, profile=profile,
+        skip=no_registry, strict=strict_registry)
     verb = "created" if result.created else "reused"
     click.echo(f"sandbox {result.sandbox.name} {verb}; uploaded {result.uploaded_files} project files; "
                f"server ready on sandbox port {result.remote_port}")
@@ -19118,17 +19174,24 @@ def sandbox_up(spec: str | None, port: int, env_pairs: tuple[str, ...], experime
 @sandbox.command("status")
 @click.argument("spec", default=None, required=False, metavar="PROJECT")
 @click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
-def sandbox_status(spec: str | None, profile: str | None) -> None:
+@_sandbox_registry_options
+def sandbox_status(spec: str | None, profile: str | None,
+                   no_registry: bool, strict_registry: bool) -> None:
     """Show the recorded sandbox, its age against the 24h cap, and readiness."""
     from . import _sandbox_host as sh
 
-    result = sh.status(_sandbox_project(spec), client=_sandbox_client(profile))
+    project = _sandbox_project(spec)
+    result = sh.status(project, client=_sandbox_client(profile))
     if result is None:
         click.echo("no sandbox recorded for this project; run `apx sandbox up`")
         return
     if result.info is None:
         click.echo(f"sandbox {result.state.sandbox_name} is gone; `up` relaunches, `down` clears state")
         return
+    if result.info.running:
+        _record_sandbox_preview(
+            "status", project=project, sandbox_name=result.state.sandbox_name,
+            version=None, profile=profile, skip=no_registry, strict=strict_registry)
     age = ""
     if result.age is not None:
         hours = result.age.days * 24 + result.age.seconds // 3600
@@ -19164,14 +19227,20 @@ def sandbox_restart(spec: str | None, port: int, env_pairs: tuple[str, ...], exp
 @sandbox.command("down")
 @click.argument("spec", default=None, required=False, metavar="PROJECT")
 @click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
-def sandbox_down(spec: str | None, profile: str | None) -> None:
+@_sandbox_registry_options
+def sandbox_down(spec: str | None, profile: str | None,
+                 no_registry: bool, strict_registry: bool) -> None:
     """Delete the launcher-created sandbox and local state. Never deletes anything else."""
     from . import _sandbox_host as sh
 
-    deleted = sh.down(_sandbox_project(spec), client=_sandbox_client(profile))
+    project = _sandbox_project(spec)
+    deleted = sh.down(project, client=_sandbox_client(profile))
     if deleted is None:
         click.echo("nothing recorded for this project")
     else:
+        _record_sandbox_preview(
+            "down", project=project, sandbox_name=deleted, version=None,
+            profile=profile, skip=no_registry, strict=strict_registry)
         click.echo(f"deleted sandbox {deleted} and cleared local state")
 
 
