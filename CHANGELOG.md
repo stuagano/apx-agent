@@ -6,6 +6,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx omnigent check`: an automated conformance suite that scores managed
+  Omnigent Workflows against the seven governed-workflow features (#1422).**
+  One check per acceptance criterion across approvals, checkpointed steps,
+  run-as-user, declared Unity Catalog / Genie tools, platform policies,
+  audit and evaluations, and the declarative language — 35 checks, each
+  reporting met / partial / not met / skipped with evidence, written as JSON
+  and markdown. Read-only by default; write-mode checks (which create, start
+  or modify runs and definitions) run only with `--write-mode` and otherwise
+  report skipped, and criteria that need runner or host control are listed
+  as manual with reasons. Configuration comes from `APX_OMNIGENT_*`
+  environment variables or flags; nothing is hard-coded, and no endpoint,
+  token or identifier is written into the output. Tests fake the thin client,
+  so CI needs no live endpoint. See `docs/running/omnigent-conformance.md`.
 - **Policies now enforce ALLOW / ASK / DENY at all four phases — input,
   tool call, tool result and output — with label policies carrying state
   across phases (#1405).** One `PolicyGate` wires onto the existing hook

@@ -34,6 +34,7 @@
 - [running/sessions-and-memory.md](running/sessions-and-memory.md) — session stores, memory stores, example stores
 - [running/lakebase-recipe.md](running/lakebase-recipe.md) — Lakebase provisioning, pgvector, pool tuning
 - [running/tracing.md](running/tracing.md) — automatic MLflow tracing, span schema, Delta export for analytics
+- [running/omnigent-conformance.md](running/omnigent-conformance.md) — `apx omnigent check`: score managed Omnigent Workflows against the governed-workflow features
 
 ## Tools
 

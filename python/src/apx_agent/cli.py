@@ -993,6 +993,88 @@ def uc() -> None:
     """Browse and publish Unity Catalog resources."""
 
 
+@main.group(cls=_ApxGroup)
+def omnigent() -> None:
+    """Score managed Omnigent Workflows against the governed-workflow bar."""
+
+
+@omnigent.command("check")
+@click.option("--base-url", default=None, help="Managed Omnigent endpoint URL (env APX_OMNIGENT_BASE_URL).")
+@click.option("--token", default=None, help="Bearer token for the endpoint (env APX_OMNIGENT_TOKEN).")
+@click.option("--workflow-id", default=None, help="Test workflow to check (env APX_OMNIGENT_WORKFLOW_ID).")
+@click.option("--run-id", default=None, help="Run to inspect for read-only checks (env APX_OMNIGENT_RUN_ID).")
+@click.option("--catalog", default=None, help="Unity Catalog for any tables (env APX_OMNIGENT_CATALOG).")
+@click.option("--schema", "schema_name", default=None, help="Schema for any tables (env APX_OMNIGENT_SCHEMA).")
+@click.option("--write-mode", is_flag=True, default=False, help="Run checks that create, start or modify runs and definitions.")
+@click.option(
+    "--output-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default="omnigent-conformance",
+    help="Directory for the JSON and markdown scorecard.",
+)
+def omnigent_check(
+    base_url: str | None,
+    token: str | None,
+    workflow_id: str | None,
+    run_id: str | None,
+    catalog: str | None,
+    schema_name: str | None,
+    write_mode: bool,
+    output_dir: Path,
+) -> None:
+    """Run the Omnigent conformance suite and write a met/partial/not-met scorecard.
+
+    Read-only by default: only GET calls are made. Write-mode checks run only
+    with --write-mode (or APX_OMNIGENT_WRITE_MODE=1) and otherwise report
+    skipped. See docs/running/omnigent-conformance.md.
+    """
+    from ._omnigent_conformance import (
+        ApiError,
+        ConfigError,
+        HttpOmnigentClient,
+        config_from_env,
+        run_checks,
+        summarize,
+        write_scorecard,
+    )
+
+    try:
+        config = config_from_env(
+            os.environ,
+            base_url=base_url,
+            token=token,
+            workflow_id=workflow_id,
+            run_id=run_id,
+            catalog=catalog,
+            schema_name=schema_name,
+            write_mode=write_mode,
+        )
+    except ConfigError as exc:
+        raise click.ClickException(
+            f"missing configuration: {'; '.join(exc.problems)} "
+            "(see docs/running/omnigent-conformance.md)"
+        ) from exc
+    client = HttpOmnigentClient(config.base_url, config.token, timeout_s=config.timeout_s)
+    try:
+        client.get_info()
+    except ApiError as exc:
+        if exc.status != 404:  # 404: an older surface without /v1/info; checks report what they find
+            raise click.ClickException(
+                f"cannot reach the managed Omnigent endpoint ({exc}); "
+                "check APX_OMNIGENT_BASE_URL and APX_OMNIGENT_TOKEN"
+            ) from exc
+    results = run_checks(client, config)
+    paths = write_scorecard(results, output_dir, write_mode=config.write_mode)
+    for result in results:
+        click.echo(f"{result.spec.check_id:6s} {result.verdict.value:8s} {result.spec.title}")
+    counts = summarize(results)
+    click.echo(
+        f"met {counts['met']}, partial {counts['partial']}, not met {counts['not_met']}, "
+        f"skipped {counts['skipped']} of {counts['total']}"
+    )
+    click.echo(f"scorecard: {paths.json_path} and {paths.markdown_path}")
+
+
 # ---------------------------------------------------------------------------
 # version
 # ---------------------------------------------------------------------------
