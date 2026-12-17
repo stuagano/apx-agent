@@ -9,7 +9,7 @@ Databricks hosts MCP servers two ways:
 | Governance | Unity Gateway grants, policies, and tracing | Permissions on the underlying resource only. **Bypasses Unity Gateway** (no UG tracing, MCP grants, policies, or guardrails) |
 | Status | Unity Gateway is GA; per-service status below | Public Preview |
 | Enable | Account admin: **Enhanced Unity Gateway** (Beta services) | Workspace admin: **Managed MCP Servers** (workspace Previews page) |
-| apx factory | `unity_gateway_mcp(service)` | `mcp_tool` / `mcp_toolkit` with the URL, `genie_one_tool()`, `managed_mcp_urls(...)` |
+| apx factory | `unity_gateway_mcp(service)` / `gateway_mcp(name)` | `mcp_tool` / `mcp_toolkit` with the URL, `genie_one_tool()`, `managed_mcp_urls(...)` |
 
 Databricks recommends the Unity Gateway `system.ai` services for new integrations when they
 cover the use case. The workspace endpoints remain useful for resource-scoped access (one Genie
@@ -32,25 +32,31 @@ the request has a valid user-authorization context and the target supports that 
 
 ---
 
-## Unity Gateway MCP services (`system.ai.*`)
+## Unity Gateway MCP services (`system.ai.*` and custom UC services)
 
-`unity_gateway_mcp(service)` wraps a Databricks-provided MCP service's tools as agent tools:
+`unity_gateway_mcp(service)` — also spelled `gateway_mcp(name)` — wraps a Unity Gateway MCP
+service's tools as agent tools. The service is any three-part Unity Catalog name: a
+Databricks-provided `system.ai.*` service or a custom UC MCP service your organization governs
+in Unity Catalog:
 
 ```python
-from apx_agent import Agent, sandbox_tool, unity_gateway_mcp
+from apx_agent import Agent, gateway_mcp, sandbox_tool, unity_gateway_mcp
 
 agent = Agent(tools=[
     *unity_gateway_mcp("system.ai.web_search"),
     *unity_gateway_mcp("system.ai.dbsql", tools=["execute_sql"]),
+    *gateway_mcp("main.agent_tools.lookup"),   # custom UC MCP service
     *unity_gateway_mcp("system.ai.github"),
 ])
 ```
 
 - Every call goes to `{caller's workspace}/ai-gateway/mcp-services/<service>` as the **calling
-  user** (OBO), so Unity Gateway grants, policies, and tracing apply to that user.
+  user** (OBO), so Unity Gateway grants, policies, and tracing apply to that user. Caller auth is
+  the only mode — these helpers never fall back to the App identity.
 - Each tool declares the `ai-gateway` user API scope (written to `databricks.yml` on deploy) and a
   `ServiceBinding(service, "user")`. There is no Apps resource for these services, so the binding
-  adds nothing else to `databricks.yml`.
+  adds nothing else to `databricks.yml`. `ServiceBinding` accepts any valid three-part
+  `catalog.schema.service` name and rejects malformed ones.
 - With `tools=[...]`, no network call is made when the agent is built; the model passes the
   remote tool's arguments as one `arguments` dict. Without it, the service's tools and
   descriptions are listed once with the default workspace client (the App service principal in

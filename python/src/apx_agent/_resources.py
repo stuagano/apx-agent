@@ -200,18 +200,21 @@ def get_user_api_scopes(fn: Any) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Tool-side Databricks-provided service binding (system.ai.*)
+# Tool-side Unity Catalog service binding (system.ai.* or any catalog.schema.service)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class ServiceBinding:
-    """A Databricks-provided ``system.ai.*`` service a tool runs on, and as whom.
+    """A Unity Catalog service or tool object a tool runs on, and as whom.
 
-    The same shape as an Agent Bricks ``[[tools]]`` entry: ``service`` is the
-    three-part Unity Gateway service name and ``auth`` is ``"user"`` (OBO) or
-    ``"app"`` (the App service principal). ``sandbox_tool`` declares
-    ``ServiceBinding("system.ai.sandbox", auth)``, the binding that
+    The same shape as an Agent Bricks ``[[tools]]`` entry: ``service`` is any
+    three-part Unity Catalog name (``catalog.schema.service``) — a
+    Databricks-provided ``system.ai.*`` service, a custom Unity Gateway MCP
+    service, or a UC function / published tool object bound with ``uc_tool``
+    (#1432). ``auth`` is ``"user"`` (OBO, the default) or ``"app"`` (the App
+    service principal, only when explicitly requested). ``sandbox_tool``
+    declares ``ServiceBinding("system.ai.sandbox", auth)``, the binding that
     ``agentbricks tools add sandbox [--auth app]`` writes.
     ``unity_gateway_mcp(service)`` (#1268) declares ``ServiceBinding(service,
     "user")`` on each MCP tool it wraps, so ``sandbox_tool()`` and
@@ -225,14 +228,18 @@ class ServiceBinding:
     auth: str = "user"
 
     def __post_init__(self) -> None:
-        if not self.service.startswith("system.ai."):
-            raise ValueError(f"ServiceBinding needs a system.ai.* service, got {self.service!r}")
+        parts = self.service.split(".")
+        if len(parts) != 3 or not all(parts):
+            raise ValueError(
+                f"ServiceBinding needs a three-part Unity Catalog service name "
+                f"(catalog.schema.service), got {self.service!r}"
+            )
         if self.auth not in ("user", "app"):
             raise ValueError(f"ServiceBinding auth must be 'user' or 'app', got {self.auth!r}")
 
 
 def bind_service(fn: Any, binding: ServiceBinding) -> Any:
-    """Annotate ``fn`` with a ``system.ai.*`` service binding. Returns ``fn``."""
+    """Annotate ``fn`` with a Unity Catalog service binding. Returns ``fn``."""
     fn._apx_service_bindings = [*getattr(fn, "_apx_service_bindings", []), binding]  # type: ignore[attr-defined]
     return fn
 

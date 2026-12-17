@@ -1,4 +1,4 @@
-"""Databricks-provided Unity Gateway MCP services (``system.ai.*``) as agent tools (#1268).
+"""Unity Gateway MCP services (``system.ai.*`` and custom UC services) as agent tools (#1268, #1432).
 
 Unity Gateway serves MCP servers as Unity Catalog securables at
 ``https://<workspace>/ai-gateway/mcp-services/<catalog>.<schema>.<service>``,
@@ -7,9 +7,9 @@ grants, policies, and tracing. The workspace Managed MCP endpoints
 (``/api/2.0/mcp/...``) bypass Unity Gateway; prefer these services for new
 integrations when they cover the use case.
 
-``unity_gateway_mcp(service)`` wraps the service's MCP tools through the same
-``mcp_consume`` path as ``mcp_toolkit``, run as the calling user (OBO). Each
-tool declares the ``ai-gateway`` user scope and a
+``unity_gateway_mcp(service)`` / ``gateway_mcp(name)`` wrap the service's MCP
+tools through the same ``mcp_consume`` path as ``mcp_toolkit``, run as the
+calling user (OBO). Each tool declares the ``ai-gateway`` user scope and a
 ``ServiceBinding(service, "user")`` — the binding shape ``sandbox_tool`` uses
 (#1266) — so ``apx-agent doctor`` can explain the preview behind it.
 """
@@ -82,11 +82,13 @@ def unity_gateway_mcp(
     tools: list[str] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> list[Any]:
-    """Wrap a Databricks-provided Unity Gateway MCP service's tools as agent tools.
+    """Wrap a Unity Gateway MCP service's tools as agent tools.
 
     Args:
-        service: A ``system.ai.*`` MCP service, e.g. ``"system.ai.web_search"``,
-            ``"system.ai.dbsql"``, ``"system.ai.sandbox"``, ``"system.ai.github"``.
+        service: A three-part Unity Catalog MCP service name — a
+            Databricks-provided ``system.ai.*`` service (``"system.ai.web_search"``,
+            ``"system.ai.dbsql"``, ``"system.ai.sandbox"``, ``"system.ai.github"``)
+            or a custom UC MCP service (``"catalog.schema.service"``, #1432).
         tools: Remote tool names to wrap. When given, no network call is made at
             construction. When omitted, the service's tools are listed once with
             the default workspace client (the App service principal in Apps, your
@@ -107,7 +109,7 @@ def unity_gateway_mcp(
     from ._resources import ServiceBinding, bind_service, require_user_api_scopes
     from .mcp_consume import _make_mcp_tool, _mark_remote_description, _slug
 
-    binding = ServiceBinding(service, "user")  # validates system.ai.*
+    binding = ServiceBinding(service, "user")  # validates catalog.schema.service
     path = unity_gateway_mcp_path(service)
     short = service.rsplit(".", 1)[1]
     if tools is not None:
@@ -127,6 +129,29 @@ def unity_gateway_mcp(
         require_user_api_scopes(tool, ["ai-gateway"])
         out.append(bind_service(tool, binding))
     return out
+
+
+def gateway_mcp(
+    name: str,
+    *,
+    tools: list[str] | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> list[Any]:
+    """Wrap a Unity Catalog MCP service's tools as agent tools, bound by UC name (#1432).
+
+    ``gateway_mcp`` is :func:`unity_gateway_mcp` named for what it binds: any
+    three-part Unity Catalog MCP service — built-in ``system.ai.*`` services
+    and custom UC MCP services alike. Every call runs as the calling user
+    (OBO); each wrapped tool declares the ``ai-gateway`` user scope and a
+    ``ServiceBinding(name, "user")``. App identity is never used.
+
+    Example::
+
+        from apx_agent import Agent, gateway_mcp
+
+        agent = Agent(tools=[*gateway_mcp("main.agent_tools.lookup")])
+    """
+    return unity_gateway_mcp(name, tools=tools, timeout_s=timeout_s)
 
 
 def _discover(service: str, path: str) -> dict[str, str | None]:
