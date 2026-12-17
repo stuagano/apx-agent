@@ -48,7 +48,6 @@ no endpoint, token or identifier is written into the output.
 | `APX_OMNIGENT_ECHO_WORKFLOW_ID` | — | no | Workflow whose step calls an echo app (f3c3) |
 | `APX_OMNIGENT_SCOPED_WORKFLOW_ID` | — | no | Workflow declaring only the scopes under test (f3c4) |
 | `APX_OMNIGENT_OTHER_TABLE` | — | no | A table outside the allowed schema (f5c2) |
-| `APX_OMNIGENT_EVAL_DATASET` | — | no | Small evaluation dataset (f6c3) |
 | `APX_OMNIGENT_RUN_BUDGET_USD` | — | no | Per-run budget for f5c3 (default 0.05) |
 
 Checks whose optional setting is unset report skipped with a reason naming
@@ -60,7 +59,15 @@ By default the suite makes only read-only (GET) calls. Checks that create,
 start or modify runs or definitions — the write-mode checks — run only when
 `--write-mode` (or `APX_OMNIGENT_WRITE_MODE=1`) is set, and otherwise report
 skipped. Write-mode checks clean up what they create (probe workflows,
-attached policies) on a best-effort basis.
+attached policies) on a best-effort basis. The read-only surface below has
+been probed live; the write-mode surface (run control, scheduled tasks, gate
+decisions) has not, so write-mode verdicts are provisional.
+
+Checks that need a surface the managed API does not have — run traces,
+workflow versions, workflow export, a policy-decision log, evaluations —
+report **not met** with a "no such surface" evidence line (every probed
+variant returns HTTP 404 and the endpoint's openapi lists none of them).
+That is a verdict about the endpoint, not a suite failure.
 
 Nine criteria are not automatable through the API — they need runner or host
 control (stop a runner mid-gate, force scale-to-zero, wait over an hour) or a
@@ -90,7 +97,7 @@ One check per acceptance criterion. Modes: **read** (runs by default),
 | Check | Feature | AC | Mode | What it verifies |
 |---|---|---|---|---|
 | f1c1 | f1 | 1 | write | A denial ends the run denied and dependents never start |
-| f1c2 | f1 | 2 | read | Decisions carry approver identity and timestamp; `decided_by` is never "unknown" |
+| f1c2 | f1 | 2 | read | Approval decisions (session request/answer items) carry approver identity and timestamp |
 | f1c3 | f1 | 3 | manual | Answers survive a runner restart, exactly once, ten times |
 | f1c4 | f1 | 4 | manual | A pending gate survives host scale-to-zero |
 | f1c5 | f1 | 5 | manual | A non-approver's answer is refused and logged |
@@ -109,46 +116,72 @@ One check per acceptance criterion. Modes: **read** (runs by default),
 | f4c1 | f4 | 1 | write | Declared UC function and Genie tools are called as tools, no CLI fallback |
 | f4c2 | f4 | 2 | read | Declared function tools carry typed parameter schemas |
 | f4c3 | f4 | 3 | manual | A call without EXECUTE is reported as refused |
-| f4c4 | f4 | 4 | read | Tool calls appear in the trace with UC names, linked to steps (query-history attribution verified manually) |
+| f4c4 | f4 | 4 | read | Tool calls appear in the trace with UC names, linked to steps (query-history attribution verified manually); the managed API has no trace surface, so this grades not met |
 | f5c1 | f5 | 1 | write | A deny-Genie policy blocks the tool and the denial is logged |
 | f5c2 | f5 | 2 | write | A data-access policy denies a cross-schema read and logs it |
 | f5c3 | f5 | 3 | write | A per-run budget stops the run and records the reason |
-| f5c4 | f5 | 4 | read | The decision log lists allows and denies with policy and principal |
+| f5c4 | f5 | 4 | read | The decision log lists allows and denies with policy and principal; the managed API has no decision-log surface, so this grades not met |
 | f5c5 | f5 | 5 | write | An administrator policy cannot be removed by the caller |
-| f6c1 | f6 | 1 | read | A trace exists for the run with a span per executed step |
-| f6c2 | f6 | 2 | read | Run records are complete and show Unity Catalog residency |
-| f6c3 | f6 | 3 | write | An evaluation records per-case and aggregate scores |
+| f6c1 | f6 | 1 | read | A trace exists for the run with a span per executed step; the managed API has no trace surface, so this grades not met |
+| f6c2 | f6 | 2 | read | Run records are complete (revision, requester via session owner, timed step records, approvals, decisions) and show Unity Catalog residency |
+| f6c3 | f6 | 3 | read | An evaluation records per-case and aggregate scores; the managed API has no evaluation surface, so this grades not met |
 | f6c4 | f6 | 4 | read | A denied run's audit record shows the denied state and approver |
 | f7c1 | f7 | 1 | write | A full definition saves; invalid fields are rejected by name |
-| f7c2 | f7 | 2 | write | Saving creates a version; a run of an old version uses it |
-| f7c3 | f7 | 3 | write | Export and import round-trip the definition |
+| f7c2 | f7 | 2 | read | Saving creates a version and runs record it; the managed API has no versions surface, so this grades not met |
+| f7c3 | f7 | 3 | read | Export and import round-trip the definition; the managed API has no export surface, so this grades not met |
 | f7c4 | f7 | 4 | write | A run started over the API begins without a kickoff |
 | f7c5 | f7 | 5 | rollup | Roll-up of f1c1, f4c1 and f5c1: declared gates, tools and policies are enforced |
 
-## Expected API surface
+## API surface
 
 The suite talks to the endpoint through a thin client interface
 (`OmnigentClient` in `python/src/apx_agent/_omnigent_conformance.py`) so
 tests inject fakes and no live endpoint is needed for CI. The HTTP
-implementation expects a JSON REST surface versioned under `/v1`:
+implementation matches the managed Omnigent API as probed live. The base
+URL is the endpoint root; paths below are relative to it and versioned
+under `/v1`:
 
 - `GET /v1/info`
-- `GET /v1/workflows/{id}`, `GET /v1/workflows/{id}/versions`,
-  `GET /v1/workflows/{id}/export`, `GET /v1/workflows/{id}/policies`
-- `GET /v1/runs?workflow_id=…`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/steps`,
-  `GET /v1/runs/{id}/trace`, `GET /v1/runs/{id}/approvals`,
-  `GET /v1/runs/{id}/policy-decisions`
-- write mode: `POST /v1/workflows`, `PUT /v1/workflows/{id}`,
-  `DELETE /v1/workflows/{id}`, `POST /v1/workflows/import`, `POST /v1/runs`,
-  `POST /v1/runs/{id}/cancel`, `POST /v1/runs/{id}/resume`,
-  `POST /v1/runs/{id}/approvals/{gate}/decision`, `POST /v1/scheduled-tasks`,
-  `PUT /v1/workflows/{id}/policies`, `DELETE /v1/policies/{id}`,
-  `POST /v1/evaluations`, `GET /v1/evaluations/{id}`
+- `GET /v1/workflows/{id}`
+- `GET /v1/workflows/{id}/runs` — the runs list. Returns
+  `{"object": "list", "data": [...], "next_cursor": ...}`; each run carries
+  `id`, `session_id`, `session_status`, `progress`, the plan `steps`
+  (`id`, `name`, `goal`, `depends_on`) and journal `statuses` (per-step
+  `content.status` / `content.text`). There is no per-run endpoint.
+- Run detail comes through the run's session: `GET /v1/sessions/{id}`,
+  `GET /v1/sessions/{id}/journal` (entries under `data`; kinds `plan`,
+  `plan_status`, `status`, `note`), `GET /v1/sessions/{id}/items` (flat
+  items under `data`, paginated via `has_more`; the suite reads the first
+  page of 100), and `GET /v1/sessions/{id}/owner` for the requesting user.
+- Approvals are session items: a `function_call` named
+  `mcp__omnigent__sys_workflow_request_input` is the gate, and the
+  `function_call_output` with the same `call_id` carries the answer. The
+  managed API records no approver identity (the approval step's journal
+  text says "approver identity not reported"), so identity-carrying checks
+  grade partial.
+- Policies: `GET /v1/policies`, `GET /v1/policy-registry` (built-in policy
+  types) and `GET /v1/sessions/{id}/policies`.
+  `GET /v1/workflows/{id}/policies` does not exist (HTTP 404).
 
-List endpoints may return a bare list or `{"items": [...]}`. Checks grade
-payloads defensively: a missing field or surface lowers the verdict, it does
-not crash the suite; an unexpected API error is reported as a skipped check
-with the HTTP status (paths are never included — they can embed identifiers).
+List endpoints may return a bare list, `{"items": [...]}` or
+`{"data": [...]}`.
+
+Surfaces the managed API does not have — every probed path returns HTTP
+404 and the openapi lists none of them: any `/v1/runs/...` path (per-run
+detail, steps, trace, approvals, policy-decisions), workflow versions,
+workflow export, and evaluations. Checks that need one of these report
+**not met** with a "no such surface" evidence line.
+
+Write mode (unprobed live): `POST /v1/workflows`,
+`DELETE /v1/workflows/{id}`, `POST /v1/runs`, `POST /v1/runs/{id}/cancel`,
+`POST /v1/runs/{id}/resume`, `POST /v1/sessions/{id}/journal/input-requests`
+(gate decisions), `POST /v1/scheduled-tasks`, `POST /v1/policies`,
+`DELETE /v1/policies/{id}`.
+
+Checks grade payloads defensively: a missing field or surface lowers the
+verdict, it does not crash the suite; an unexpected API error is reported
+as a skipped check with the HTTP status (paths are never included — they
+can embed identifiers).
 
 ## Scope notes
 

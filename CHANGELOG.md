@@ -18,7 +18,16 @@ All notable changes to apx-agent. Format loosely follows
   as manual with reasons. Configuration comes from `APX_OMNIGENT_*`
   environment variables or flags; nothing is hard-coded, and no endpoint,
   token or identifier is written into the output. Tests fake the thin client,
-  so CI needs no live endpoint. See `docs/running/omnigent-conformance.md`.
+  so CI needs no live endpoint. The read surface matches the managed
+  Omnigent API as probed live: runs list from
+  `GET /v1/workflows/{id}/runs` (a `{"data": [...]}` envelope), run detail
+  through the run's session (`GET /v1/sessions/{id}` plus `/journal` and
+  `/items`), approvals as session items, and policies via `GET /v1/policies`,
+  `GET /v1/policy-registry` and `GET /v1/sessions/{id}/policies`. Checks
+  that need a surface the managed API does not have (run traces, workflow
+  versions, workflow export, a policy-decision log, evaluations) report
+  not met with a "no such surface" evidence line instead of skipped.
+  See `docs/running/omnigent-conformance.md`.
 - **Policies now enforce ALLOW / ASK / DENY at all four phases — input,
   tool call, tool result and output — with label policies carrying state
   across phases (#1405).** One `PolicyGate` wires onto the existing hook
