@@ -70,8 +70,8 @@ GRANT SELECT ON VIEW <catalog>.<schema>.orders_v TO `<service-principal>`;
 --   GRANT SELECT ON TABLE <catalog>.<schema>.orders TO `<service-principal>`;
 --
 -- Pick one pattern. This example uses the view, and agent.py declares it in
--- tenant_sql.views / tenant_sql.base_tables so `apx-agent doctor --online`
--- can check the grants.
+-- query_identity.views / query_identity.base_tables so `apx-agent doctor
+-- --online` can check the grants.
 -- ----------------------------------------------------------------------
 
 -- Reminder (cannot be done in SQL): the service principal also needs

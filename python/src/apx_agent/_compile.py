@@ -133,6 +133,10 @@ class CompileContext:
     """The agent declares ``tenant_sql``: principals are tenant-scoped."""
     tenant: "TenantSqlSession | None" = None
     """The request's resolved tenant; never stored on ``user_ws``."""
+    tenant_fallback_warehouse: str | None = None
+    """``query_identity=`` only (#1448): the request named no claim, so
+    ``Dependencies.TenantSql`` runs on this warehouse as the OBO user when one
+    is present, else as the app service principal."""
     steering: Any | None = None
     """Optional ``SteeringDrain`` (#1404): drained at every ``before_model``
     loop boundary, so pending steering input enters as user messages between
@@ -140,12 +144,14 @@ class CompileContext:
 
 
 def _request_principal(ctx: CompileContext) -> str | None:
-    """The memory principal: the OBO user, tenant-scoped in tenant mode."""
+    """The memory principal: the OBO user, tenant-scoped when a claim resolved."""
     user_id = ctx.headers.user_id if ctx.headers else None
     if not ctx.tenant_mode:
         return user_id
     if ctx.tenant is None:
-        return None
+        # query_identity= with no claim on the request: the caller's own
+        # principal (or None for the app SP), never tenant-scoped.
+        return user_id if ctx.tenant_fallback_warehouse is not None else None
     from ._tenant_sql import tenant_principal
 
     return tenant_principal(user_id, ctx.tenant.tenant_id)
@@ -156,18 +162,37 @@ def _request_principal(ctx: CompileContext) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _tenant_sql_runner(ctx: CompileContext) -> Any:
+    """The ``Dependencies.TenantSql`` runner for ``ctx``, or ``None`` (refused).
+
+    A resolved tenant runs as its claim token. ``query_identity=`` with no
+    claim on the request runs as the OBO user when one is present, else as the
+    app service principal — always on the pinned warehouse, never auto-selected.
+    """
+    from ._sql import run_sql
+
+    if ctx.tenant is not None:
+        return ctx.tenant.run
+    if ctx.tenant_fallback_warehouse is None:
+        return None
+    ws = ctx.user_ws if ctx.user_ws is not None else ctx.service_ws
+    if ws is None:
+        return None
+    warehouse_id = ctx.tenant_fallback_warehouse
+    return lambda q: run_sql(ws, q, warehouse_id=warehouse_id, warm_up=False)
+
+
 def _make_dep_resolvers(ctx: CompileContext) -> dict[Any, Any]:
     """Map FastAPI dependency callables to their resolved values for ``ctx``."""
     from ._sql import run_sql
 
     user_ws = ctx.user_ws
-    tenant = ctx.tenant
     return {
         _get_workspace_client: ctx.service_ws,
         _get_user_client: user_ws,
         get_databricks_headers: ctx.headers,
         _get_sql_runner: None if user_ws is None else lambda q: run_sql(user_ws, q),
-        _get_tenant_sql_runner: None if tenant is None else tenant.run,
+        _get_tenant_sql_runner: _tenant_sql_runner(ctx),
         _get_principal: _request_principal(ctx),  # E3b
         _get_progress: emit_progress,  # tool progress → trace span events
         _get_request: ctx.request,
@@ -223,12 +248,18 @@ def _make_langchain_tool(fn: Any, ctx: CompileContext) -> Any:
     resolved_deps = _resolve_deps_for_fn(fn, ctx)
     is_async = inspect.iscoroutinefunction(fn)
     state_param = _state_param_name(fn)
-    dependencies = set(_tool_dependency_callables(fn).values())
+    dep_targets = _tool_dependency_callables(fn)
+    dependencies = set(dep_targets.values())
     missing_user_identity = ctx.user_ws is None and bool(
         dependencies & {_get_user_client, _get_sql_runner}
     )
-    # Tenant SQL never falls back to user_ws or the app service principal.
-    missing_tenant = ctx.tenant is None and _get_tenant_sql_runner in dependencies
+    # A TenantSql tool with no resolved runner — no claim token, and no
+    # query_identity fallback (pinned warehouse plus a client) — is refused,
+    # never run under another identity.
+    missing_tenant = any(
+        target is _get_tenant_sql_runner and resolved_deps.get(name) is None
+        for name, target in dep_targets.items()
+    )
 
     if missing_user_identity or missing_tenant:
         from ._obo import ApxIdentityError
@@ -2196,10 +2227,12 @@ def compile_to_langgraph(
             declare ``Dependencies.Headers``.
         platform_tools: Materialized agent.toml tools by id, bound to every
             leaf that references them with ``platform_tools(...)``.
-        tenant: The request's resolved tenant (tenant mode only), which
+        tenant: The request's resolved tenant (the claim path), which
             ``Dependencies.TenantSql`` closes over. ``None`` refuses those
-            tools. When the agent declares ``tenant_sql``, every tool must be
-            able to run in tenant mode or compilation raises.
+            tools under ``tenant_sql=``; under ``query_identity=`` they run as
+            the OBO user or the app service principal on the pinned warehouse
+            instead. Either way, every tool must be able to run under the
+            claim path or compilation raises.
         steering: Optional ``SteeringDrain`` (#1404). When set, pending
             steering input is drained into the turn as user messages at every
             model-call boundary. Applies to the ``create_agent`` (LlmAgent)
@@ -2241,11 +2274,19 @@ def compile_to_langgraph(
             "checkpointer (short-term memory) is currently supported only for "
             f"LlmAgent and GraphAgent, not {type(agent).__name__}."
         )
-    tenant_cfg = getattr(agent, "tenant_sql", None)
+    from ._tenant_sql import tenant_sql_for
+
+    tenant_cfg = tenant_sql_for(agent)
     if tenant_cfg is not None:
         from ._tenant_sql import require_tenant_safe_tools
 
         require_tenant_safe_tools(agent, tenant_cfg)
+    fallback_warehouse = None
+    if tenant_cfg is not None and getattr(agent, "query_identity", None) is not None:
+        # query_identity= (#1448): a request naming no claim runs TenantSql
+        # tools as the OBO user or the app service principal on the pinned
+        # warehouse; a resolved claim still runs as its own token.
+        fallback_warehouse = tenant_cfg.warehouse_id
     ctx = CompileContext(
         service_ws=service_ws,
         user_ws=ws,
@@ -2256,6 +2297,7 @@ def compile_to_langgraph(
         platform_tools=None if platform_tools is None else dict(platform_tools),
         tenant_mode=tenant_cfg is not None,
         tenant=tenant,
+        tenant_fallback_warehouse=fallback_warehouse,
         steering=steering,
     )
     return _compile_any(agent, ctx)

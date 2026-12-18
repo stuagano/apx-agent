@@ -61,12 +61,13 @@ def sql_tool(
             generated from the warehouse_id (or a generic description).
         max_rows: Maximum number of rows returned to the LLM. Truncated
             with a warning if the query produces more. Default 1000.
-        tenant: Run as the request tenant's own credentials (bring-your-own
-            per-tenant SQL credentials for row-level filtering; see
-            ``tenant_sql``) on the agent's pinned ``tenant_sql.warehouse_id``.
-            The tenant comes from trusted request context, never from the
-            model; a request with no resolved tenant is refused. Do not also
-            pass ``warehouse_id``.
+        tenant: Run as the request's resolved query identity on the agent's
+            pinned warehouse (``query_identity=`` #1448, or the deprecated
+            ``tenant_sql=``). The external user or tenant comes from trusted
+            request context, never from the model. Under ``tenant_sql=`` a
+            request with no resolved tenant is refused; under
+            ``query_identity=`` it runs as the OBO user or the app service
+            principal. Do not also pass ``warehouse_id``.
     """
     from ._defaults import UserClientDependency
     from ._resources import ResourceSpec, require_user_api_scopes

@@ -1,10 +1,10 @@
 # Tenant SQL Agent
 
-One Databricks App serves many tenants; every query runs as **the app service principal's token carrying the tenant's custom identity claim** on a pinned warehouse, and row filtering lives in Unity Catalog — not in app code. Built on **`sql_tool(tenant=True)` + `TenantSqlConfig`** (tenant mode) with the **built-in custom-claim provider** ([OAuth custom identity claims](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims)). Deploys to Databricks Apps via `apx-agent agents deploy --target apps`.
+One Databricks App serves many tenants; a trusted caller naming a tenant runs queries as **the app service principal's token carrying the tenant's custom identity claim** on a pinned warehouse, and row filtering lives in Unity Catalog — not in app code. Built on **`sql_tool(tenant=True)` + one identity setting** (`query_identity=QueryIdentityConfig`) with the **built-in custom-claim minter** ([OAuth custom identity claims](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims)). Deploys to Databricks Apps via `apx-agent agents deploy --target apps`.
 
 ## What it does
 
-A chat agent answers questions about orders. Two synthetic tenants — `acme` and `globex` — share one base table, but each request's token reads through a dynamic view that keeps only its tenant's rows. The agent has **no tenant logic**: it declares tenant mode with `provider="apx:custom_claim"`, and apx-agent resolves the tenant from trusted request context, mints the app service principal's token with `custom_claim=<tenant_id>`, runs the SQL as that token, and refuses (never falls back) when anything is missing. One service principal serves every tenant — no per-tenant principals, no app-written token code. The full concept guide is [docs/safety/tenant-sql-how-it-works.md](../../../docs/safety/tenant-sql-how-it-works.md).
+A chat agent answers questions about orders. Two synthetic tenants — `acme` and `globex` — share one base table, but each request's token reads through a dynamic view that keeps only its tenant's rows. The agent has **no tenant logic**: it declares `query_identity=` with the gateway in `trusted_callers`, and apx-agent resolves the query identity per request — a tenant named by the trusted caller becomes the app service principal's token with `custom_claim=<tenant_id>`; a request naming no tenant runs as the calling user or the app service principal; an untrusted caller naming a tenant is refused before any SQL runs. One service principal serves every tenant — no per-tenant principals, no app-written token code. The full concept guide is [docs/safety/identity-passthrough.md](../../../docs/safety/identity-passthrough.md#one-identity-setting-query_identity).
 
 ```
 trusted caller ──tenant_id=acme──▶ apx-agent app ──▶ mint SP token, custom_claim=acme
@@ -38,7 +38,7 @@ This creates `main.tenant_demo.orders` (base table, 6 synthetic rows across `acm
 
 ### Step 2: Note your warehouse ID and caller identity
 
-- Warehouse: **SQL Warehouses → your warehouse → ID**. Tenant mode pins this warehouse and never starts a stopped one.
+- Warehouse: **SQL Warehouses → your warehouse → ID**. The claim path pins this warehouse and never starts a stopped one.
 - Caller: the identity that may name a tenant. For this walkthrough that's *you* — `databricks current-user me --profile your-profile` prints your `userName`. In production it's your gateway's identity.
 
 The service principal also needs **CAN USE** on the warehouse (SQL Warehouses → permissions).
@@ -74,18 +74,19 @@ TENANT_SQL_SCHEMA=tenant_demo
 ### Step 3: Run the tests
 
 All tests run offline — a fake OIDC token endpoint and a fake SQL executor
-stand in for Databricks, and the real apx-agent tenant code (resolution, claim
-validation, token cache, built-in provider, tool) runs around them:
+stand in for Databricks, and the real apx-agent identity code (claim
+resolution, claim validation, token cache, built-in minter, tool) runs around
+them:
 
 ```bash
 uv run pytest tests/ -v
 ```
 
-Expected: 14 passed — two tenants get different rows through the real tenant
-code path, the provider mints once per tenant with `custom_claim=<tenant_id>`
-(cache), missing/untrusted/malformed tenants are refused, an invalid claim is
-refused before any HTTP or SQL, and no service-principal fallback happens even
-with `APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK=true`.
+Expected: 15 passed — two tenants get different rows through the real identity
+code path, the minter runs once per tenant with `custom_claim=<tenant_id>`
+(cache), untrusted/malformed claims are refused, an invalid claim is refused
+before any HTTP or SQL, and a request naming no tenant runs as the caller on
+the pinned warehouse.
 
 ### Step 4: Run locally
 
@@ -130,29 +131,31 @@ curl -X POST http://localhost:8001/api/invocations \
 
 Same app, same session id, same question — different rows. Sessions are also keyed per tenant, so the two conversations never share state.
 
-**(3) refusal cases:**
+**(3) a request naming no tenant runs as you:**
 
 ```bash
-# Missing tenant — refused before any SQL runs
 curl -X POST http://localhost:8001/api/invocations \
   -H "Content-Type: application/json" \
   -d '{
         "id": "33333333-3333-3333-3333-333333333333",
         "input": {"messages": [{"role": "user", "content": "List my orders."}]}
       }'
-# → error: Tenant mode requires 'tenant_id' on the request; refusing the request.
 ```
 
+No refusal — `query_identity=` resolves the caller (you) instead. Your own
+token carries no claim, so the claim-filtered view returns no rows. What *is*
+refused, before any SQL runs: a tenant named by an **untrusted** caller, and
+a tenant id that is not a valid claim (control characters, non-ASCII, blank,
+over 1,000 characters).
+
 An **unknown** tenant (`"tenant_id": "initech"`) is not an error with the
-built-in provider: any valid tenant id mints a token, and the view simply has
+built-in minter: any valid tenant id mints a token, and the view simply has
 no `initech` rows — the answer comes back empty. Isolation lives in the claim
-comparison, not in a per-tenant credential list. A tenant id that is not a
-valid claim (control characters, non-ASCII, blank, over 1,000 characters) is
-refused before any token request or SQL.
+comparison, not in a per-tenant credential list.
 
 To see the **untrusted-caller** refusal, set `TENANT_SQL_GATEWAY_CALLER` to
-someone else and repeat (1): every request is refused because you are no
-longer in `trusted_callers`.
+someone else and repeat (1): the request is refused because you are no longer
+in `trusted_callers`.
 
 **(4) doctor:**
 
@@ -160,9 +163,10 @@ longer in `trusted_callers`.
 uv run apx-agent doctor --online
 ```
 
-Look for the two tenant rows:
+Look for the three identity rows:
 
 ```
+Identity            OK    per request: a trusted caller naming an external user or tenant → app service principal + custom identity claim …
 Tenant SQL          OK    all tools run with per-tenant credentials on warehouse <id>
 Tenant SQL grants   OK    no read grant on 1 base table(s) for app SP <id>
 ```
@@ -215,7 +219,7 @@ Behind the Apps proxy, your identity arrives as `X-Forwarded-User` /
 `X-Forwarded-Email`; the deployed `TENANT_SQL_GATEWAY_CALLER` must match it
 (for a demo, your own user name; in production, your gateway calling with its
 own OAuth token). The tenant id can also travel in the `X-Tenant-Id` header
-(the configured `tenant_header`) on the tool routes and MCP.
+(the configured `claim_header`) on the tool routes and MCP.
 
 ## Configuration
 
@@ -232,13 +236,13 @@ own OAuth token). The tenant id can also travel in the `X-Tenant-Id` header
 
 | Tool | What it does |
 |------|--------------|
-| `run_sql` | `sql_tool(tenant=True)` — runs the model's SQL as the app SP's token carrying the request tenant's custom identity claim on the pinned warehouse; the claim-filtered view decides which rows come back |
+| `run_sql` | `sql_tool(tenant=True)` — runs the model's SQL on the pinned warehouse as the request's resolved identity: the app SP's token carrying the tenant's custom identity claim when a trusted caller names one, else the calling user or the app SP; the claim-filtered view decides which rows come back |
 
 ## Project structure
 
 ```
 tenant-sql-agent/
-├── agent.py                 # Agent + TenantSqlConfig declaration
+├── agent.py                 # Agent + QueryIdentityConfig declaration
 ├── app.py                   # Native DurableAgentServer entrypoint
 ├── agent.toml               # Agent runtime metadata
 ├── databricks.yml           # Asset Bundle — build, deploy, app resource
@@ -253,7 +257,7 @@ tenant-sql-agent/
 
 | Symptom | Fix |
 |---------|-----|
-| Every request refused with "authenticated upstream caller" | Local: run via `app.py` so the runtime sees your profile identity. Deployed: call through the Apps URL with an OAuth token, not a PAT |
+| A request naming a tenant is refused with "authenticated upstream caller" | Local: run via `app.py` so the runtime sees your profile identity. Deployed: call through the Apps URL with an OAuth token, not a PAT |
 | Refused with "not in tenant_sql.trusted_callers" | `TENANT_SQL_GATEWAY_CALLER` doesn't match your `userName` — check `databricks current-user me` |
 | Refused with "OAuth credentials" | Local: set `DATABRICKS_HOST` / `DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` for a dev service principal. Deployed: the Apps-injected credentials are missing — redeploy |
 | Refused with "HTTP 400" from the token endpoint | The claim was invalid (already validated client-side) or the grant is off — check the tenant id is printable ASCII, ≤ 1,000 chars |

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from ._models import AgentConfig, TenantSqlConfig
+from ._models import AgentConfig, QueryIdentityConfig, TenantSqlConfig
 
 if TYPE_CHECKING:
     from ._agents import BaseAgent
@@ -249,6 +249,9 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
         app_constants = check_app_constants(agent, agent_config, cwd / "agent.py")
         if app_constants is not None:
             project.append(app_constants)
+        identity_check = check_query_identity(agent_config)
+        if identity_check is not None:
+            project.append(identity_check)
         tenant_check = check_tenant_sql(agent, agent_config)
         if tenant_check is not None:
             project.append(tenant_check)
@@ -343,6 +346,43 @@ def _agent_toml_rows(cwd: Path, agent: BaseAgent, config: AgentConfig | None) ->
                       "Install apx-agent[agentbricks] to check agent.toml.")]
     except ValueError as exc:
         return [Check("agent.toml", Status.FAIL, str(exc))]
+
+
+def check_query_identity(config: AgentConfig | None) -> Check | None:
+    """query_identity= (#1448): report the identity path; flag a claim path with no trusted callers."""
+    qi = config.query_identity if config is not None else None
+    if qi is None:
+        return None
+    label = "Identity"
+    if qi.trusted_callers:
+        claim_source = f"field {qi.claim_field!r}" + (
+            f" or header {qi.claim_header!r}" if qi.claim_header else "")
+        return Check(
+            label, Status.OK,
+            "per request: a trusted caller naming an external user or tenant → app service principal "
+            f"+ custom identity claim ({claim_source}, warehouse {qi.warehouse_id}); "
+            "a Databricks user → that user; anything else → app service principal",
+        )
+    dead = [name for name, value in (
+        ("warehouse_id", qi.warehouse_id),
+        ("claim_header", qi.claim_header),
+        ("claim_field", qi.claim_field if qi.claim_field != "tenant_id" else None),
+        ("claim_pattern", qi.claim_pattern if qi.claim_pattern != QueryIdentityConfig.model_fields["claim_pattern"].default else None),
+        ("views", qi.views or None),
+        ("base_tables", qi.base_tables or None),
+    ) if value is not None]
+    if dead:
+        return Check(
+            label, Status.FAIL,
+            f"query_identity declares {', '.join(dead)} but trusted_callers is empty — no caller can "
+            "name an external user or tenant, so the custom-claim path never runs",
+            "Add the upstream callers to trusted_callers, or drop the claim settings.",
+        )
+    return Check(
+        label, Status.OK,
+        "per request: a Databricks user → that user; anything else → app service principal "
+        "(no claim path declared)",
+    )
 
 
 def check_tenant_sql(agent: BaseAgent | None, config: AgentConfig | None) -> Check | None:

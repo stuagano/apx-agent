@@ -109,9 +109,17 @@ HeadersDependency: TypeAlias = Annotated[DatabricksAppsHeaders, Depends(get_data
 
 
 def _route_tenant_config(request: Request) -> Any:
-    """The served agent's ``TenantSqlConfig`` on a direct ``/tools`` call, else ``None``."""
+    """The served agent's claim-path config on a direct ``/tools`` call, else ``None``."""
+    from ._tenant_sql import tenant_sql_for
+
     ctx = getattr(request.app.state, "agent_context", None)
-    return getattr(ctx.agent, "tenant_sql", None) if ctx is not None else None
+    return tenant_sql_for(ctx.agent) if ctx is not None else None
+
+
+def _route_lenient_identity(request: Request) -> bool:
+    """True when the served agent resolves the identity per request (``query_identity=``, #1448)."""
+    ctx = getattr(request.app.state, "agent_context", None)
+    return ctx is not None and getattr(ctx.agent, "query_identity", None) is not None
 
 
 def _route_tenant_id(request: Request, cfg: Any) -> str:
@@ -135,6 +143,26 @@ def _route_tenant_id(request: Request, cfg: Any) -> str:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
+def _optional_route_tenant_id(request: Request, cfg: Any) -> str | None:
+    """The claim a direct ``/tools/<name>`` call names, or ``None`` (#1448).
+
+    The claim comes only from ``cfg.tenant_header`` (the body holds tool
+    arguments); with no header configured no claim can arrive. A named claim
+    still faces the full trusted-caller rules — an untrusted one is refused,
+    never silently dropped.
+    """
+    from fastapi import HTTPException
+
+    from ._tenant_sql import TenantRefusedError, resolve_optional_request_tenant_id
+
+    if cfg.tenant_header is None:
+        return None
+    try:
+        return resolve_optional_request_tenant_id(cfg, request.headers, None)
+    except TenantRefusedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
 def _get_principal(headers: HeadersDependency, request: Request) -> str | None:
     """Return the OBO user identity (X-Forwarded-User) for the current request.
 
@@ -147,6 +175,9 @@ def _get_principal(headers: HeadersDependency, request: Request) -> str | None:
         return headers.user_id
     from ._tenant_sql import tenant_principal
 
+    if _route_lenient_identity(request):
+        tenant_id = _optional_route_tenant_id(request, cfg)
+        return headers.user_id if tenant_id is None else tenant_principal(headers.user_id, tenant_id)
     return tenant_principal(headers.user_id, _route_tenant_id(request, cfg))
 
 
@@ -317,6 +348,10 @@ def _get_tenant_sql_runner(request: Request) -> SqlRunnerFn:
     direct ``/tools/<name>`` call (and MCP, which dispatches through it), the
     tenant comes from ``tenant_header`` sent by a trusted caller. Anything
     unresolved is refused with HTTP 403, never run under any other identity.
+
+    Under ``query_identity=`` (#1448) a call naming no claim runs as the
+    forwarded caller when a token is present, else as the app service
+    principal — always on the pinned warehouse.
     """
     from fastapi import HTTPException
 
@@ -325,8 +360,24 @@ def _get_tenant_sql_runner(request: Request) -> SqlRunnerFn:
     cfg = _route_tenant_config(request)
     if cfg is None:
         raise HTTPException(status_code=403, detail="Per-tenant SQL needs tenant_sql on the agent; refusing.")
-    tenant_id = _route_tenant_id(request, cfg)
     service_ws = getattr(request.app.state, "workspace_client", None)
+    tenant_id = (
+        _optional_route_tenant_id(request, cfg)
+        if _route_lenient_identity(request)
+        else _route_tenant_id(request, cfg)
+    )
+    if tenant_id is None:
+        from ._sql import run_sql
+
+        token = request.headers.get("X-Forwarded-Access-Token")
+        ws = _make_workspace_client(token=token) if token else service_ws
+        if ws is None:
+            raise HTTPException(
+                status_code=403,
+                detail="No forwarded caller token or app service client on this request; refusing.",
+            )
+        warehouse_id: str = cfg.warehouse_id
+        return lambda q: run_sql(ws, q, warehouse_id=warehouse_id, warm_up=False)
     try:
         session = open_tenant_session(cfg, tenant_id, host=service_ws.config.host if service_ws else None)
     except TenantRefusedError as exc:
@@ -388,9 +439,11 @@ class Dependencies:
     Recommended usage: ``sql: Dependencies.Sql``"""
 
     TenantSql: TypeAlias = TenantSqlDependency
-    """SQL runner bound to the request tenant's own credentials on the pinned
-    ``tenant_sql`` warehouse — excluded from schemas. Never the user or app
-    client; a request with no resolved tenant is refused.
+    """SQL runner for the request's resolved query identity on the pinned
+    warehouse — excluded from schemas. Under ``tenant_sql=``: the tenant's own
+    token, always; a request with no resolved tenant is refused. Under
+    ``query_identity=``: the claim token when a trusted caller names one, the
+    forwarded caller when it does not, or the app service principal.
     Recommended usage: ``sql: Dependencies.TenantSql``"""
 
     Principal: TypeAlias = PrincipalDependency

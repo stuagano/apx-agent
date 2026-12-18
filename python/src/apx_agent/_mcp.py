@@ -40,9 +40,11 @@ def set_mcp_auth(
 
 
 def mcp_tenant_headers(request: Any) -> dict[str, str] | None:
-    """The upstream caller and tenant header to forward to ``/tools`` in tenant mode."""
+    """The upstream caller and tenant header to forward to ``/tools`` under the claim path."""
+    from ._tenant_sql import tenant_sql_for
+
     ctx = getattr(request.app.state, "agent_context", None)
-    cfg = getattr(ctx.agent, "tenant_sql", None) if ctx is not None else None
+    cfg = tenant_sql_for(ctx.agent) if ctx is not None else None
     if cfg is None:
         return None
     names = ["X-Forwarded-User", *([cfg.tenant_header] if cfg.tenant_header else [])]

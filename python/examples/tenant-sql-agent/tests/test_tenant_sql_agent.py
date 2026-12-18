@@ -1,10 +1,11 @@
-"""tenant-sql-agent — tenant isolation through the real tenant code path.
+"""tenant-sql-agent — tenant isolation through the real identity code path.
 
 No Databricks access needed. The OIDC token endpoint, the SQL executor, and
-the workspace client built from a tenant token are fakes injected at the same
-seams the repo's own tenant tests use; everything between — tenant resolution,
-claim validation, the token cache, the built-in custom-claim provider, the
-pinned warehouse, the compiled tool — is the real ``apx_agent`` code.
+the workspace client built from a claim token are fakes injected at the same
+seams the repo's own identity tests use; everything between — claim
+resolution, claim validation, the token cache, the built-in custom-claim
+provider, the pinned warehouse, the compiled tool — is the real ``apx_agent``
+code.
 """
 from __future__ import annotations
 
@@ -19,10 +20,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from apx_agent import Dependencies, LlmAgent, TenantRefusedError, TenantSqlConfig, TenantToken, sql_tool
+from apx_agent import (
+    Dependencies,
+    LlmAgent,
+    QueryIdentityConfig,
+    TenantRefusedError,
+    TenantSqlConfig,
+    TenantToken,
+    sql_tool,
+)
 from apx_agent import _tenant_sql
 from apx_agent._obo import ApxIdentityError
-from apx_agent._tenant_sql import open_tenant_session, require_tenant_safe_tools, resolve_tenant_id
+from apx_agent._tenant_sql import open_tenant_session, require_tenant_safe_tools, resolve_tenant_id, tenant_sql_for
 
 HOST = "https://workspace.example.com"
 
@@ -70,7 +79,8 @@ def example_agent(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 @pytest.fixture
 def cfg(example_agent: ModuleType) -> TenantSqlConfig:
-    config = example_agent.agent.tenant_sql
+    """The claim-path config the example's ``query_identity=`` derives."""
+    config = tenant_sql_for(example_agent.agent)
     assert isinstance(config, TenantSqlConfig)
     return config
 
@@ -94,14 +104,17 @@ def statements(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def test_example_exposes_expected_surface(example_agent: ModuleType, cfg: TenantSqlConfig) -> None:
+    qi = example_agent.agent.query_identity
+    assert isinstance(qi, QueryIdentityConfig)
+    assert qi.warehouse_id == example_agent.WAREHOUSE_ID
+    assert qi.trusted_callers == [example_agent.GATEWAY_CALLER]
+    assert qi.claim_field == "tenant_id"
+    assert qi.claim_header == "X-Tenant-Id"
+    assert qi.views == ["main.tenant_demo.orders_v"]
+    assert qi.base_tables == ["main.tenant_demo.orders"]
+    # The claim path derives the built-in custom-claim provider config.
     assert cfg.provider == "apx:custom_claim"
     assert cfg.claim_grant == "client_credentials"
-    assert cfg.warehouse_id == example_agent.WAREHOUSE_ID
-    assert cfg.trusted_callers == [example_agent.GATEWAY_CALLER]
-    assert cfg.tenant_field == "tenant_id"
-    assert cfg.tenant_header == "X-Tenant-Id"
-    assert cfg.views == ["main.tenant_demo.orders_v"]
-    assert cfg.base_tables == ["main.tenant_demo.orders"]
 
 
 def test_example_agent_passes_the_startup_check(example_agent: ModuleType, cfg: TenantSqlConfig) -> None:
@@ -183,6 +196,21 @@ def test_no_service_principal_fallback(cfg: TenantSqlConfig, statements: list[di
     assert statements == []
     user_ws.statement_execution.execute_statement.assert_not_called()
     service_ws.statement_execution.execute_statement.assert_not_called()
+
+
+def test_no_claim_runs_as_the_caller_on_the_pinned_warehouse(
+    cfg: TenantSqlConfig, statements: list[dict[str, Any]],
+) -> None:
+    """query_identity= (#1448): a request naming no tenant runs as the caller."""
+    from apx_agent._compile import CompileContext, _make_langchain_tool
+
+    user_ws = SimpleNamespace(config=SimpleNamespace(token="user-token", host=HOST))
+    ctx = CompileContext(service_ws=None, user_ws=user_ws, model="m", tenant_mode=True,
+                         tenant_fallback_warehouse=cfg.warehouse_id)
+    tool = _make_langchain_tool(sql_tool(tenant=True), ctx)
+    tool.invoke({"query": "SELECT 1"})
+    assert statements == [{"token": "user-token", "sql": "SELECT 1",
+                           "warehouse_id": cfg.warehouse_id, "warm_up": False}]
 
 
 def test_unsupported_tool_refused_at_startup(cfg: TenantSqlConfig) -> None:

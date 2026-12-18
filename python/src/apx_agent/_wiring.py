@@ -578,9 +578,14 @@ def finalize_agent(
         apply_config_knobs(agent, config)
         apply_config_service_policies(agent, config)
         _apply_remote_leaf_bindings(agent, config.bindings)
-        if config.tenant_sql is not None:
-            # The served handlers read tenant mode off the root agent.
+        if config.tenant_sql is not None and config.query_identity is None:
+            # The served handlers read tenant mode off the root agent. A
+            # query_identity-derived config is not stamped: it is not a
+            # declaration, and tenant_sql_for(agent) derives it on read.
             agent.tenant_sql = config.tenant_sql
+        if config.query_identity is not None:
+            # ... and the per-request identity resolution (#1448) off this.
+            agent.query_identity = config.query_identity
 
     # Attach config-declared memory/example tools after Python tools have been
     # registered, so their names are already in the collision guard.
@@ -827,10 +832,10 @@ async def setup_agent(
 
     logger.info(f"Agent protocol enabled: {config.name} ({len(tools)} tools)")
 
-    tenant_cfg = getattr(agent, "tenant_sql", None)
-    if tenant_cfg is not None:
-        from ._tenant_sql import require_tenant_safe_tools
+    from ._tenant_sql import require_tenant_safe_tools, tenant_sql_for
 
+    tenant_cfg = tenant_sql_for(agent)
+    if tenant_cfg is not None:
         # Direct /tools routes bypass compile, so refuse unsupported tools at startup.
         require_tenant_safe_tools(agent, tenant_cfg)
 

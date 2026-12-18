@@ -36,6 +36,7 @@ from ._models import (
     OnModelErrorCallback,
     OnToolErrorCallback,
     OutputGuardrailFn,
+    QueryIdentityConfig,
     RuntimeTarget,
     SessionBackendConfig,
     TenantSqlConfig,
@@ -117,6 +118,7 @@ class AgentSettings(TypedDict, total=False):
     example: ExampleBackendConfig
     app_state: dict[str, Any]
     tenant_sql: TenantSqlConfig
+    query_identity: QueryIdentityConfig
 
 
 class CompositeSettings(AgentSettings, total=False):
@@ -153,7 +155,9 @@ class BaseAgent:
     app_state: dict[str, Any] | None = None
     """Deploy-time constants seeded as ``app:<key>`` on every invoke (#1233)."""
     tenant_sql: TenantSqlConfig | None = None
-    """Bring-your-own per-tenant SQL credentials for row-level filtering."""
+    """Bring-your-own per-tenant SQL credentials for row-level filtering (deprecated; use ``query_identity``)."""
+    query_identity: QueryIdentityConfig | None = None
+    """One identity setting — the query identity resolves per request (#1448)."""
     _prompt_variables: dict[str, dict[str, str | int | float | bool]] | None = None
     """Values for the ``{{ name }}`` placeholders of pinned prompt templates, keyed by binding key (#1350)."""
     _description: str | None = None
@@ -198,6 +202,8 @@ class BaseAgent:
                 raise ValueError(f"identity: {exc}") from exc
         if settings.get("recovery") and settings.get("target") == "responses_agent":
             raise ValueError("recovery requires target='durable_agent_server'")
+        if settings.get("tenant_sql") is not None and settings.get("query_identity") is not None:
+            raise ValueError("declare identity once: query_identity= replaces tenant_sql=; set one, not both")
         from pydantic import TypeAdapter
 
         from ._models import AgentConfig

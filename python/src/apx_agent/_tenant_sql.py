@@ -58,13 +58,17 @@ __all__ = [
     "TenantSqlSession",
     "TenantToken",
     "TenantTokenCache",
+    "chat_optional_tenant_id",
     "chat_tenant_id",
     "open_tenant_session",
     "require_tenant_safe_tools",
+    "resolve_optional_request_tenant_id",
+    "resolve_optional_tenant_id",
     "resolve_request_tenant_id",
     "resolve_tenant_id",
     "tenant_principal",
     "tenant_safe",
+    "tenant_sql_for",
     "tenant_tool_problems",
     "trusted_request_headers",
 ]
@@ -304,6 +308,23 @@ def _mint_custom_claim_token(tenant_id: str, *, grant: str) -> TenantToken:
     return issued
 
 
+def tenant_sql_for(agent: Any) -> TenantSqlConfig | None:
+    """The agent's claim-path config, or ``None``.
+
+    A declared ``tenant_sql=`` wins; otherwise ``query_identity=`` with
+    ``trusted_callers`` derives the equivalent config (#1448). Read the config
+    through here so direct ``compile_to_langgraph`` / ``chat_agent_for`` calls
+    — which never pass through ``setup_agent`` wiring — behave like served ones.
+    """
+    cfg = getattr(agent, "tenant_sql", None)
+    if cfg is not None:
+        return cfg
+    qi = getattr(agent, "query_identity", None)
+    if qi is not None and qi.trusted_callers:
+        return qi._as_tenant_sql()
+    return None
+
+
 def resolve_tenant_id(
     cfg: TenantSqlConfig,
     *,
@@ -378,6 +399,48 @@ def trusted_request_headers(headers: Mapping[str, str]) -> Iterator[None]:
 def chat_tenant_id(cfg: TenantSqlConfig, custom_inputs: Mapping[str, Any] | None) -> str:
     """The ChatAgent turn's tenant: trusted route headers plus ``custom_inputs``."""
     return resolve_request_tenant_id(cfg, _TRUSTED_HEADERS.get(), custom_inputs)
+
+
+def resolve_optional_tenant_id(
+    cfg: TenantSqlConfig,
+    *,
+    callers: Iterable[str | None],
+    fields: Mapping[str, Any] | None,
+    header_value: str | None = None,
+) -> str | None:
+    """The request's claim value, or ``None`` when it names none.
+
+    The lenient counterpart of :func:`resolve_tenant_id`, used when the agent
+    declares ``query_identity=``: a request naming no external user or tenant
+    resolves to ``None`` and runs as the OBO user or the app service
+    principal. A request that *does* name one faces the full trusted-caller
+    rules — an untrusted, anonymous, or malformed claim is refused, never
+    silently dropped.
+    """
+    from_field = fields.get(cfg.tenant_field) if fields else None
+    if from_field is None and header_value is None:
+        return None
+    return resolve_tenant_id(cfg, callers=callers, fields=fields, header_value=header_value)
+
+
+def resolve_optional_request_tenant_id(
+    cfg: TenantSqlConfig, headers: Any, fields: Mapping[str, Any] | None
+) -> str | None:
+    """:func:`resolve_optional_tenant_id` for an HTTP request behind the Apps proxy."""
+    from ._obo import _coerce_headers, _header_lookup
+
+    h = _coerce_headers(headers)
+    return resolve_optional_tenant_id(
+        cfg,
+        callers=(_header_lookup(h, "X-Forwarded-User"), _header_lookup(h, "X-Forwarded-Email")),
+        fields=fields,
+        header_value=_header_lookup(h, cfg.tenant_header) if cfg.tenant_header else None,
+    )
+
+
+def chat_optional_tenant_id(cfg: TenantSqlConfig, custom_inputs: Mapping[str, Any] | None) -> str | None:
+    """The ChatAgent turn's claim value: trusted route headers plus ``custom_inputs``."""
+    return resolve_optional_request_tenant_id(cfg, _TRUSTED_HEADERS.get(), custom_inputs)
 
 
 def tenant_principal(principal: str | None, tenant_id: str) -> str:
@@ -477,7 +540,10 @@ def tenant_tool_problems(agent: BaseAgent, cfg: TenantSqlConfig) -> list[str]:
 
 
 def require_tenant_safe_tools(agent: BaseAgent, cfg: TenantSqlConfig) -> None:
-    """Raise ``ValueError`` when any tool cannot run in tenant mode."""
+    """Raise ``ValueError`` when any tool cannot run under the claim path."""
     problems = tenant_tool_problems(agent, cfg)
-    if problems:
-        raise ValueError("tenant_sql: tools refused in tenant mode:\n  - " + "\n  - ".join(problems))
+    if not problems:
+        return
+    if getattr(agent, "query_identity", None) is not None:
+        raise ValueError("query_identity: tools refused under the custom-claim path:\n  - " + "\n  - ".join(problems))
+    raise ValueError("tenant_sql: tools refused in tenant mode:\n  - " + "\n  - ".join(problems))

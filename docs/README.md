@@ -58,9 +58,8 @@
 
 - [safety/callbacks.md](safety/callbacks.md) — `before_tool`, `before_model`, `before_agent_callback`, `after_*` hooks
 - [safety/policies.md](safety/policies.md) — ALLOW / ASK / DENY policies at the input, tool-call, tool-result and output phases, label policies, audit
-- [safety/identity-passthrough.md](safety/identity-passthrough.md) — OBO token propagation; each caller runs as themselves
-- [safety/tenant-sql.md](safety/tenant-sql.md) — bring-your-own per-tenant SQL credentials for row-level filtering
-- [safety/tenant-sql-how-it-works.md](safety/tenant-sql-how-it-works.md) — the full tenant-SQL guide: request flow, UC row-filter/dynamic-view setup, token provider contract, refusals, doctor checks, FAQ
+- [safety/identity-passthrough.md](safety/identity-passthrough.md) — the identity page: OBO token propagation, the single `query_identity=` setting (per-request resolution, per-tool-kind decision table, custom-claim UC setup, grants, doctor), and the BYO-provider / per-tenant-SP escape hatches
+- [safety/tenant-sql.md](safety/tenant-sql.md) / [safety/tenant-sql-how-it-works.md](safety/tenant-sql-how-it-works.md) — moved into the identity page; short pointers remain
 - [safety/compliance.md](safety/compliance.md) — Governance integration, audit log, `GuardrailsConfig`, `GovernanceGuard`
 - [safety/unity-gateway-external-guardrails.md](safety/unity-gateway-external-guardrails.md) — attach a Unity AI Gateway external guardrail in the UI; what `DENY` and `ASK` look like
 

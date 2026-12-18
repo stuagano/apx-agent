@@ -6,6 +6,24 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **One identity setting replaces user mode and tenant mode (#1448).**
+  `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
+  identity from the caller, per request: a trusted caller naming an external
+  user or tenant (`claim_field`, default `tenant_id`, or `claim_header`) runs
+  SQL as the app service principal with that value as the OAuth custom
+  identity claim (#1446); a Databricks user with an OBO token runs as
+  themselves; anything else runs as the app service principal. A named claim
+  is honored only from `trusted_callers` — an anonymous or untrusted one is
+  refused before any SQL runs, never demoted. Tools that cannot honor a claim
+  (plain `sql_tool()`, UC function, MCP, and Genie tools, `UserClient` and
+  friends, remote sub-agents) are refused at compile time, startup, and in
+  `apx-agent doctor`, whose new `Identity` row reports the resolution order
+  and fails a claim path declared with no trusted callers. `tenant_sql=` is
+  deprecated (it warns and points here) and keeps its strict behavior as the
+  bring-your-own provider escape hatch. The three safety pages merge into
+  `docs/safety/identity-passthrough.md` with a per-tool-kind decision table;
+  `tenant-sql.md` and `tenant-sql-how-it-works.md` remain as pointers, and
+  the `tenant-sql-agent` example declares the single setting.
 - **Tenant SQL gains a built-in OAuth custom identity claim provider (#1446).**
   `provider="apx:custom_claim"` mints the app service principal's OAuth token
   with `custom_claim=<tenant_id>` at the workspace OIDC token endpoint — the
