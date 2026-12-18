@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Splits setup.sql on ; boundaries and runs each statement individually.
-# Usage: CATALOG=<catalog> SCHEMA=<schema> PROFILE=<profile> WAREHOUSE=<warehouse-id> bash fixtures/run_setup.sh
+# Usage: CATALOG=<catalog> SCHEMA=<schema> SP=<service-principal-application-id> \
+#   PROFILE=<profile> WAREHOUSE=<warehouse-id> bash fixtures/run_setup.sh
 set -euo pipefail
 PROFILE="${PROFILE:?Set PROFILE to your Databricks CLI profile name}"
 WAREHOUSE="${WAREHOUSE:?Set WAREHOUSE to your SQL warehouse ID}"
@@ -13,7 +14,9 @@ import json, re, subprocess, sys
 sql_text = open("$SQL_FILE").read()
 catalog = "${CATALOG:?Set CATALOG to your Unity Catalog catalog name}"
 schema = "${SCHEMA:?Set SCHEMA to your Unity Catalog schema name}"
-sql_text = sql_text.replace("<catalog>", catalog).replace("<schema>", schema)
+sp = "${SP:?Set SP to the application id of the service principal the app runs as}"
+sql_text = (sql_text.replace("<catalog>", catalog).replace("<schema>", schema)
+            .replace("<service-principal>", sp))
 
 # strip line comments
 clean = "\n".join(line for line in sql_text.splitlines() if not line.strip().startswith("--"))

@@ -1,7 +1,9 @@
 # Databricks Asset Bundle config for tenant-sql-agent (Apps target).
 #
 # Deploys the multi-tenant order Q&A agent as a Databricks App. Requires the
-# fixture schema from fixtures/setup.sql and per-tenant tokens (see README).
+# fixture schema from fixtures/setup.sql (see README). The app service
+# principal's OAuth credentials are injected by Databricks Apps; the built-in
+# custom-claim provider uses them to mint per-tenant tokens.
 #
 # Deploy:
 #   uv sync
@@ -47,9 +49,8 @@ artifacts:
     build: |
       set -e
       mkdir -p .build
-      # User-authored: top-level agent.py + tokens.py + app.py.
+      # User-authored: top-level agent.py + app.py.
       cp agent.py .build/ 2>/dev/null || true
-      cp tokens.py .build/ 2>/dev/null || true
       cp app.py .build/ 2>/dev/null || true
       cp -r scripts README.md .build/ 2>/dev/null || true
       cp apx_agent-*.whl .build/ 2>/dev/null || true
@@ -63,8 +64,9 @@ resources:
       name: tenant-sql-agent
       description: |
         apx-agent tenant-sql-agent — multi-tenant order Q&A. Every query runs
-        as the requesting tenant's own credentials on a pinned warehouse, and
-        Unity Catalog row filtering decides which rows come back.
+        as the app service principal's token carrying the requesting tenant's
+        custom identity claim on a pinned warehouse, and Unity Catalog row
+        filtering decides which rows come back.
       source_code_path: ./.build
 
       config:
@@ -89,9 +91,9 @@ resources:
             value: ${var.tenant_sql_catalog}
           - name: TENANT_SQL_SCHEMA
             value: ${var.tenant_sql_schema}
-          # Per-tenant tokens are secrets: set TENANT_SQL_TOKEN_ACME /
-          # TENANT_SQL_TOKEN_GLOBEX as secret-backed app environment
-          # variables, not here. See README "Configuration".
+          # No token env vars: the built-in custom-claim provider mints
+          # per-tenant tokens from the app service principal's injected OAuth
+          # credentials (DATABRICKS_CLIENT_ID / DATABRICKS_CLIENT_SECRET).
 
 targets:
   dev:

@@ -6,6 +6,23 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Tenant SQL gains a built-in OAuth custom identity claim provider (#1446).**
+  `provider="apx:custom_claim"` mints the app service principal's OAuth token
+  with `custom_claim=<tenant_id>` at the workspace OIDC token endpoint — the
+  client credentials grant by default, token exchange via
+  `claim_grant="token_exchange"` — so one service principal plus a dynamic
+  view or ABAC policy on `current_oauth_custom_identity_claim()` filters rows
+  per tenant, with no per-tenant principals and no app-written token code.
+  Claim values are validated against the documented rules (printable ASCII,
+  non-blank, ≤ 1,000 chars) before any token request; the minted token's claim
+  is read back and a mismatch — as happens when an exchange keeps an existing
+  claim — is refused rather than run as the wrong tenant. Tokens ride the
+  existing per-tenant cache (`refresh_before_s`, `max_tenants`), and client
+  secrets and tokens are never logged. The app-supplied `module:function`
+  provider contract is unchanged. The `tenant-sql-agent` example now runs on
+  the built-in provider; `docs/safety/tenant-sql.md` shows the NULL-safe view
+  and policy SQL, the supported surfaces (Statement Execution API, JDBC,
+  Genie Agents API; DBR 19+), and why Genie tools stay refused in tenant mode.
 - **`apx-agent doctor` validates every declared Unity Catalog tool (#1433).**
   Bindings from `uc_tool` (now `ServiceBinding(..., kind="function")`),
   `gateway_mcp`/`unity_gateway_mcp`, and the `system.ai.*` helpers are checked

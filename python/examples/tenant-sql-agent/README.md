@@ -1,17 +1,17 @@
 # Tenant SQL Agent
 
-One Databricks App serves many tenants; every query runs as **that tenant's own credentials** on a pinned warehouse, and row filtering lives in Unity Catalog — not in app code. Built on **`sql_tool(tenant=True)` + `TenantSqlConfig`** (tenant mode). Deploys to Databricks Apps via `apx-agent agents deploy --target apps`.
+One Databricks App serves many tenants; every query runs as **the app service principal's token carrying the tenant's custom identity claim** on a pinned warehouse, and row filtering lives in Unity Catalog — not in app code. Built on **`sql_tool(tenant=True)` + `TenantSqlConfig`** (tenant mode) with the **built-in custom-claim provider** ([OAuth custom identity claims](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims)). Deploys to Databricks Apps via `apx-agent agents deploy --target apps`.
 
 ## What it does
 
-A chat agent answers questions about orders. Two synthetic tenants — `acme` and `globex` — share one base table, but each tenant's token reads through a dynamic view that keeps only its tenant's rows. The agent has **no tenant logic**: it declares tenant mode, and apx-agent resolves the tenant from trusted request context, fetches the tenant's token from your provider, runs the SQL as that token, and refuses (never falls back) when anything is missing. The full concept guide is [docs/safety/tenant-sql-how-it-works.md](../../../docs/safety/tenant-sql-how-it-works.md).
+A chat agent answers questions about orders. Two synthetic tenants — `acme` and `globex` — share one base table, but each request's token reads through a dynamic view that keeps only its tenant's rows. The agent has **no tenant logic**: it declares tenant mode with `provider="apx:custom_claim"`, and apx-agent resolves the tenant from trusted request context, mints the app service principal's token with `custom_claim=<tenant_id>`, runs the SQL as that token, and refuses (never falls back) when anything is missing. One service principal serves every tenant — no per-tenant principals, no app-written token code. The full concept guide is [docs/safety/tenant-sql-how-it-works.md](../../../docs/safety/tenant-sql-how-it-works.md).
 
 ```
-trusted caller ──tenant_id=acme──▶ apx-agent app ──▶ provider("acme") ─▶ acme token
+trusted caller ──tenant_id=acme──▶ apx-agent app ──▶ mint SP token, custom_claim=acme
                                         │
                                         ▼
                               pinned warehouse ──▶ UC dynamic view
-                                        │            (is_account_group_member)
+                                        │   (tenant_id = current_oauth_custom_identity_claim())
                                         ▼
                                    only acme rows
 ```
@@ -19,32 +19,29 @@ trusted caller ──tenant_id=acme──▶ apx-agent app ──▶ provider("a
 ## Prerequisites
 
 - Databricks workspace with a configured CLI profile (`databricks auth login`)
-- A running SQL warehouse
-- Permission to create a catalog/schema, a view, and account groups — or an admin to run `fixtures/setup.sql` for you
-- Per-tenant credentials (one principal per tenant, each in its tenant's account group). The example's `tokens.py` reads them from env vars as a stand-in; a real deployment calls its own token service.
+- A running SQL warehouse on **DBR 19+** (`current_oauth_custom_identity_claim()` requires it)
+- Permission to create a catalog/schema and a view — or an admin to run `fixtures/setup.sql` for you
+- **One** service principal with an OAuth client secret (`DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET`). Locally you create one for development; deployed, Databricks Apps injects the app service principal's credentials automatically. The claim is readable by anyone holding the token — it carries only the tenant id, never a secret.
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/)
 
 ## Part 1: Workspace setup (one-time)
 
-### Step 1: Create the account groups
-
-At the account level, create one group per tenant — `tenant-acme-readers` and `tenant-globex-readers` — and put each tenant's principal (user or service principal) in its group. These names are what the dynamic view's `is_account_group_member(concat('tenant-', tenant_id, '-readers'))` predicate looks up.
-
-### Step 2: Create the schema, view, and sample data
+### Step 1: Create the schema, view, and sample data
 
 ```bash
-CATALOG=main SCHEMA=tenant_demo PROFILE=your-profile WAREHOUSE=your-warehouse-id \
+CATALOG=main SCHEMA=tenant_demo SP=<service-principal-application-id> \
+  PROFILE=your-profile WAREHOUSE=your-warehouse-id \
   bash fixtures/run_setup.sh
 ```
 
-This creates `main.tenant_demo.orders` (base table, 6 synthetic rows across `acme` and `globex`), the `orders_v` dynamic view, and grants each tenant group `SELECT` on the view only. The base table gets **no** tenant grants — reading it directly would bypass the filter.
+This creates `main.tenant_demo.orders` (base table, 6 synthetic rows across `acme` and `globex`) and the `orders_v` dynamic view filtered by `tenant_id = current_oauth_custom_identity_claim()`, and grants your service principal `SELECT` on the view only. The base table gets **no** grants — reading it directly would bypass the filter. The `=` comparison is what makes it safe: a token without a claim reads `NULL`, and `NULL` never equals anything, so unclaimed tokens (for example the workspace SQL editor) see no rows.
 
-### Step 3: Note your warehouse ID and caller identity
+### Step 2: Note your warehouse ID and caller identity
 
 - Warehouse: **SQL Warehouses → your warehouse → ID**. Tenant mode pins this warehouse and never starts a stopped one.
 - Caller: the identity that may name a tenant. For this walkthrough that's *you* — `databricks current-user me --profile your-profile` prints your `userName`. In production it's your gateway's identity.
 
-Each tenant principal also needs **CAN USE** on the warehouse (SQL Warehouses → permissions). You can grant it to a shared group the tenant principals belong to.
+The service principal also needs **CAN USE** on the warehouse (SQL Warehouses → permissions).
 
 ## Part 2: Local development
 
@@ -59,32 +56,36 @@ uv sync
 
 ```env
 DATABRICKS_CONFIG_PROFILE=your-profile
+DATABRICKS_HOST=https://<workspace-url>
+DATABRICKS_CLIENT_ID=<dev service principal application id>
+DATABRICKS_CLIENT_SECRET=<dev service principal OAuth secret>
 TENANT_SQL_WAREHOUSE_ID=your-warehouse-id
-TENANT_SQL_GATEWAY_CALLER=you@example.com      # your userName from Step 3
+TENANT_SQL_GATEWAY_CALLER=you@example.com      # your userName from Step 2
 TENANT_SQL_CATALOG=main
 TENANT_SQL_SCHEMA=tenant_demo
-TENANT_SQL_TOKEN_ACME=<token that acts as acme's principal>
-TENANT_SQL_TOKEN_GLOBEX=<token that acts as globex's principal>
 ```
 
-> `.env` is gitignored. Never commit it. The two tokens are the stand-in
-> provider's whole job — see `tokens.py`.
+> `.env` is gitignored. Never commit it. The client credentials are how the
+> built-in provider mints per-tenant tokens locally — the same credentials
+> Databricks Apps injects for the app service principal when deployed. Use a
+> development service principal, granted exactly what `fixtures/setup.sql`
+> grants: `SELECT` on the view and CAN USE on the warehouse.
 
 ### Step 3: Run the tests
 
-All tests run offline — a fake SQL executor stands in for the warehouse, and
-the real apx-agent tenant code (resolution, token cache, provider, tool) runs
-around it:
+All tests run offline — a fake OIDC token endpoint and a fake SQL executor
+stand in for Databricks, and the real apx-agent tenant code (resolution, claim
+validation, token cache, built-in provider, tool) runs around them:
 
 ```bash
 uv run pytest tests/ -v
 ```
 
 Expected: 14 passed — two tenants get different rows through the real tenant
-code path, the provider is called once per tenant (cache), missing/untrusted/
-malformed tenants are refused, an unknown tenant is refused without leaking
-its id, and no service-principal fallback happens even with
-`APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK=true`.
+code path, the provider mints once per tenant with `custom_claim=<tenant_id>`
+(cache), missing/untrusted/malformed tenants are refused, an invalid claim is
+refused before any HTTP or SQL, and no service-principal fallback happens even
+with `APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK=true`.
 
 ### Step 4: Run locally
 
@@ -140,19 +141,14 @@ curl -X POST http://localhost:8001/api/invocations \
         "input": {"messages": [{"role": "user", "content": "List my orders."}]}
       }'
 # → error: Tenant mode requires 'tenant_id' on the request; refusing the request.
-
-# A tenant with no configured token — provider failure, still no fallback
-curl -X POST http://localhost:8001/api/invocations \
-  -H "Content-Type: application/json" \
-  -d '{
-        "id": "44444444-4444-4444-4444-444444444444",
-        "input": {
-          "messages": [{"role": "user", "content": "List my orders."}],
-          "tenant_id": "initech"
-        }
-      }'
-# → error: Tenant token provider failed for tenant hash <hash> (KeyError); refusing the request.
 ```
+
+An **unknown** tenant (`"tenant_id": "initech"`) is not an error with the
+built-in provider: any valid tenant id mints a token, and the view simply has
+no `initech` rows — the answer comes back empty. Isolation lives in the claim
+comparison, not in a per-tenant credential list. A tenant id that is not a
+valid claim (control characters, non-ASCII, blank, over 1,000 characters) is
+refused before any token request or SQL.
 
 To see the **untrusted-caller** refusal, set `TENANT_SQL_GATEWAY_CALLER` to
 someone else and repeat (1): every request is refused because you are no
@@ -187,13 +183,15 @@ apx-agent agents deploy --target apps \
   --var "tenant_sql_gateway_caller=your-gateway-identity"
 ```
 
-### Step 2: Set the per-tenant tokens as secrets
+### Step 2: Grant the app service principal
 
-Tokens are secrets — don't put them in `databricks.yml`. Create secret-backed
-app environment variables `TENANT_SQL_TOKEN_ACME` and
-`TENANT_SQL_TOKEN_GLOBEX` (Apps UI → your app → Configuration → environment
-variables from secrets), or swap `tokens.py` for a call to your token service
-before deploying.
+No token secrets to set — Databricks Apps injects the app service principal's
+`DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET`, and the built-in provider
+mints per-tenant tokens from them. What the app SP needs is data access: copy
+its application id from the Apps Authorization tab (or `apx-agent doctor`),
+then give it **CAN USE** on the pinned warehouse and **SELECT** on
+`main.tenant_demo.orders_v` — re-running `fixtures/setup.sql` with
+`SP=<app-service-principal-id>` does the grant. Never grant it the base table.
 
 ### Step 3: Verify
 
@@ -226,26 +224,26 @@ own OAuth token). The tenant id can also travel in the `X-Tenant-Id` header
 | `TENANT_SQL_WAREHOUSE_ID` | Yes | Pinned SQL warehouse for all tenant queries |
 | `TENANT_SQL_GATEWAY_CALLER` | Yes | The one identity allowed to name a tenant |
 | `TENANT_SQL_CATALOG` / `TENANT_SQL_SCHEMA` | Yes | UC location from `fixtures/setup.sql` |
-| `TENANT_SQL_TOKEN_<TENANT>` | Yes | Stand-in per-tenant tokens for `tokens.py` |
+| `DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` | Local only | Dev service principal OAuth credentials for the built-in provider (injected by Databricks Apps when deployed) |
+| `DATABRICKS_HOST` | Local only | Workspace URL the provider mints tokens against |
 | `DATABRICKS_CONFIG_PROFILE` | Local only | CLI profile for local dev |
 
 ## Tools
 
 | Tool | What it does |
 |------|--------------|
-| `run_sql` | `sql_tool(tenant=True)` — runs the model's SQL as the request tenant's token on the pinned warehouse; the tenant-filtered view decides which rows come back |
+| `run_sql` | `sql_tool(tenant=True)` — runs the model's SQL as the app SP's token carrying the request tenant's custom identity claim on the pinned warehouse; the claim-filtered view decides which rows come back |
 
 ## Project structure
 
 ```
 tenant-sql-agent/
 ├── agent.py                 # Agent + TenantSqlConfig declaration
-├── tokens.py                # Stand-in tenant token provider (env vars)
 ├── app.py                   # Native DurableAgentServer entrypoint
 ├── agent.toml               # Agent runtime metadata
 ├── databricks.yml           # Asset Bundle — build, deploy, app resource
 ├── fixtures/
-│   ├── setup.sql            # Schema, base table, view, grants, sample rows
+│   ├── setup.sql            # Schema, base table, claim-filtered view, grants, sample rows
 │   └── run_setup.sh         # Applies setup.sql via the SQL statement API
 ├── scripts/quickstart.py    # Creates the MLflow experiment, writes .env
 └── tests/                   # Offline tests — no Databricks access needed
@@ -257,6 +255,8 @@ tenant-sql-agent/
 |---------|-----|
 | Every request refused with "authenticated upstream caller" | Local: run via `app.py` so the runtime sees your profile identity. Deployed: call through the Apps URL with an OAuth token, not a PAT |
 | Refused with "not in tenant_sql.trusted_callers" | `TENANT_SQL_GATEWAY_CALLER` doesn't match your `userName` — check `databricks current-user me` |
-| Refused with "provider failed" | No `TENANT_SQL_TOKEN_<TENANT>` env var for that tenant id |
-| Empty result set for every tenant | The tenant principal is in the wrong account group, or lacks CAN USE on the warehouse |
-| Doctor FAIL on "Tenant SQL grants" | Some principal (app SP or tenant) can read the base table — revoke it; grant SELECT on the view only |
+| Refused with "OAuth credentials" | Local: set `DATABRICKS_HOST` / `DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` for a dev service principal. Deployed: the Apps-injected credentials are missing — redeploy |
+| Refused with "HTTP 400" from the token endpoint | The claim was invalid (already validated client-side) or the grant is off — check the tenant id is printable ASCII, ≤ 1,000 chars |
+| Refused with "did not mint the requested custom claim" | The token endpoint kept a different claim (token exchange on an already-claimed token) — use the default `client_credentials` grant |
+| Empty result set for every tenant | The service principal lacks CAN USE on the warehouse, or the query ran on a surface that carries no claim (the claim-filtered view shows unclaimed tokens nothing) |
+| Doctor FAIL on "Tenant SQL grants" | Some principal (app SP or another) can read the base table — revoke it; grant SELECT on the view only |

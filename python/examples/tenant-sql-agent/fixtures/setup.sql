@@ -1,20 +1,21 @@
 -- tenant-sql-agent — fixture data (fully synthetic)
--- Creates the schema, a base orders table tagged per tenant, a row filter
--- function, a dynamic view, grants, and sample rows for two fake tenants
--- (acme and globex). Run via: bash fixtures/run_setup.sh
+-- Creates the schema, a base orders table tagged per tenant, a claim-filtered
+-- dynamic view, grants, and sample rows for two fake tenants (acme and
+-- globex). Run via: bash fixtures/run_setup.sh
 --
--- Replace <catalog> and <schema> with your Unity Catalog values before running.
+-- Replace <catalog> and <schema> with your Unity Catalog values, and
+-- <service-principal> with the application id of the service principal whose
+-- OAuth credentials the app uses (the app service principal when deployed).
 -- Example: CATALOG=my_catalog SCHEMA=tenant_demo bash fixtures/run_setup.sh
 --
--- Principals below are placeholders: one account group per tenant
--- (tenant-acme-readers, tenant-globex-readers). Create the groups at the
--- account level and put each tenant's user / service principal in its group.
+-- The warehouse must run DBR 19+ — current_oauth_custom_identity_claim() is
+-- not available below that.
 
 CREATE SCHEMA IF NOT EXISTS <catalog>.<schema>;
 
 -- ----------------------------------------------------------------------
--- orders — the base table. Tenants must NOT get SELECT on it directly:
--- reading it as an unfiltered identity bypasses row-level filtering.
+-- orders — the base table. The service principal must NOT get SELECT on it
+-- directly: reading it unfiltered bypasses row-level filtering.
 -- ----------------------------------------------------------------------
 CREATE OR REPLACE TABLE <catalog>.<schema>.orders (
   order_id   STRING,
@@ -33,46 +34,52 @@ INSERT INTO <catalog>.<schema>.orders VALUES
   ('ORD-0006', 'globex', 'door stop',      7.99, TIMESTAMP '2026-02-09 17:55:00');
 
 -- ----------------------------------------------------------------------
--- Row filter function — true when the querying identity belongs to the
--- account group for the row's tenant.
--- ----------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION <catalog>.<schema>.tenant_matches(tenant STRING)
-RETURN is_account_group_member(concat('tenant-', tenant, '-readers'));
-
--- ----------------------------------------------------------------------
--- orders_v — the dynamic view tenants read. Each tenant token's principal is
--- a member of exactly one tenant-<name>-readers group, so the predicate keeps
--- exactly that tenant's rows.
+-- orders_v — the dynamic view the app reads. apx-agent mints the service
+-- principal's token with custom_claim=<tenant_id>, and the view keeps exactly
+-- the rows whose tenant_id equals the claim. The '=' comparison is the point:
+-- a token without a claim reads NULL, and NULL never equals anything, so
+-- unclaimed tokens (for example the workspace SQL editor) see no rows.
+-- Never write this as 'IS NULL OR', coalesce(claim, tenant_id), or '<=>' —
+-- those leak every row when the claim is NULL.
 -- ----------------------------------------------------------------------
 CREATE OR REPLACE VIEW <catalog>.<schema>.orders_v AS
 SELECT order_id, tenant_id, item, amount, ordered_at
 FROM <catalog>.<schema>.orders
-WHERE is_account_group_member(concat('tenant-', tenant_id, '-readers'));
+WHERE tenant_id = current_oauth_custom_identity_claim();
 
--- Tenants read the view only, never the base table.
-GRANT SELECT ON VIEW <catalog>.<schema>.orders_v TO `tenant-acme-readers`;
-GRANT SELECT ON VIEW <catalog>.<schema>.orders_v TO `tenant-globex-readers`;
+-- The service principal reads the view only, never the base table.
+GRANT SELECT ON VIEW <catalog>.<schema>.orders_v TO `<service-principal>`;
 
 -- ----------------------------------------------------------------------
--- Alternative: a row filter on the base table itself (Option A in
--- docs/safety/tenant-sql-how-it-works.md). With the filter set, SELECT on the
--- table is safe — the filter applies to every read:
+-- Alternative: an ABAC policy on the schema (better when other principals
+-- also query the tables — and the documented choice for a Genie Agent).
+-- Tag the tenant column, filter by the claim, and scope the policy to the
+-- service principal:
 --
---   ALTER TABLE <catalog>.<schema>.orders SET ROW FILTER
---     <catalog>.<schema>.tenant_matches ON (tenant_id);
---   GRANT SELECT ON TABLE <catalog>.<schema>.orders TO `tenant-acme-readers`;
+--   ALTER TABLE <catalog>.<schema>.orders ALTER COLUMN tenant_id SET TAGS ('tenant');
+--   CREATE OR REPLACE FUNCTION <catalog>.<schema>.claim_filter(tenant STRING)
+--   RETURNS BOOLEAN
+--   RETURN tenant = current_oauth_custom_identity_claim();
+--   CREATE POLICY tenant_claim_filter
+--   ON SCHEMA <catalog>.<schema>
+--   ROW FILTER <catalog>.<schema>.claim_filter
+--   TO `<service-principal>`
+--   FOR TABLES
+--   MATCH COLUMNS has_tag('tenant') AS c
+--   USING COLUMNS (c);
+--   GRANT SELECT ON TABLE <catalog>.<schema>.orders TO `<service-principal>`;
 --
--- Pick one pattern. This example uses the view (Option B), and agent.py
--- declares it in tenant_sql.views / tenant_sql.base_tables so
--- `apx-agent doctor --online` can check the grants.
+-- Pick one pattern. This example uses the view, and agent.py declares it in
+-- tenant_sql.views / tenant_sql.base_tables so `apx-agent doctor --online`
+-- can check the grants.
 -- ----------------------------------------------------------------------
 
--- Reminder (cannot be done in SQL): the tenant credentials also need
+-- Reminder (cannot be done in SQL): the service principal also needs
 -- CAN USE on the warehouse pinned in agent.py. Grant it in the warehouse's
--- permissions UI or via the permissions API for each tenant principal
--- (or a shared group they all belong to).
+-- permissions UI or via the permissions API.
 
--- Verify: run as a member of tenant-acme-readers and only acme rows come back.
+-- Verify: query as a token carrying custom_claim=acme (for example via the
+-- app) and only acme rows come back; any token without a claim sees none.
 SELECT tenant_id, count(*) AS rows_visible
 FROM <catalog>.<schema>.orders_v
 GROUP BY tenant_id;

@@ -161,6 +161,59 @@ GRANT SELECT ON VIEW my_catalog.tenant_data.orders_v TO `tenant-globex-readers`;
 Either way, each tenant token's principal resolves to exactly one tenant's
 group, so the predicate keeps exactly that tenant's rows.
 
+### Option C: one service principal, custom identity claim
+
+Pairs with the built-in provider (`provider="apx:custom_claim"`, see
+[Writing a token provider](#writing-a-token-provider)): every tenant's token
+belongs to the same app service principal and carries
+`custom_claim=<tenant_id>`; the filter compares a column to
+`current_oauth_custom_identity_claim()` with `=`. Requires **DBR 19+** on the
+warehouse. A token without a claim reads `NULL`, and `NULL` never equals
+anything, so unclaimed tokens see no rows — no per-tenant fallback to design
+around.
+
+```sql
+-- Dynamic view: the claim decides the rows.
+CREATE OR REPLACE VIEW my_catalog.tenant_data.orders_v AS
+SELECT order_id, tenant_id, item, amount, ordered_at
+FROM my_catalog.tenant_data.orders
+WHERE tenant_id = current_oauth_custom_identity_claim();
+
+GRANT SELECT ON VIEW my_catalog.tenant_data.orders_v TO `<service-principal-application-id>`;
+```
+
+Or an ABAC policy — the better choice when other principals also query the
+tables, and the documented choice for a Genie Agent:
+
+```sql
+ALTER TABLE my_catalog.tenant_data.orders ALTER COLUMN tenant_id SET TAGS ('tenant');
+
+CREATE OR REPLACE FUNCTION my_catalog.tenant_data.claim_filter(tenant STRING)
+RETURNS BOOLEAN
+RETURN tenant = current_oauth_custom_identity_claim();
+
+CREATE POLICY tenant_claim_filter
+ON SCHEMA my_catalog.tenant_data
+ROW FILTER my_catalog.tenant_data.claim_filter
+TO `<service-principal-application-id>`
+FOR TABLES
+MATCH COLUMNS has_tag('tenant') AS c
+USING COLUMNS (c);
+
+GRANT SELECT ON TABLE my_catalog.tenant_data.orders TO `<service-principal-application-id>`;
+```
+
+Filters must use `=` so a `NULL` claim matches no rows. Patterns that leak
+rows on a `NULL` claim — never use them: `claim IS NULL OR ...`,
+`coalesce(claim, tenant_id)`, `(tenant_id = claim) IS NOT FALSE`,
+`(tenant_id <> claim) IS NOT TRUE`, and `<=>`. Use the claim only as a value
+to compare, never in `RLIKE`, `IDENTIFIER`, or `EXECUTE IMMEDIATE`. Supported
+surfaces are the SQL Statement Execution API (what tenant mode uses), JDBC,
+and the Genie Agents API; surfaces without a custom-claim token (the
+workspace SQL editor) carry no claim and see no rows. See
+[tenant-sql.md](tenant-sql.md#the-built-in-custom-claim-provider) for the
+full surface list and the public doc link.
+
 ### The grants that make it safe
 
 | Principal | Warehouse | Views / filtered tables | Base tables |
@@ -181,6 +234,38 @@ the example:
 
 ## Writing a token provider
 
+### The built-in custom-claim provider
+
+For the common case there is no provider to write. `provider="apx:custom_claim"`
+selects a built-in provider that mints the **app service principal's** OAuth
+token with `custom_claim=<tenant_id>`
+([public doc](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims)):
+
+- The token comes from `POST https://<workspace-url>/oidc/v1/token` with the
+  client credentials grant (`scope=sql`, `custom_claim=<tenant_id>`), using
+  the app service principal's OAuth credentials from the Databricks SDK config
+  (`DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET`, injected on Databricks
+  Apps). With `claim_grant="token_exchange"` it first mints a plain
+  service-principal token, then exchanges that token with the claim.
+- The claim value is validated before the token request — printable ASCII
+  only, not blank, at most 1,000 characters (the endpoint rejects anything
+  else with `400 invalid_request`). An invalid tenant id is refused before
+  any SQL runs.
+- The minted token's claim is read back and must equal the tenant id: an
+  exchange on a token that already carries a claim keeps that claim and cannot
+  set a different one, so apx-agent verifies instead of trusting — a mismatch
+  is refused rather than run as the wrong tenant.
+- Caching, refresh, refusal, and logging behavior are exactly the cache
+  described below: same `refresh_before_s`, `max_tenants`, and audit-hash
+  logging; client secrets and tokens are never logged.
+- The claim is decided on the server from the validated tenant id. Anyone
+  holding the token can read the claim, so it must never carry secrets.
+
+The rest of this section covers writing your own provider, which keeps
+working unchanged.
+
+### Your own provider
+
 The provider is your code; apx-agent only calls it. Declare it as a
 `"module:function"` import path:
 
@@ -191,7 +276,7 @@ from apx_agent import TenantToken
 
 def for_tenant(tenant_id: str) -> TenantToken:
     """Called by apx-agent with a validated tenant id. Your token service
-    decides what this tenant may act as; apx-agent never mints tokens."""
+    decides what this tenant may act as; apx-agent only calls the provider."""
     token, ttl_seconds = my_token_service.issue(tenant_id)
     return TenantToken(token, expires_at=time.time() + ttl_seconds)
 ```
@@ -260,7 +345,7 @@ Unknown keys are rejected.
 
 | Field | Type | Default | Required | Meaning |
 |---|---|---|---|---|
-| `provider` | `str` (`"module:function"`) | — | yes | Token provider import path, e.g. `"myapp.tokens:for_tenant"` |
+| `provider` | `str` (`"module:function"` or `"apx:custom_claim"`) | — | yes | Token provider import path, e.g. `"myapp.tokens:for_tenant"`, or the built-in custom-claim provider |
 | `warehouse_id` | `str` (non-empty) | — | yes | Pinned SQL warehouse; tenant mode never auto-selects one |
 | `trusted_callers` | `list[str]` (non-empty) | — | yes | Upstream callers (user id, user name, or email) allowed to name a tenant |
 | `tenant_field` | `str` | `"tenant_id"` | no | Request field (`custom_inputs` or invocation input) carrying the tenant id |
@@ -272,6 +357,7 @@ Unknown keys are rejected.
 | `views` | `list[str]` | `[]` | no | Tenant-filtered views (`catalog.schema.view`), for doctor's grant check |
 | `base_tables` | `list[str]` | `[]` | no | Base tables behind `views`, for doctor's grant check. Must not overlap `views` |
 | `tenant_principal` | `str \| None` | `None` | no | UC principal the tenant credentials act as (user, service principal application id, or group); doctor checks its grants too |
+| `claim_grant` | `"client_credentials" \| "token_exchange"` | `"client_credentials"` | no | OAuth grant for the built-in custom-claim provider; rejected with any other provider |
 
 ## Which tools and agents support it
 
@@ -376,8 +462,10 @@ provider — it can only check tenant credentials through the declared
 ## FAQ and limits
 
 **Where do the per-tenant tokens come from?**
-Your provider — your token service. apx-agent only calls the provider,
-validates what it returns, caches it, and builds a SQL client from it.
+Your provider — your token service — or the built-in custom-claim provider
+(`provider="apx:custom_claim"`), which mints the app service principal's token
+with `custom_claim=<tenant_id>`. Either way apx-agent validates what it gets,
+caches it, and builds a SQL client from it.
 
 **Does tenant mode fall back to the service principal if anything goes wrong?**
 No. Every failure mode above is a refusal. `APX_ALLOW_SERVICE_PRINCIPAL_FALLBACK`
