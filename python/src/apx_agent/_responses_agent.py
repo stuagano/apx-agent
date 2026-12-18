@@ -222,10 +222,17 @@ def _request_tenant_id(agent: Any, custom_inputs: dict[str, Any]) -> str | None:
 
     The upstream caller is read only from the Apps proxy headers
     (``X-Forwarded-User`` / ``X-Forwarded-Email``), never from ``custom_inputs``.
+    ``query_identity=`` (#1448) resolves ``None`` when no claim is named.
     """
-    cfg = getattr(agent, "tenant_sql", None)
+    from ._tenant_sql import tenant_sql_for
+
+    cfg = tenant_sql_for(agent)
     if cfg is None:
         return None
+    if getattr(agent, "query_identity", None) is not None:
+        from ._tenant_sql import resolve_optional_request_tenant_id
+
+        return resolve_optional_request_tenant_id(cfg, _request_headers(), custom_inputs)
     from ._tenant_sql import resolve_request_tenant_id
 
     return resolve_request_tenant_id(cfg, _request_headers(), custom_inputs)
@@ -235,9 +242,11 @@ def _open_request_tenant(agent: Any, tenant_id: str | None, service_ws: Any) -> 
     """The per-request tenant SQL session, on the app's own workspace host."""
     if tenant_id is None:
         return None
-    from ._tenant_sql import open_tenant_session
+    from ._tenant_sql import open_tenant_session, tenant_sql_for
 
-    return open_tenant_session(agent.tenant_sql, tenant_id, host=service_ws.config.host)
+    cfg = tenant_sql_for(agent)
+    assert cfg is not None  # a tenant resolved only because the claim path exists
+    return open_tenant_session(cfg, tenant_id, host=service_ws.config.host)
 
 
 # ---------------------------------------------------------------------------

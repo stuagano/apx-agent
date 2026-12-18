@@ -737,6 +737,15 @@ identity claim provider, which mints the app service principal's token with
 ``custom_claim=<tenant_id>`` (https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims)."""
 
 
+def _three_part_uc_names(names: list[str]) -> list[str]:
+    """Validate ``catalog.schema.name`` entries (shared by tenant and identity configs)."""
+    for name in names:
+        parts = name.split(".")
+        if len(parts) != 3 or not all(p.strip() for p in parts):
+            raise ValueError(f"{name!r} must be a three-part UC name (catalog.schema.name)")
+    return names
+
+
 class TenantSqlConfig(BaseModel):
     """Bring-your-own per-tenant SQL credentials for row-level filtering.
 
@@ -798,11 +807,7 @@ class TenantSqlConfig(BaseModel):
     @field_validator("views", "base_tables")
     @classmethod
     def _three_part(cls, names: list[str]) -> list[str]:
-        for name in names:
-            parts = name.split(".")
-            if len(parts) != 3 or not all(p.strip() for p in parts):
-                raise ValueError(f"{name!r} must be a three-part UC name (catalog.schema.name)")
-        return names
+        return _three_part_uc_names(names)
 
     @model_validator(mode="after")
     def _views_are_not_base_tables(self) -> "TenantSqlConfig":
@@ -816,6 +821,86 @@ class TenantSqlConfig(BaseModel):
         if self.provider != CUSTOM_CLAIM_PROVIDER and self.claim_grant != "client_credentials":
             raise ValueError(f"claim_grant applies only to provider {CUSTOM_CLAIM_PROVIDER!r}")
         return self
+
+
+class QueryIdentityConfig(BaseModel):
+    """One identity setting: the query identity resolves per request (#1448).
+
+    Resolution order, per request:
+
+    1. The request names an external user or tenant (``claim_field`` /
+       ``claim_header``) and the authenticated upstream caller is in
+       ``trusted_callers``: SQL tools run as the app service principal with
+       that value as the OAuth custom identity claim, so a dynamic view or
+       ABAC policy on ``current_oauth_custom_identity_claim()`` filters rows.
+       A claim value from any other caller is refused, never ignored.
+    2. A Databricks user calls (an Apps OBO token is present): tools run as
+       that user, the same as with no setting at all.
+    3. Neither is present: tools run as the app service principal.
+
+    With no ``trusted_callers`` the claim path is off and only cases 2 and 3
+    apply — the default behavior, declared explicitly.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    trusted_callers: list[str] = []
+    """Upstream callers (user id, user name, or email) allowed to name an external user or tenant."""
+    claim_field: str = Field(default="tenant_id", min_length=1)
+    """Request field (``custom_inputs`` or the native invocation input) carrying the external user or tenant."""
+    claim_header: str | None = None
+    """Optional HTTP header carrying the value, honored only from a trusted caller."""
+    claim_pattern: str = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"
+    """Full-match pattern every claim value must satisfy."""
+    warehouse_id: str | None = None
+    """Pinned SQL warehouse for the claim path; required when ``trusted_callers`` is set. Never auto-selected."""
+    views: list[str] = []
+    """Claim-filtered views (``catalog.schema.view``) the app service principal reads; doctor checks their grants."""
+    base_tables: list[str] = []
+    """Tables behind ``views`` (``catalog.schema.table``). Doctor flags any direct read grant on them."""
+    claim_grant: Literal["client_credentials", "token_exchange"] = "client_credentials"
+    """OAuth grant used to mint the app service principal's token with the custom identity claim."""
+
+    @field_validator("claim_pattern")
+    @classmethod
+    def _compiles(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"claim_pattern is not a valid regular expression: {exc}") from exc
+        return value
+
+    @field_validator("views", "base_tables")
+    @classmethod
+    def _three_part(cls, names: list[str]) -> list[str]:
+        return _three_part_uc_names(names)
+
+    @model_validator(mode="after")
+    def _claim_path_needs_a_warehouse(self) -> "QueryIdentityConfig":
+        if self.trusted_callers and not self.warehouse_id:
+            raise ValueError(
+                "query_identity.warehouse_id is required when trusted_callers enables the custom-claim path"
+            )
+        both = sorted(set(self.views) & set(self.base_tables))
+        if both:
+            raise ValueError(f"listed as both a view and a base table: {', '.join(both)}")
+        return self
+
+    def _as_tenant_sql(self) -> "TenantSqlConfig":
+        """The equivalent tenant config the runtime enforces: the built-in custom-claim provider."""
+        if not self.trusted_callers or not self.warehouse_id:
+            raise ValueError("the custom-claim path needs trusted_callers and warehouse_id")
+        return TenantSqlConfig(
+            provider=CUSTOM_CLAIM_PROVIDER,
+            warehouse_id=self.warehouse_id,
+            trusted_callers=self.trusted_callers,
+            tenant_field=self.claim_field,
+            tenant_header=self.claim_header,
+            tenant_pattern=self.claim_pattern,
+            views=self.views,
+            base_tables=self.base_tables,
+            claim_grant=self.claim_grant,
+        )
 
 
 class AgentConfig(BaseModel):
@@ -979,7 +1064,18 @@ class AgentConfig(BaseModel):
     """Declared data governance (ABAC tags + policies) — see ``data=``."""
 
     tenant_sql: TenantSqlConfig | None = None
-    """Bring-your-own per-tenant SQL credentials — see ``tenant_sql=``."""
+    """Bring-your-own per-tenant SQL credentials — see ``tenant_sql=``.
+
+    Deprecated (#1448): use ``query_identity=``. ``tenant_sql=`` keeps its
+    strict behavior — every request must name a tenant — as the documented
+    escape hatch for bring-your-own token providers."""
+
+    query_identity: QueryIdentityConfig | None = None
+    """One identity setting — the query identity resolves per request (#1448).
+
+    Replaces ``tenant_sql=``: declare ``trusted_callers`` to enable the
+    custom-claim path; with none, requests run as the OBO user or the app
+    service principal. See ``docs/safety/identity-passthrough.md``."""
 
     tools: list[dict[str, Any]] = []
     """Tool declarations from a YAML spec ``tools:`` block.
@@ -1021,6 +1117,23 @@ class AgentConfig(BaseModel):
         from ._executor_factory import resolve_executor_name  # noqa: PLC0415
 
         return resolve_executor_name(v)
+
+    @model_validator(mode="after")
+    def _query_identity_derives_tenant_sql(self) -> "AgentConfig":
+        if self.query_identity is None:
+            return self
+        if "tenant_sql" in self.model_fields_set:
+            raise ValueError("declare identity once: query_identity= replaces tenant_sql=; set one, not both")
+        if self.query_identity.trusted_callers:
+            # The runtime already knows how to enforce this exact shape; the
+            # per-request leniency lives in the served handlers, keyed off
+            # query_identity itself.
+            self.tenant_sql = self.query_identity._as_tenant_sql()
+            # A derivation is not a declaration: assigning above marked the
+            # field as set, and resolve_settings must not read it as a
+            # conflicting tenant_sql= declaration.
+            self.__pydantic_fields_set__.discard("tenant_sql")
+        return self
 
     @model_validator(mode="after")
     def _runtime_contract(self) -> "AgentConfig":

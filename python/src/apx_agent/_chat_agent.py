@@ -345,15 +345,24 @@ def _scoped_chat_inputs(
     tenant mode the tenant, read only from trusted route headers and
     ``custom_inputs`` (never the model), is folded in too; an unresolved
     tenant raises :class:`~apx_agent.TenantRefusedError` before anything runs.
+    ``query_identity=`` folds in only a claim the request actually names.
     """
     from ._obo import extract_obo_headers, scope_session_key
+    from ._tenant_sql import tenant_sql_for
 
-    cfg = getattr(agent, "tenant_sql", None)
+    cfg = tenant_sql_for(agent)
     tenant_id = None
     if cfg is not None:
-        from ._tenant_sql import chat_tenant_id
+        if getattr(agent, "query_identity", None) is not None:
+            from ._tenant_sql import chat_optional_tenant_id
 
-        tenant_id = chat_tenant_id(cfg, custom_inputs)
+            # query_identity= (#1448): no claim named → the OBO user or the
+            # app service principal runs; a claim still needs a trusted caller.
+            tenant_id = chat_optional_tenant_id(cfg, custom_inputs)
+        else:
+            from ._tenant_sql import chat_tenant_id
+
+            tenant_id = chat_tenant_id(cfg, custom_inputs)
     principal = extract_obo_headers(custom_inputs=custom_inputs).get("user_id") if custom_inputs else None
     return _ChatTurnScope(scope_session_key(custom_inputs, principal, tenant_id), tenant_id)
 
@@ -362,9 +371,9 @@ def _tenant_compile_kwargs(agent: BaseAgent, tenant_id: str | None, service_ws: 
     """``compile_to_langgraph`` kwargs carrying the turn's tenant SQL session."""
     if tenant_id is None:
         return {}
-    from ._tenant_sql import open_tenant_session
+    from ._tenant_sql import open_tenant_session, tenant_sql_for
 
-    cfg = agent.tenant_sql
+    cfg = tenant_sql_for(agent)
     assert cfg is not None
     return {"tenant": open_tenant_session(cfg, tenant_id, host=service_ws.config.host)}
 

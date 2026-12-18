@@ -243,6 +243,16 @@ def _durable_tenant_id(cfg: Any, value: Any, user_ws: Any) -> str:
     return resolve_tenant_id(cfg, callers=callers, fields=value if isinstance(value, dict) else None)
 
 
+def _optional_durable_tenant_id(cfg: Any, value: Any, user_ws: Any) -> str | None:
+    """``None`` when the invocation names no claim; full trusted-caller rules when it does.
+
+    The ``query_identity=`` counterpart of :func:`_durable_tenant_id` (#1448).
+    """
+    if not isinstance(value, dict) or value.get(cfg.tenant_field) is None:
+        return None
+    return _durable_tenant_id(cfg, value, user_ws)
+
+
 def _session_state_client(store_name: str, service_ws: Any) -> Any:
     """The SDK client bound to the App's managed store, for composite session_keys."""
     from databricks_agentkit.runtime.session_store_client import SessionStoreClient
@@ -277,14 +287,19 @@ def compile_durable_handlers(
     report = inspect_target(agent, target="durable_agent_server", checkpointer=checkpointer,
                             requirements=RuntimeRequirements(recovery=recovery, user_identity=require_user))
     report.require_compatible()
-    tenant_cfg = getattr(agent, "tenant_sql", None)
+    from ._tenant_sql import tenant_sql_for
+
+    tenant_cfg = tenant_sql_for(agent)
     if tenant_cfg is not None:
         from ._tenant_sql import require_tenant_safe_tools
 
         # Refuse unsupported tools at startup, not on the first request.
         require_tenant_safe_tools(agent, tenant_cfg)
-    # Tenant mode trusts only a verified upstream caller.
-    require_user = require_user or report.user_identity_required or tenant_cfg is not None
+    # Tenant mode trusts only a verified upstream caller. query_identity=
+    # (#1448) does not force this: a request naming no claim runs as the app
+    # service principal, and a named claim still needs the verified caller.
+    strict_tenant = tenant_cfg is not None and getattr(agent, "query_identity", None) is None
+    require_user = require_user or report.user_identity_required or strict_tenant
     if checkpointer is not None and not isinstance(agent, (LlmAgent, GraphAgent)):
         raise ValueError("Checkpoint sessions currently require LlmAgent or GraphAgent")
 
@@ -332,7 +347,7 @@ def compile_durable_handlers(
         """The session's transcript, read from the checkpoint ``execute`` writes (#978)."""
         if checkpointer is None:
             return {"messages": []}
-        if tenant_cfg is not None:
+        if tenant_cfg is not None and getattr(agent, "query_identity", None) is None:
             from ._tenant_sql import TenantRefusedError
 
             # A history read names no tenant, so it cannot find a tenant-scoped thread.
@@ -360,11 +375,16 @@ def compile_durable_handlers(
         if tenant_cfg is not None:
             from ._tenant_sql import open_tenant_session, tenant_principal
 
-            tenant_id = _durable_tenant_id(tenant_cfg, value, user_ws)
-            # The tenant field is request context, not native input.
-            value = {k: v for k, v in value.items() if k != tenant_cfg.tenant_field}
-            tenant = open_tenant_session(tenant_cfg, tenant_id, host=service_ws.config.host)
-            thread_user = tenant_principal(thread_user, tenant_id)
+            tenant_id = (
+                _optional_durable_tenant_id(tenant_cfg, value, user_ws)
+                if getattr(agent, "query_identity", None) is not None
+                else _durable_tenant_id(tenant_cfg, value, user_ws)
+            )
+            if tenant_id is not None:
+                # The tenant field is request context, not native input.
+                value = {k: v for k, v in value.items() if k != tenant_cfg.tenant_field}
+                tenant = open_tenant_session(tenant_cfg, tenant_id, host=service_ws.config.host)
+                thread_user = tenant_principal(thread_user, tenant_id)
         validated = _validate_native_input(value, agent, checkpointed=checkpointer is not None,
                                            recovery=recovery, session_id=context.session_id)
         messages = validated["messages"]
@@ -552,7 +572,10 @@ def compile_to_durable_agent_server(
 
     report = inspect_target(agent, target="durable_agent_server", checkpointer=checkpointer)
     policy = InvocationAuthPolicy.from_manifest(allow_missing=True)
-    if require_user or report.user_identity_required or getattr(agent, "tenant_sql", None) is not None:
+    from ._tenant_sql import tenant_sql_for
+
+    strict_tenant = tenant_sql_for(agent) is not None and getattr(agent, "query_identity", None) is None
+    if require_user or report.user_identity_required or strict_tenant:
         policy = replace(policy, user_required=True)
     if recovery and policy.requires_user:
         raise ValueError("recovery is incompatible with the manifest's request-user authentication")

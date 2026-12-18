@@ -4,6 +4,7 @@ See docs/design/agent-toml-source-of-truth.md, "Sub-project 2"."""
 
 from __future__ import annotations
 
+import warnings
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
 PER_AGENT = ("model", "identity")
 APP_WIDE = ("target", "recovery", "gateway", "service_policies", "guardrails", "knowledge",
             "vector_search_index", "bindings", "url", "registry", "api_prefix", "examples",
-            "workflows", "data", "executor", "example", "app_state", "tenant_sql")
+            "workflows", "data", "executor", "example", "app_state", "tenant_sql", "query_identity")
 _ROOT_ONLY = {"memory": "memory_config", "session": "session_config", "description": "_description",
               "sub_agents": "_sub_agent_urls"}  # remote peers the root declares (doctor, cards)
 
@@ -82,6 +83,25 @@ def resolve_settings(agent: BaseAgent, toml: AgentConfig | None) -> AgentConfig:
                 raise SettingsConflict(f"{field}: agent.py sets {mine!r} on agent {_label(agent)!r}; "
                                  f"{source} sets {theirs!r}. Set it in one place.")
         config = toml.model_copy(update={f: getattr(ours, f) for f in declared}) if declared else toml
+
+    if config.query_identity is not None:
+        if "tenant_sql" in declared or (toml is not None and "tenant_sql" in toml.model_fields_set):
+            raise SettingsConflict("declare identity once: query_identity= replaces tenant_sql=; set one, not both")
+        if config.tenant_sql is None and config.query_identity.trusted_callers:
+            # The merge above copies declared fields only, so the tenant_sql
+            # the AgentConfig validator derived can be lost; rebuild it here.
+            # model_copy(update=...) marks the field as set — undo that, or a
+            # second resolve reads the derivation as a declaration.
+            config = config.model_copy(update={"tenant_sql": config.query_identity._as_tenant_sql()})
+            config.__pydantic_fields_set__.discard("tenant_sql")
+    if config.tenant_sql is not None and config.query_identity is None:
+        warnings.warn(
+            "tenant_sql= is deprecated (#1448); declare identity once with query_identity=. "
+            "tenant_sql= keeps its strict behavior — every request must name a tenant — as the "
+            "bring-your-own token provider escape hatch (docs/safety/identity-passthrough.md).",
+            FutureWarning,
+            stacklevel=2,
+        )
 
     from ._agents import BaseAgent
 
