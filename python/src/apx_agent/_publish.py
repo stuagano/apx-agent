@@ -549,13 +549,13 @@ def publish_to_registry(
     # Validate the deployment type before any SQL runs: the MERGE records the
     # mapped routing-ledger value (#1436), so an unmappable type is rejected.
     # This writer handles production app / model-serving publishes; the
-    # sandbox preview writer is register_sandbox_preview (#1437), promotion
-    # to prod is #1438.
+    # sandbox preview writer is register_sandbox_preview (#1437), and the
+    # app-deploy promotion writer is promote_agent_to_prod (#1438).
     runtime_target = runtime_target_for_endpoint_type(endpoint_type)
     ws = _ensure_ws(ws)
 
     host = getattr(getattr(ws, "config", None), "host", None) or ""
-    agent_id = _slug(f"{name}_{host.replace('https://', '').split('.')[0]}")
+    agent_id = _registry_agent_id(name, host)
 
     # Ensure the schema exists before the table.
     parts = registry_table.split(".")
@@ -619,6 +619,11 @@ def publish_to_registry(
 #: Default TTL for a sandbox preview row: a sandbox is capped at 24h per start,
 #: so the row outlives its host only briefly when ``down`` never runs.
 SANDBOX_PREVIEW_TTL_S = 24 * 3600.0
+
+
+def _registry_agent_id(name: str, host: str) -> str:
+    """Stable registry key for a named app/endpoint: name + workspace."""
+    return _slug(f"{name}_{host.replace('https://', '').split('.')[0]}")
 
 
 def _sandbox_agent_id(sandbox_name: str, host: str) -> str:
@@ -826,6 +831,146 @@ def touch_sandbox_preview(
         _SANDBOX_PREVIEW_TOUCH.format(table=registry_table, agent_id=_q(agent_id), now=str(now)),
         warehouse_id=warehouse_id,
     )
+
+
+# ---------------------------------------------------------------------------
+# App-deploy promotion writer (#1438)
+# ---------------------------------------------------------------------------
+
+# Unlike _REGISTRY_MERGE, promotion forces stage = src.stage on an existing
+# row: a deploy of the app is the promotion, so a preview row under the same
+# key must not linger. run_as / version fill gaps only (COALESCE src, target).
+_PROMOTE_MERGE = """
+MERGE INTO {table} AS target
+USING (SELECT
+  {agent_id}   AS agent_id,
+  {name}       AS name,
+  {display_name} AS display_name,
+  {description} AS description,
+  'apps'       AS endpoint_type,
+  {workspace_host} AS workspace_host,
+  {published_by} AS published_by,
+  {published_at} AS published_at,
+  {updated_at}  AS updated_at,
+  'app'        AS runtime_target,
+  'prod'       AS stage,
+  {owner}      AS owner,
+  {run_as}     AS run_as,
+  {version}    AS version
+) AS src ON target.agent_id = src.agent_id
+WHEN MATCHED THEN UPDATE SET
+  name = src.name,
+  display_name = src.display_name,
+  description = src.description,
+  endpoint_type = src.endpoint_type,
+  workspace_host = src.workspace_host,
+  published_by = src.published_by,
+  updated_at = src.updated_at,
+  runtime_target = src.runtime_target,
+  stage = src.stage,
+  owner = COALESCE(target.owner, src.owner),
+  run_as = COALESCE(src.run_as, target.run_as),
+  version = COALESCE(src.version, target.version)
+WHEN NOT MATCHED THEN INSERT (
+  agent_id, name, display_name, description, endpoint_type, workspace_host,
+  published_by, published_at, updated_at, runtime_target, stage, owner,
+  run_as, version
+) VALUES (
+  src.agent_id, src.name, src.display_name, src.description, src.endpoint_type,
+  src.workspace_host, src.published_by, src.published_at, src.updated_at,
+  src.runtime_target, src.stage, src.owner, src.run_as, src.version
+)
+"""
+
+# The preview the deploy replaced: the caller's same-named rows still at
+# stage='preview' (e.g. the sandbox preview of the same project), never the
+# promoted row itself and never another principal's rows.
+_RETIRE_REPLACED_PREVIEWS = """
+UPDATE {table} SET stage = 'retired', status = 'stopped', updated_at = {now}
+WHERE name = {name} AND stage = 'preview' AND owner = {owner} AND agent_id != {agent_id}
+"""
+
+
+def promote_agent_to_prod(
+    *,
+    name: str,
+    description: str,
+    display_name: str | None = None,
+    version: str | None = None,
+    run_as: str | None = None,
+    registry_table: str,
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+    now: float | None = None,
+) -> str:
+    """Upsert the prod row for an app deploy and retire the preview it replaced (#1438).
+
+    Same create-migrate-MERGE contract as ``publish_to_registry``, keyed on
+    the app name with ``runtime_target='app'`` and ``stage='prod'`` — forced
+    on update, so a preview row under the same key flips to prod. A follow-up
+    UPDATE retires the caller's same-named ``preview`` rows (the replaced
+    preview, e.g. its sandbox row) under their own agent_ids. Returns the
+    promoted agent_id.
+    """
+    import time
+
+    from ._sql import run_sql
+    from ._memory import validate_table_name as _validate_table_name
+
+    _validate_table_name(registry_table)
+    ws = _ensure_ws(ws)
+    host = getattr(getattr(ws, "config", None), "host", None) or ""
+    agent_id = _registry_agent_id(name, host)
+    now = time.time() if now is None else now
+    published_by = _current_principal(ws)
+
+    parts = registry_table.split(".")
+    if len(parts) == 3:
+        schema_fqn = f"{parts[0]}.{parts[1]}"
+        try:
+            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
+        except Exception:
+            pass  # may lack CREATE SCHEMA; table creation will surface the real error
+    run_sql(ws, _REGISTRY_DDL.format(table=registry_table), warehouse_id=warehouse_id)
+    # CREATE TABLE IF NOT EXISTS leaves a pre-#1436 table untouched; add the
+    # ledger columns before the MERGE references them (idempotent).
+    migrate_registry_schema(ws, registry_table=registry_table, warehouse_id=warehouse_id)
+
+    # Same ownership gate as publish: only the principal that published this
+    # agent's row may promote it.
+    _assert_registry_owner(
+        ws, table=registry_table, agent_id=agent_id,
+        caller=published_by, warehouse_id=warehouse_id,
+    )
+
+    run_sql(
+        ws,
+        _PROMOTE_MERGE.format(
+            table=registry_table,
+            agent_id=_q(agent_id),
+            name=_q(name),
+            display_name=_q(display_name or name),
+            description=_q(description),
+            workspace_host=_q(host),
+            published_by=_q(published_by),
+            published_at=str(now),
+            updated_at=str(now),
+            owner=_q(published_by),
+            run_as=_q(run_as),
+            version=_q(version),
+        ),
+        warehouse_id=warehouse_id,
+    )
+    run_sql(
+        ws,
+        _RETIRE_REPLACED_PREVIEWS.format(
+            table=registry_table, name=_q(name), owner=_q(published_by),
+            agent_id=_q(agent_id), now=str(now),
+        ),
+        warehouse_id=warehouse_id,
+    )
+    logger.info("Promoted %s to prod in registry table %s", name, registry_table)
+    return agent_id
 
 
 def _retire_expired_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
