@@ -111,6 +111,14 @@ not by app code. Trade-offs: access is per tenant, not per user. The docs
 recommend `sub` as the subject claim, so matching a tenant claim is a
 deliberate exception. Each service principal allows at most 20 federation policies.
 
+A lighter alternative when per-tenant SQL row filtering is the goal:
+[OAuth custom identity claims](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims)
+let **one** service principal serve every tenant — the app mints its token
+with `custom_claim=<tenant_id>` and a dynamic view or ABAC policy filters rows
+by `current_oauth_custom_identity_claim()`. No per-tenant principal, no
+federation policy, no 20-policy cap. Tenant SQL mode has this built in
+(`provider="apx:custom_claim"`); see [tenant-sql.md](tenant-sql.md#the-built-in-custom-claim-provider).
+
 ## App service principal and ACLs
 
 Each app has a dedicated service principal. Copy its application id from the

@@ -1,9 +1,10 @@
 """tenant-sql-agent: one app, many tenants — row filtering lives in Unity Catalog.
 
 The agent itself has no tenant logic. It declares tenant mode
-(``tenant_sql=TenantSqlConfig(...)``) and one ``sql_tool(tenant=True)``; every
-query then runs as the requesting tenant's own token on the pinned warehouse,
-and the tenant-filtered view in UC decides which rows come back.
+(``tenant_sql=TenantSqlConfig(...)``) with the built-in custom-claim provider
+and one ``sql_tool(tenant=True)``; every query then runs as the app service
+principal's token carrying ``custom_claim=<tenant_id>`` on the pinned
+warehouse, and the claim-filtered view in UC decides which rows come back.
 """
 from __future__ import annotations
 
@@ -33,8 +34,9 @@ agent = Agent(
             description=(
                 "Run a SQL query against the tenant-filtered views "
                 f"({CATALOG}.{SCHEMA}.orders_v) and return the rows. The query "
-                "runs as the current tenant's own credentials, so it sees only "
-                "that tenant's rows. Query the views, never the base tables."
+                "runs as a token carrying the current tenant's custom identity "
+                "claim, so it sees only that tenant's rows. Query the views, "
+                "never the base tables."
             ),
         ),
     ],
@@ -46,7 +48,11 @@ agent = Agent(
         "explain that the request did not name a valid tenant."
     ),
     tenant_sql=TenantSqlConfig(
-        provider="tokens:for_tenant",
+        # The built-in provider mints the app service principal's OAuth token
+        # with custom_claim=<tenant_id>; the view filters on
+        # current_oauth_custom_identity_claim(). On Databricks Apps the service
+        # principal's OAuth credentials are injected automatically.
+        provider="apx:custom_claim",
         warehouse_id=WAREHOUSE_ID,
         trusted_callers=[GATEWAY_CALLER],
         tenant_header="X-Tenant-Id",
@@ -57,8 +63,8 @@ agent = Agent(
 
 agent.configure(
     description=(
-        "Multi-tenant order Q&A: each caller's queries run as that tenant's "
-        "own credentials, and Unity Catalog row filtering decides which rows "
-        "come back."
+        "Multi-tenant order Q&A: each caller's queries run as the app service "
+        "principal's token carrying the tenant's custom identity claim, and "
+        "Unity Catalog row filtering decides which rows come back."
     ),
 )

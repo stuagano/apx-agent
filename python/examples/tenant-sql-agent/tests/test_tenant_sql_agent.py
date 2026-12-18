@@ -1,33 +1,48 @@
 """tenant-sql-agent — tenant isolation through the real tenant code path.
 
-No Databricks access needed. The SQL executor and the workspace client built
-from a tenant token are fakes injected at the same seams the repo's own
-tenant tests use; everything between — tenant resolution, the token cache,
-the example's provider, the pinned warehouse, the compiled tool — is the real
-``apx_agent`` code.
+No Databricks access needed. The OIDC token endpoint, the SQL executor, and
+the workspace client built from a tenant token are fakes injected at the same
+seams the repo's own tenant tests use; everything between — tenant resolution,
+claim validation, the token cache, the built-in custom-claim provider, the
+pinned warehouse, the compiled tool — is the real ``apx_agent`` code.
 """
 from __future__ import annotations
 
+import base64
 import importlib
+import json
 import sys
+import time
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-import tokens as example_tokens
-from apx_agent import Dependencies, LlmAgent, TenantRefusedError, TenantSqlConfig, sql_tool
+from apx_agent import Dependencies, LlmAgent, TenantRefusedError, TenantSqlConfig, TenantToken, sql_tool
 from apx_agent import _tenant_sql
 from apx_agent._obo import ApxIdentityError
 from apx_agent._tenant_sql import open_tenant_session, require_tenant_safe_tools, resolve_tenant_id
 
 HOST = "https://workspace.example.com"
-ACME_TOKEN = "stand-in-token-acme"
-GLOBEX_TOKEN = "stand-in-token-globex"
+
+
+def _jwt(claim: str | None) -> str:
+    """An unsigned JWT-shaped token carrying ``custom.claim``, like the real endpoint's."""
+    def seg(obj: Any) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    payload: dict[str, Any] = {"sub": "app-sp"}
+    if claim is not None:
+        payload["custom"] = {"claim": claim}
+    return f"{seg({'alg': 'none'})}.{seg(payload)}.sig"
+
+
+ACME_TOKEN = _jwt("acme")
+GLOBEX_TOKEN = _jwt("globex")
 
 # What the fake warehouse returns per token — the rows Unity Catalog's row
-# filter would keep for each tenant.
+# filter would keep for each tenant's claim.
 _ROWS_BY_TOKEN = {
     ACME_TOKEN: [{"order_id": "ORD-0001", "tenant_id": "acme", "item": "anvil"}],
     GLOBEX_TOKEN: [{"order_id": "ORD-0004", "tenant_id": "globex", "item": "lazy susan"}],
@@ -36,12 +51,20 @@ _ROWS_BY_TOKEN = {
 
 @pytest.fixture
 def example_agent(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """The example's agent module, with per-tenant tokens in the env."""
-    monkeypatch.setenv("TENANT_SQL_TOKEN_ACME", ACME_TOKEN)
-    monkeypatch.setenv("TENANT_SQL_TOKEN_GLOBEX", GLOBEX_TOKEN)
+    """The example's agent module, with a fake OIDC endpoint behind the provider."""
+    calls: list[dict[str, Any]] = []
+
+    def fake_token_endpoint(url: str, data: dict[str, str], auth: Any) -> TenantToken:
+        calls.append({"url": url, "data": dict(data), "auth": auth})
+        return TenantToken(_jwt(data.get("custom_claim")), time.time() + 3600)
+
+    monkeypatch.setattr(_tenant_sql, "_oidc_token_request", fake_token_endpoint)
+    monkeypatch.setattr("databricks.sdk.config.Config", lambda: SimpleNamespace(
+        host=HOST, client_id="sp-client-id", client_secret="sp-client-secret"))
     sys.modules.pop("agent", None)
     module = importlib.import_module("agent")
     monkeypatch.setattr(_tenant_sql, "_caches", {})
+    module._oidc_calls = calls  # type: ignore[attr-defined]
     return module
 
 
@@ -71,16 +94,14 @@ def statements(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def test_example_exposes_expected_surface(example_agent: ModuleType, cfg: TenantSqlConfig) -> None:
-    assert cfg.provider == "tokens:for_tenant"
+    assert cfg.provider == "apx:custom_claim"
+    assert cfg.claim_grant == "client_credentials"
     assert cfg.warehouse_id == example_agent.WAREHOUSE_ID
     assert cfg.trusted_callers == [example_agent.GATEWAY_CALLER]
     assert cfg.tenant_field == "tenant_id"
     assert cfg.tenant_header == "X-Tenant-Id"
     assert cfg.views == ["main.tenant_demo.orders_v"]
     assert cfg.base_tables == ["main.tenant_demo.orders"]
-    # The example provider is importable and returns a real TenantToken.
-    issued = example_tokens.for_tenant("acme")
-    assert issued.token == ACME_TOKEN and issued.expires_at is not None
 
 
 def test_example_agent_passes_the_startup_check(example_agent: ModuleType, cfg: TenantSqlConfig) -> None:
@@ -103,21 +124,16 @@ def test_two_tenants_get_different_rows(cfg: TenantSqlConfig, statements: list[d
     assert statements[0]["warm_up"] is False
 
 
-def test_provider_is_called_once_per_tenant(
-    cfg: TenantSqlConfig, statements: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
+def test_provider_mints_once_per_tenant_and_the_claim_is_the_tenant(
+    cfg: TenantSqlConfig, example_agent: ModuleType, statements: list[dict[str, Any]],
 ) -> None:
-    calls: list[str] = []
-    real = example_tokens.for_tenant
-
-    def counting(tenant_id: str) -> Any:
-        calls.append(tenant_id)
-        return real(tenant_id)
-
-    monkeypatch.setattr(example_tokens, "for_tenant", counting)
     open_tenant_session(cfg, "acme", host=HOST)
     open_tenant_session(cfg, "acme", host=HOST)
     open_tenant_session(cfg, "globex", host=HOST)
-    assert calls == ["acme", "globex"]  # the second acme session hit the cache
+    calls = example_agent._oidc_calls
+    assert [c["data"]["custom_claim"] for c in calls] == ["acme", "globex"]  # cache hit on the second acme
+    assert all(c["data"]["grant_type"] == "client_credentials" for c in calls)
+    assert all(c["url"] == f"{HOST}/oidc/v1/token" for c in calls)
 
 
 # --- trusted callers and refusals ----------------------------------------------
@@ -141,12 +157,12 @@ def test_missing_or_malformed_tenant_refuses(cfg: TenantSqlConfig, fields: Any) 
         resolve_tenant_id(cfg, callers=cfg.trusted_callers, fields=fields)
 
 
-def test_unknown_tenant_refuses_without_leaking_the_id(
-    cfg: TenantSqlConfig, statements: list[dict[str, Any]],
+def test_invalid_claim_refused_before_any_http_or_sql(
+    cfg: TenantSqlConfig, example_agent: ModuleType, statements: list[dict[str, Any]],
 ) -> None:
-    with pytest.raises(TenantRefusedError, match="provider failed") as info:
-        open_tenant_session(cfg, "initech", host=HOST)  # no TENANT_SQL_TOKEN_INITECH
-    assert "initech" not in str(info.value)
+    with pytest.raises(TenantRefusedError, match="not a valid OAuth custom claim"):
+        open_tenant_session(cfg, "acme\tcorp", host=HOST)
+    assert example_agent._oidc_calls == []
     assert statements == []
 
 

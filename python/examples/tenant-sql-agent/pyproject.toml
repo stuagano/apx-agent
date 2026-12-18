@@ -41,7 +41,7 @@ build-backend = "hatchling.build"
 # ADK shape: top-level user-facing files ride along as forced-includes.
 # scripts/ is a real package.
 packages = ["scripts"]
-force-include = { "agent.py" = "agent.py", "tokens.py" = "tokens.py", "app.py" = "app.py" }
+force-include = { "agent.py" = "agent.py", "app.py" = "app.py" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -54,4 +54,4 @@ app_name = "tenant-sql-agent"
 name = "tenant_sql_agent"
 backend = "apps_api"
 entrypoint = "app"
-include = ["app.py", "agent.py", "tokens.py"]
+include = ["app.py", "agent.py"]

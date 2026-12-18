@@ -731,12 +731,20 @@ class NativeBinding(BaseModel):
     timeout_s: float = Field(default=60, gt=0, le=600)
 
 
+CUSTOM_CLAIM_PROVIDER = "apx:custom_claim"
+"""Reserved ``TenantSqlConfig.provider`` value: the built-in OAuth custom
+identity claim provider, which mints the app service principal's token with
+``custom_claim=<tenant_id>`` (https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims)."""
+
+
 class TenantSqlConfig(BaseModel):
     """Bring-your-own per-tenant SQL credentials for row-level filtering.
 
     The app supplies ``provider``, a ``"module:function"`` path to a callable
     that turns a tenant id into a token (a ``str`` or a
-    :class:`~apx_agent.TenantToken`). apx-agent never mints these tokens.
+    :class:`~apx_agent.TenantToken`), or the reserved value
+    ``"apx:custom_claim"`` for the built-in provider that mints the app
+    service principal's OAuth token with ``custom_claim=<tenant_id>``.
     SQL tools that opt in run as that token on the pinned warehouse, so
     warehouse views can filter rows per tenant. The tenant id is read from the
     request only when the authenticated upstream caller is in
@@ -746,7 +754,8 @@ class TenantSqlConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider: str = Field(pattern=r"^[A-Za-z_][\w.]*:[A-Za-z_]\w*$")
-    """Import path of the token provider, for example ``"myapp.tokens:for_tenant"``."""
+    """Import path of the token provider, for example ``"myapp.tokens:for_tenant"``,
+    or the reserved ``"apx:custom_claim"`` for the built-in custom-claim provider."""
     warehouse_id: str = Field(min_length=1)
     """Pinned SQL warehouse; tenant mode never auto-selects one."""
     trusted_callers: list[str] = Field(min_length=1)
@@ -771,6 +780,11 @@ class TenantSqlConfig(BaseModel):
     """UC principal the tenant credentials act as (user, service principal application id, or group).
 
     Optional; when set, doctor checks its grants as well as the app service principal's."""
+    claim_grant: Literal["client_credentials", "token_exchange"] = "client_credentials"
+    """OAuth grant the built-in custom-claim provider uses to mint the app service
+    principal's token with ``custom_claim=<tenant_id>``. ``token_exchange`` first
+    mints a plain service-principal token, then exchanges it with the claim.
+    Applies only to ``provider="apx:custom_claim"``."""
 
     @field_validator("tenant_pattern")
     @classmethod
@@ -795,6 +809,12 @@ class TenantSqlConfig(BaseModel):
         both = sorted(set(self.views) & set(self.base_tables))
         if both:
             raise ValueError(f"listed as both a view and a base table: {', '.join(both)}")
+        return self
+
+    @model_validator(mode="after")
+    def _claim_grant_needs_builtin_provider(self) -> "TenantSqlConfig":
+        if self.provider != CUSTOM_CLAIM_PROVIDER and self.claim_grant != "client_credentials":
+            raise ValueError(f"claim_grant applies only to provider {CUSTOM_CLAIM_PROVIDER!r}")
         return self
 
 

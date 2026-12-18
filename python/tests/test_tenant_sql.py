@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import logging
 import sys
+import time
 import types
 from types import SimpleNamespace
 from typing import Any
@@ -799,6 +802,177 @@ def test_a2a_route_stays_fail_closed(chat: Any, statements: list[dict[str, Any]]
     assert task["status"]["state"] == "failed"
     assert "upstream caller" in task["status"]["message"]["parts"][0]["text"]
     assert statements == [] and issued == []
+
+
+# --- built-in custom-claim provider (#1446) -------------------------------------
+
+
+def _jwt(claim: str | None) -> str:
+    """An unsigned JWT-shaped token carrying ``custom.claim``, like the real endpoint's."""
+    def seg(obj: Any) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    payload: dict[str, Any] = {"sub": "app-sp"}
+    if claim is not None:
+        payload["custom"] = {"claim": claim}
+    return f"{seg({'alg': 'none'})}.{seg(payload)}.sig"
+
+
+def _builtin_cfg(**overrides: Any) -> TenantSqlConfig:
+    from apx_agent._models import CUSTOM_CLAIM_PROVIDER
+
+    return _cfg(provider=CUSTOM_CLAIM_PROVIDER, **overrides)
+
+
+@pytest.fixture
+def oidc(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """A fake OIDC token endpoint, with the SDK config holding SP credentials."""
+    calls: list[dict[str, Any]] = []
+
+    def fake(url: str, data: dict[str, str], auth: Any) -> TenantToken:
+        calls.append({"url": url, "data": dict(data), "auth": auth})
+        return TenantToken(_jwt(data.get("custom_claim")), time.time() + 3600)
+
+    monkeypatch.setattr(_tenant_sql, "_oidc_token_request", fake)
+    monkeypatch.setattr(_tenant_sql, "_caches", {})
+    monkeypatch.setattr("databricks.sdk.config.Config", lambda: SimpleNamespace(
+        host=HOST, client_id="sp-client-id", client_secret="sp-client-secret"))
+    return calls
+
+
+def test_builtin_provider_mints_client_credentials_with_the_claim(
+    issued: list[str], oidc: list[dict[str, Any]], statements: list[dict[str, Any]],
+) -> None:
+    session = open_tenant_session(_builtin_cfg(), "acme", host=HOST)
+    session.run("SELECT 1")
+    assert oidc == [{
+        "url": f"{HOST}/oidc/v1/token",
+        "data": {"grant_type": "client_credentials", "scope": "sql", "custom_claim": "acme"},
+        "auth": ("sp-client-id", "sp-client-secret"),
+    }]
+    assert statements[0]["token"] == _jwt("acme")
+
+
+def test_builtin_provider_caches_per_tenant_and_refreshes_near_expiry(
+    issued: list[str], oidc: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _builtin_cfg()
+    open_tenant_session(cfg, "acme", host=HOST)
+    open_tenant_session(cfg, "acme", host=HOST)  # cache hit
+    open_tenant_session(cfg, "globex", host=HOST)
+    assert [c["data"]["custom_claim"] for c in oidc] == ["acme", "globex"]
+
+    def short_lived(url: str, data: dict[str, str], auth: Any) -> TenantToken:
+        oidc.append({"url": url, "data": dict(data), "auth": auth})
+        return TenantToken(_jwt(data.get("custom_claim")), time.time() + 30)  # < refresh_before_s
+
+    monkeypatch.setattr(_tenant_sql, "_oidc_token_request", short_lived)
+    monkeypatch.setattr(_tenant_sql, "_caches", {})
+    open_tenant_session(cfg, "acme", host=HOST)
+    open_tenant_session(cfg, "acme", host=HOST)  # inside the refresh window: minted again
+    assert [c["data"]["custom_claim"] for c in oidc] == ["acme", "globex", "acme", "acme"]
+
+
+def test_builtin_provider_token_exchange_mints_a_subject_then_exchanges(
+    issued: list[str], oidc: list[dict[str, Any]],
+) -> None:
+    session = open_tenant_session(_builtin_cfg(claim_grant="token_exchange"), "acme", host=HOST)
+    subject, exchange = oidc
+    assert subject["data"] == {"grant_type": "client_credentials", "scope": "sql"}
+    assert subject["auth"] == ("sp-client-id", "sp-client-secret")
+    assert exchange["data"] == {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "sp-client-id",
+        "subject_token": _jwt(None),
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "scope": "sql",
+        "custom_claim": "acme",
+    }
+    assert exchange["auth"] is None
+    assert _tenant_sql._custom_claim_of(session.ws.config.token) == "acme"
+
+
+@pytest.mark.parametrize("bad_token", [_jwt("globex"), "opaque-token"])
+def test_token_with_a_foreign_or_unreadable_claim_is_refused(
+    bad_token: str, issued: list[str], monkeypatch: pytest.MonkeyPatch, statements: list[dict[str, Any]],
+) -> None:
+    # An exchange keeps any claim the subject token already carried: the minted
+    # token must carry exactly the requested claim, or nothing runs.
+    monkeypatch.setattr(_tenant_sql, "_oidc_token_request",
+                        lambda url, data, auth: TenantToken(bad_token, time.time() + 3600))
+    monkeypatch.setattr(_tenant_sql, "_caches", {})
+    monkeypatch.setattr("databricks.sdk.config.Config", lambda: SimpleNamespace(
+        host=HOST, client_id="sp-client-id", client_secret="sp-client-secret"))
+    with pytest.raises(TenantRefusedError, match="did not mint the requested custom claim"):
+        open_tenant_session(_builtin_cfg(), "acme", host=HOST)
+    assert statements == []
+
+
+@pytest.mark.parametrize("claim", ["a\tb", "a\nb", "a\rb", "café", "☃", "", "   ", "x" * 1001])
+def test_invalid_claim_refused_before_any_http(
+    claim: str, issued: list[str], oidc: list[dict[str, Any]], statements: list[dict[str, Any]],
+) -> None:
+    with pytest.raises(TenantRefusedError, match="not a valid OAuth custom claim"):
+        open_tenant_session(_builtin_cfg(), claim, host=HOST)
+    assert oidc == [] and statements == []
+
+
+@pytest.mark.parametrize("claim", ["acme corp (eu)!", "x" * 1000])
+def test_printable_ascii_claim_mints(
+    claim: str, issued: list[str], oidc: list[dict[str, Any]], statements: list[dict[str, Any]],
+) -> None:
+    open_tenant_session(_builtin_cfg(), claim, host=HOST)
+    assert oidc[0]["data"]["custom_claim"] == claim
+
+
+def test_builtin_provider_requires_sp_credentials(
+    issued: list[str], monkeypatch: pytest.MonkeyPatch, statements: list[dict[str, Any]],
+) -> None:
+    monkeypatch.setattr("databricks.sdk.config.Config", lambda: SimpleNamespace(
+        host=HOST, client_id="sp-client-id", client_secret=None))
+    monkeypatch.setattr(_tenant_sql, "_caches", {})
+    with pytest.raises(TenantRefusedError, match="OAuth credentials"):
+        open_tenant_session(_builtin_cfg(), "acme", host=HOST)
+    assert statements == []
+
+
+def test_builtin_provider_never_logs_tokens_or_secrets(
+    issued: list[str], oidc: list[dict[str, Any]], caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger="apx_agent._tenant_sql"):
+        open_tenant_session(_builtin_cfg(), "acme", host=HOST)
+    assert "sp-client-secret" not in caplog.text
+    assert _jwt("acme") not in caplog.text
+
+
+def test_oidc_token_request_maps_the_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    resp = SimpleNamespace(status_code=200, json=lambda: {"access_token": "tok", "expires_in": 600})
+    monkeypatch.setattr("httpx.post", lambda *a, **k: resp)
+    minted = _tenant_sql._oidc_token_request("https://workspace.example.com/oidc/v1/token", {"grant_type": "x"}, None)
+    assert minted.token == "tok"
+    assert minted.expires_at is not None and minted.expires_at > time.time() + 500
+
+
+def test_oidc_token_request_errors_never_include_the_response_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    resp = SimpleNamespace(status_code=400, json=lambda: {"error": "invalid_request", "detail": "would-be-secret"})
+    monkeypatch.setattr("httpx.post", lambda *a, **k: resp)
+    with pytest.raises(TenantRefusedError, match="HTTP 400") as info:
+        _tenant_sql._oidc_token_request("https://workspace.example.com/oidc/v1/token", {"grant_type": "x"}, None)
+    assert "would-be-secret" not in str(info.value)
+
+
+def test_claim_grant_requires_the_builtin_provider() -> None:
+    with pytest.raises(ValidationError, match="claim_grant"):
+        _cfg(claim_grant="token_exchange")
+    assert _builtin_cfg(claim_grant="token_exchange").claim_grant == "token_exchange"
+
+
+def test_genie_tools_are_refused_in_tenant_mode() -> None:
+    from apx_agent import genie_tool
+
+    agent = LlmAgent(name="t", tools=[genie_tool("space-1")], tenant_sql=_cfg())
+    with pytest.raises(ValueError, match="cannot use per-tenant credentials"):
+        require_tenant_safe_tools(agent, _cfg())
 
 
 # --- doctor -------------------------------------------------------------------

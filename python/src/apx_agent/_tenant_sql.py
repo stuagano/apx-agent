@@ -6,7 +6,11 @@ the app register a provider that turns a tenant id into a token; SQL tools that
 opt in (``sql_tool(tenant=True)`` or ``Dependencies.TenantSql``) run as that
 token on a pinned warehouse, so warehouse views can apply row-level filters.
 
-apx-agent does not mint these tokens. It owns four things:
+apx-agent does not mint these tokens unless the app opts into the built-in
+provider (``provider="apx:custom_claim"``), which mints the app service
+principal's OAuth token with ``custom_claim=<tenant_id>`` so one service
+principal plus a dynamic view or ABAC policy filters rows per tenant. It owns
+four things:
 
 * a process-local, per-tenant token cache with refresh-before-expiry and an
   LRU bound (:class:`TenantTokenCache`), keyed by the exact tenant id;
@@ -25,6 +29,7 @@ Raw tokens are never logged; tenant ids are logged as audit hashes.
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import importlib
 import json
@@ -118,6 +123,8 @@ class TenantTokenCache:
                 return hit.token
         try:
             issued = self._provider(tenant_id)
+        except TenantRefusedError:
+            raise
         except Exception as exc:
             raise TenantRefusedError(
                 f"Tenant token provider failed for tenant hash {_audit(tenant_id)} "
@@ -148,24 +155,153 @@ _caches: dict[str, TenantTokenCache] = {}
 _caches_lock = threading.Lock()
 
 
+def _provider_for(cfg: TenantSqlConfig) -> Callable[[str], str | TenantToken]:
+    """The token provider *cfg* selects: the built-in custom-claim minter or ``module:attr``."""
+    from ._models import CUSTOM_CLAIM_PROVIDER
+
+    if cfg.provider == CUSTOM_CLAIM_PROVIDER:
+        def provide(tenant_id: str) -> TenantToken:
+            return _mint_custom_claim_token(tenant_id, grant=cfg.claim_grant)
+
+        return provide
+    module_name, attr = cfg.provider.split(":")
+    provider = getattr(importlib.import_module(module_name), attr)
+    if not callable(provider):
+        raise TypeError(f"tenant_sql.provider {cfg.provider!r} is not callable")
+    return cast("Callable[[str], str | TenantToken]", provider)
+
+
 def _cache_for(cfg: TenantSqlConfig) -> TenantTokenCache:
     """The process-wide cache for *cfg*'s provider, built on first use."""
     key = cfg.model_dump_json()
     with _caches_lock:
         cache = _caches.get(key)
         if cache is None:
-            module_name, attr = cfg.provider.split(":")
-            provider = getattr(importlib.import_module(module_name), attr)
-            if not callable(provider):
-                raise TypeError(f"tenant_sql.provider {cfg.provider!r} is not callable")
             cache = TenantTokenCache(
-                cast("Callable[[str], str | TenantToken]", provider),
+                _provider_for(cfg),
                 refresh_before_s=cfg.refresh_before_s,
                 default_ttl_s=cfg.default_ttl_s,
                 max_tenants=cfg.max_tenants,
             )
             _caches[key] = cache
         return cache
+
+
+# --- built-in OAuth custom identity claim provider ----------------------------
+#
+# https://docs.databricks.com/aws/en/dev-tools/auth/oauth-custom-identity-claims
+# One service principal serves every tenant: the token carries
+# ``custom_claim=<tenant_id>`` and Unity Catalog filters rows with
+# ``current_oauth_custom_identity_claim()``. The claim is readable by anyone
+# holding the token, so it is always the validated tenant id — never a secret.
+
+_TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"
+_JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
+_MAX_CLAIM_CHARS = 1000
+
+
+def _validate_claim_value(claim: str) -> None:
+    """Refuse a claim the token endpoint would reject with ``400 invalid_request``.
+
+    Printable ASCII only (spaces and punctuation allowed), not blank, at most
+    1,000 characters. Runs before any token request, so an invalid tenant id
+    is refused before any SQL runs.
+    """
+    if (
+        not claim
+        or len(claim) > _MAX_CLAIM_CHARS
+        or not claim.strip()
+        or any(ord(c) < 0x20 or ord(c) > 0x7E for c in claim)
+    ):
+        raise TenantRefusedError(
+            "The tenant id is not a valid OAuth custom claim (printable ASCII, "
+            "not blank, at most 1000 characters); refusing the request."
+        )
+
+
+def _oidc_token_request(url: str, data: dict[str, str], auth: tuple[str, str] | None) -> TenantToken:
+    """One POST to the workspace OIDC token endpoint.
+
+    The response body is never logged and never included in an error: it may
+    carry the freshly minted token.
+    """
+    import httpx
+
+    try:
+        resp = httpx.post(url, data=data, auth=auth, timeout=30)
+    except httpx.HTTPError as exc:
+        raise TenantRefusedError(f"Could not reach the token endpoint ({type(exc).__name__}); refusing the request.") from exc
+    if resp.status_code != 200:
+        raise TenantRefusedError(f"The token endpoint returned HTTP {resp.status_code}; refusing the request.")
+    body = resp.json()
+    token = body.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise TenantRefusedError("The token endpoint returned no access token; refusing the request.")
+    expires_in = body.get("expires_in")
+    return TenantToken(token, time.time() + float(expires_in) if expires_in else None)
+
+
+def _custom_claim_of(token: str) -> str | None:
+    """The custom identity claim in a minted JWT; ``None`` when absent or undecodable.
+
+    Inspection only — the token arrives over TLS from the workspace's own
+    token endpoint and is used as a bearer secret either way.
+    """
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except ValueError:
+        return None
+    custom = payload.get("custom")
+    return custom.get("claim") if isinstance(custom, dict) else None
+
+
+def _mint_custom_claim_token(tenant_id: str, *, grant: str) -> TenantToken:
+    """Mint the app service principal's OAuth token with ``custom_claim=<tenant_id>``.
+
+    Credentials come from the Databricks SDK config (the app service
+    principal's ``DATABRICKS_CLIENT_ID`` / ``DATABRICKS_CLIENT_SECRET``,
+    injected on Databricks Apps). ``grant="token_exchange"`` mints a plain
+    service-principal token first and exchanges it with the claim. The minted
+    token's claim is read back: an exchange on a token that already carries a
+    claim keeps that claim, and running as the wrong tenant is never allowed.
+    """
+    _validate_claim_value(tenant_id)
+    from databricks.sdk.config import Config
+
+    dcfg = Config()
+    host, client_id, client_secret = dcfg.host, dcfg.client_id, dcfg.client_secret
+    if not host or not client_id or not client_secret:
+        raise TenantRefusedError(
+            "The built-in custom-claim provider needs the app service principal's "
+            "OAuth credentials (host, client id and client secret) in the Databricks "
+            "SDK config; refusing the request."
+        )
+    url = f"{host.rstrip('/')}/oidc/v1/token"
+    if grant == "token_exchange":
+        subject = _oidc_token_request(url, {"grant_type": "client_credentials", "scope": "sql"}, (client_id, client_secret))
+        issued = _oidc_token_request(url, {
+            "grant_type": _TOKEN_EXCHANGE_GRANT,
+            "client_id": client_id,
+            "subject_token": subject.token,
+            "subject_token_type": _JWT_TOKEN_TYPE,
+            "scope": "sql",
+            "custom_claim": tenant_id,
+        }, None)
+    else:
+        issued = _oidc_token_request(
+            url,
+            {"grant_type": "client_credentials", "scope": "sql", "custom_claim": tenant_id},
+            (client_id, client_secret),
+        )
+    if _custom_claim_of(issued.token) != tenant_id:
+        raise TenantRefusedError(
+            "The token endpoint did not mint the requested custom claim; refusing "
+            "rather than run SQL as the wrong tenant."
+        )
+    return issued
 
 
 def resolve_tenant_id(
