@@ -49,8 +49,24 @@ maps the legacy `endpoint_type` onto `runtime_target` (`apps` → `app`,
 writer (`register_sandbox_preview`, wired into `apx sandbox up|down|status`)
 records `runtime_target='sandbox'`, `stage='preview'`, the sandbox name and an
 `expires_at` TTL, and retires the row on `apx sandbox down`; see
-[sandbox hosting](sandbox-host.md#registry-recording). Promoting a preview to
-`prod` is #1438.
+[sandbox hosting](sandbox-host.md#registry-recording).
+
+## Promotion: the deploy flips preview to prod
+
+The promotion writer (`promote_agent_to_prod`, #1438) records an app deploy as
+`runtime_target='app'`, `stage='prod'` with the calling principal as owner and
+run-as / version where known. Unlike the publish writer, its MERGE forces
+`stage='prod'` on an existing row, and a follow-up statement retires the
+caller's same-named `preview` rows — the preview the deploy replaced, e.g. its
+sandbox preview — without touching the promoted row or other principals' rows.
+`apx-builder`'s `deploy_agent` tool calls it after a successful
+`ws.apps.deploy`; a registry failure is reported in the tool result without
+hiding the deploy, and a failed deploy writes no `prod` row.
+
+Promotion rides the deploy, not `apx preview promote`: that command promotes
+Genie space definitions and pinned instructions, and preview apps are never
+registered, so there is no agent row for it to flip. `agents deploy` records
+prod rows directly through the publish writer.
 
 ## Expiry: readers retire expired rows
 

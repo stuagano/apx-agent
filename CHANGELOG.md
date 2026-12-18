@@ -29,6 +29,18 @@ All notable changes to apx-agent. Format loosely follows
   a failure warns and never breaks the sandbox lifecycle — with
   `--strict-registry` to make one fail the command and `--no-registry` to
   skip the write entirely. See `docs/running/sandbox-host.md`.
+- **`apx-builder` deploys register and promote agents in the `agent_registry`
+  (#1438).** After a successful `ws.apps.deploy`, the builder's `deploy_agent`
+  tool calls the new `promote_agent_to_prod` writer: the app's row is upserted
+  with `runtime_target='app'` and `stage='prod'` — forced on update, so a
+  lingering preview row under the same key flips to prod — with owner, run-as
+  and version where known, and the caller's same-named `preview` rows (the
+  preview the deploy replaced, e.g. its sandbox preview) are retired in the
+  same step. A failed deploy writes nothing; a registry failure after a
+  successful deploy is reported in the tool result without hiding the deploy.
+  Promotion rides the deploy: `apx preview promote` stays
+  Genie-definitions-only because preview apps are never registered. See
+  `docs/running/agent-registry.md`.
 - **`ServiceBinding` accepts any three-part Unity Catalog name, with new
   `uc_tool` and `gateway_mcp` binding helpers (#1432).** `ServiceBinding`
   validation widened from `system.ai.*` to any valid `catalog.schema.service`

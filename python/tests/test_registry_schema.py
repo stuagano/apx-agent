@@ -19,6 +19,7 @@ from apx_agent._publish import (
     STAGES,
     list_registry_agents,
     migrate_registry_schema,
+    promote_agent_to_prod,
     publish_to_registry,
     register_sandbox_preview,
     retire_sandbox_preview,
@@ -429,3 +430,69 @@ def test_list_treats_an_expired_row_as_retired(monkeypatch: pytest.MonkeyPatch) 
     )
     rows = list_registry_agents(registry_table=_TABLE, ws=MagicMock())
     assert [row["stage"] for row in rows] == ["preview", "retired", "prod"]
+
+
+# ---------------------------------------------------------------------------
+# App-deploy promotion writer (#1438)
+# ---------------------------------------------------------------------------
+
+
+def test_promote_writes_a_prod_app_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    agent_id = promote_agent_to_prod(
+        name="mcp-demo", description="x", version="0.7.7", run_as="sp-1",
+        ws=_ws_as("alice@example.com"), registry_table=_TABLE, now=1000.0,
+    )
+    alter_i = next(i for i, s in enumerate(calls) if s.startswith("ALTER TABLE"))
+    merge_i = next(i for i, s in enumerate(calls) if s.startswith("MERGE INTO"))
+    assert alter_i < merge_i  # ledger columns exist before the MERGE references them
+    merge = calls[merge_i]
+    assert "'app' AS runtime_target" in merge
+    assert "'prod' AS stage" in merge
+    assert "'alice@example.com' AS owner" in merge
+    assert "'0.7.7' AS version" in merge
+    assert "'sp-1' AS run_as" in merge
+    # Promotion flips an existing preview row under this key to prod, unlike
+    # the publish writer's COALESCE(target.stage, src.stage).
+    assert "stage = src.stage" in merge
+    # A re-promote never clobbers the first owner, and fills run_as/version gaps only.
+    assert "owner = COALESCE(target.owner, src.owner)" in merge
+    assert "run_as = COALESCE(src.run_as, target.run_as)" in merge
+    assert "version = COALESCE(src.version, target.version)" in merge
+    assert agent_id
+
+
+def test_promote_retires_the_same_named_previews_it_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    _patch_sql(monkeypatch, calls)
+    agent_id = promote_agent_to_prod(
+        name="mcp-demo", description="x",
+        ws=_ws_as("alice@example.com"), registry_table=_TABLE, now=1000.0,
+    )
+    update = next(s for s in calls if "SET stage = 'retired'" in s)
+    assert update.startswith(f"UPDATE {_TABLE} SET stage = 'retired'")
+    assert "name = 'mcp-demo'" in update
+    assert "stage = 'preview'" in update  # prod rows are untouched
+    assert "owner = 'alice@example.com'" in update  # another principal's previews are untouched
+    assert f"agent_id != '{agent_id}'" in update  # never retires the promoted row itself
+
+
+def test_promote_denies_a_row_owned_by_another_principal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        _capture(calls, {"SELECT published_by": [{"published_by": "other@example.com"}]}),
+    )
+    monkeypatch.setattr("apx_agent._data_governance.run_sql", _capture([]))
+    with pytest.raises(PermissionError, match="other@example.com"):
+        promote_agent_to_prod(
+            name="mcp-demo", description="x",
+            ws=_ws_as("alice@example.com"), registry_table=_TABLE,
+        )
+    # The migration backfill UPDATE runs before the gate; the promote writes do not.
+    assert not any(s.startswith("MERGE") or "SET stage = 'retired'" in s for s in calls)

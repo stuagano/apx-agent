@@ -271,7 +271,7 @@ from ._managed_mcp import (
 )
 
 # Mosaic AI Supervisor Agent publishing
-from ._publish import create_supervisor_agent, publish_genie_space_to_supervisor, publish_to_registry, publish_to_supervisor, publish_tools_to_registry, publish_standalone_tools_to_registry
+from ._publish import create_supervisor_agent, promote_agent_to_prod, publish_genie_space_to_supervisor, publish_to_registry, publish_to_supervisor, publish_tools_to_registry, publish_standalone_tools_to_registry
 
 # Local lightweight guards — zero-latency runtime checks
 from ._guards import (
@@ -703,6 +703,7 @@ __all__ = [
     "managed_mcp_client_config",
     # Supervisor publishing
     "create_supervisor_agent",
+    "promote_agent_to_prod",
     "publish_genie_space_to_supervisor",
     "publish_to_registry",
     "publish_to_supervisor",
