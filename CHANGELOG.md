@@ -6,6 +6,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent doctor` validates every declared Unity Catalog tool (#1433).**
+  Bindings from `uc_tool` (now `ServiceBinding(..., kind="function")`),
+  `gateway_mcp`/`unity_gateway_mcp`, and the `system.ai.*` helpers are checked
+  read-only against Unity Catalog and reported with one of four statuses:
+  pass, fail (missing object, a kind mismatch between the declaration and UC,
+  or input-schema drift from the baked signature — each report names the tool
+  and shows the difference), refused (the runtime identity lacks `EXECUTE` on a
+  function or is denied an MCP service — told apart from errors, with the
+  `GRANT` as the fix; doctor never grants), or unavailable (the caller cannot
+  inspect the object or its grants). For `auth="user"` bindings the identity
+  running doctor stands in for the OBO callers; for `auth="app"` the App
+  service principal is resolved when the app exists.
 - **`apx sandbox up|down|status` now record sandbox-hosted previews in the
   `agent_registry` (#1437).** `up` upserts a row with `runtime_target='sandbox'`,
   `stage='preview'`, the sandbox name, the installed apx version, the calling

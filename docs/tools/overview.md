@@ -514,7 +514,7 @@ agent = Agent(tools=[
 ])
 ```
 
-Bindings default to caller auth (`auth="user"`, on-behalf-of): the call runs as the calling user and the user's UC grants apply. App identity is used only when explicitly requested (`auth="app"`), and the declared binding auth always matches the runtime identity — there is no silent fallback. The same `auth="user" / "app"` choice is available on `uc_function_tool` itself. `ServiceBinding` accepts any valid three-part `catalog.schema.object` name — built-in `system.ai.*` services, custom UC MCP services, and UC tool objects alike — and rejects malformed names.
+Bindings default to caller auth (`auth="user"`, on-behalf-of): the call runs as the calling user and the user's UC grants apply. App identity is used only when explicitly requested (`auth="app"`), and the declared binding auth always matches the runtime identity — there is no silent fallback. The same `auth="user" / "app"` choice is available on `uc_function_tool` itself. `ServiceBinding` accepts any valid three-part `catalog.schema.object` name — built-in `system.ai.*` services, custom UC MCP services, and UC tool objects alike — and rejects malformed names. A `uc_tool` binding declares `kind="function"`, and `apx-agent doctor` validates it read-only: the function must exist, match the declared input schema when a baked signature exists (`.apx/schema.json`), and the runtime identity must hold `EXECUTE` — reported as pass, fail, refused (a missing grant, distinct from a broken tool), or unavailable. See [Unity Gateway MCP services](mcp.md#unity-gateway-mcp-services-systemai-and-custom-uc-services) for the four statuses.
 
 ---
 

@@ -2397,35 +2397,196 @@ def check_workspace_scope_allowlist(plan: Any, ws: Any) -> Check:
     )
 
 
-def check_service_binding(binding: ServiceBinding, ws: Any) -> Check:
-    """Probe the preview behind a declared ``system.ai.*`` service binding (#1266).
+def _uc_lookup_error(exc: Exception) -> str:
+    """Classify a UC metadata lookup failure: ``not_found`` | ``denied`` | ``other``."""
+    from databricks.sdk.errors import NotFound, PermissionDenied  # noqa: PLC0415
+
+    if isinstance(exc, NotFound):
+        return "not_found"
+    if isinstance(exc, PermissionDenied):
+        return "denied"
+    code = getattr(exc, "error_code", None)
+    if code in {"NOT_FOUND", "RESOURCE_DOES_NOT_EXIST"}:
+        return "not_found"
+    if code in {"PERMISSION_DENIED", "FORBIDDEN"}:
+        return "denied"
+    msg = str(exc)
+    lower = msg.lower()
+    if "403" in msg or "permission" in lower or "denied" in lower:
+        return "denied"
+    if msg.startswith("NOT_FOUND") or "does not exist" in lower or "not found" in lower:
+        return "not_found"
+    return "other"
+
+
+def _uc_function_exists(ws: Any, name: str) -> bool:
+    """Cross-probe: is the missing MCP service actually a UC function?"""
+    try:
+        info = ws.functions.get(name)
+    except Exception:
+        return False
+    return bool(getattr(info, "name", None) or getattr(info, "full_name", None))
+
+
+def _mcp_service_exists(ws: Any, service: str) -> bool:
+    """Cross-probe: is the missing UC function actually a Unity Gateway MCP service?"""
+    try:
+        found = ws.api_client.do("GET", f"/api/2.1/unity-catalog/mcp-services/{service}")
+    except Exception:
+        return False
+    return isinstance(found, dict) and bool(found.get("name"))
+
+
+def _declared_signature(service: str, baked: dict | None) -> list[Any] | None:
+    """The baked (declared) parameter list for ``service`` from ``.apx/schema.json``, or None."""
+    if not isinstance(baked, dict):
+        return None
+    functions = baked.get("functions")
+    if not isinstance(functions, dict):
+        return None
+    signature = functions.get(service)
+    if isinstance(signature, dict) and isinstance(signature.get("parameters"), list):
+        return signature["parameters"]
+    return None
+
+
+def _declared_schema_drift(service: str, info: Any, baked: dict | None) -> list[str]:
+    """Differences between the declared (baked) input schema and the live UC signature (#1433).
+
+    Empty when nothing is declared — without a baked signature there is no
+    declaration to compare, so only existence and grants are checked.
+    """
+    declared = _declared_signature(service, baked)
+    if declared is None:
+        return []
+    dmap = {
+        p.get("name"): str(p.get("type_name") or "STRING").upper()
+        for p in declared
+        if isinstance(p, dict) and p.get("name")
+    }
+    live_params = getattr(getattr(info, "input_params", None), "parameters", None) or []
+    lmap = {
+        getattr(p, "name", None): str(getattr(p, "type_name", None) or "STRING").upper()
+        for p in live_params
+        if getattr(p, "name", None)
+    }
+    return (
+        [f"parameter {p} is declared {t} but Unity Catalog has {lmap[p]}"
+         for p, t in dmap.items() if p in lmap and lmap[p] != t]
+        + [f"declared parameter {p} ({t}) is missing in Unity Catalog"
+           for p, t in dmap.items() if p not in lmap]
+        + [f"Unity Catalog parameter {p} ({t}) is not in the declaration"
+           for p, t in lmap.items() if p not in dmap]
+    )
+
+
+def check_uc_function_tool(binding: ServiceBinding, ws: Any, name: str, *,
+                           principal: str | None, baked: dict | None) -> Check:
+    """Validate a UC function bound with ``uc_tool``: exists, input schema, EXECUTE (#1433).
+
+    Statuses: pass (OK), fail (missing, kind mismatch, schema drift), refused
+    (the runtime identity lacks access — a grant problem, not a broken tool),
+    unavailable (WARN — the caller cannot inspect the object or its grants).
+    Read-only: only ``functions.get`` and effective-grant lookups.
+    """
+    from ._registry import held_privileges  # noqa: PLC0415
+
+    service = binding.service
+    try:
+        info = ws.functions.get(service)
+    except Exception as exc:
+        short = str(exc)[:160]
+        error = _uc_lookup_error(exc)
+        if error == "not_found":
+            if _mcp_service_exists(ws, service):
+                return Check(
+                    name, Status.FAIL,
+                    f"kind mismatch: {service} is a Unity Gateway MCP service, but the "
+                    "declaration binds it as a UC function",
+                    f"Bind it with gateway_mcp({service!r}) instead of uc_tool.")
+            return Check(
+                name, Status.FAIL, f"UC tool {service} does not exist ({short})",
+                f"Check the three-part name ({service}) — the function may have been renamed or "
+                "dropped. Create it (CREATE FUNCTION or publish_tools_to_uc), or fix the uc_tool "
+                "declaration.")
+        if error == "denied":
+            who = principal or "the identity running doctor"
+            return Check(
+                name, Status.FAIL, f"refused: {who} cannot read UC tool {service} ({short})",
+                f"Grant USE CATALOG and USE SCHEMA on the parents and EXECUTE on {service} to "
+                "the runtime identity.")
+        return Check(
+            name, Status.WARN, f"unavailable: could not inspect UC tool {service} ({short})",
+            "Re-run apx-agent doctor; check the network, VPN and auth.")
+    drift = _declared_schema_drift(service, info, baked)
+    if drift:
+        return Check(
+            name, Status.FAIL,
+            f"input schema mismatch for UC tool {service}: " + "; ".join(drift),
+            "Re-bake the declared signature with `apx-agent agents refresh-schema`, or fix the "
+            "UC function's signature to match the declaration.")
+    schema_note = "; input schema matches the declaration" if _declared_signature(service, baked) is not None else ""
+    if principal is None:
+        return Check(name, Status.OK,
+                     f"UC function exists{schema_note}; runtime identity grant not verified")
+    try:
+        held = held_privileges(ws, "FUNCTION", service, principal)
+    except Exception as exc:
+        return Check(
+            name, Status.WARN,
+            f"unavailable: UC tool {service} exists but its grants are not readable ({str(exc)[:160]})",
+            "Run doctor as an owner or a principal with MANAGE on the function to verify grants.")
+    if "EXECUTE" in held or "ALL_PRIVILEGES" in held:
+        return Check(name, Status.OK, f"UC function exists{schema_note}; {principal} holds EXECUTE")
+    return Check(
+        name, Status.FAIL,
+        f"refused: {principal} lacks EXECUTE on UC tool {service}",
+        f"GRANT EXECUTE ON FUNCTION {service} TO `{principal}` (plus USE CATALOG and USE SCHEMA "
+        "on its parents). Doctor is read-only and never grants.")
+
+
+def check_service_binding(binding: ServiceBinding, ws: Any, *,
+                          principal: str | None = None, baked: dict | None = None) -> Check:
+    """Validate a declared UC tool binding against Unity Catalog (#1266, #1433).
 
     ``system.ai.sandbox`` (``sandbox_tool``) lists one sandbox through the
-    Sandbox API. Other services (``unity_gateway_mcp``, #1268) are looked up as
-    Unity Gateway MCP services.
+    Sandbox API. ``uc_tool`` bindings (``kind="function"``) are validated as UC
+    functions; other bindings (``unity_gateway_mcp``/``gateway_mcp``, #1268) as
+    Unity Gateway MCP services. ``principal`` is the runtime identity to check
+    grants for (the OBO user for ``auth="user"``, the App service principal for
+    ``auth="app"``); ``baked`` is the ``.apx/schema.json`` manifest whose
+    declared signature is compared with the live one. Every result is one of
+    four statuses: pass, fail, refused (a missing grant, not a broken tool) or
+    unavailable. All probes are read-only.
     """
     from .sandbox import ENABLE_SANDBOX, SANDBOX_SERVICE, SANDBOXES_PATH, preview_off  # noqa: PLC0415
 
     name = f"Service ({binding.service}, auth={binding.auth})"
-    if binding.service != SANDBOX_SERVICE:
-        return check_mcp_service(binding.service, ws, name)
-    try:
-        ws.api_client.do("GET", SANDBOXES_PATH, query={"page_size": 1})
-    except Exception as exc:
-        short = str(exc)[:160]
-        if preview_off(exc):
-            return Check(name, Status.FAIL, f"Databricks Sandbox looks disabled ({short})",
-                         f"{ENABLE_SANDBOX} Calling system.ai.sandbox through Unity Gateway MCP "
-                         "(unity_gateway_mcp('system.ai.sandbox') or agent.toml `agentbricks tools add sandbox`) also needs an account admin "
-                         "to enable the Enhanced Unity Gateway preview in the account console.")
-        return Check(name, Status.WARN, f"Sandbox API not readable with the checking identity ({short})",
-                     f"Confirm the {binding.auth} identity can use Databricks Sandbox. {ENABLE_SANDBOX}")
-    return Check(name, Status.OK, "Databricks Sandbox API reachable with the checking identity; "
-                 "runtime identity is not proven")
+    if binding.service == SANDBOX_SERVICE:
+        try:
+            ws.api_client.do("GET", SANDBOXES_PATH, query={"page_size": 1})
+        except Exception as exc:
+            short = str(exc)[:160]
+            if preview_off(exc):
+                return Check(name, Status.FAIL, f"Databricks Sandbox looks disabled ({short})",
+                             f"{ENABLE_SANDBOX} Calling system.ai.sandbox through Unity Gateway MCP "
+                             "(unity_gateway_mcp('system.ai.sandbox') or agent.toml `agentbricks tools add sandbox`) also needs an account admin "
+                             "to enable the Enhanced Unity Gateway preview in the account console.")
+            return Check(name, Status.WARN, f"Sandbox API not readable with the checking identity ({short})",
+                         f"Confirm the {binding.auth} identity can use Databricks Sandbox. {ENABLE_SANDBOX}")
+        return Check(name, Status.OK, "Databricks Sandbox API reachable with the checking identity; "
+                     "runtime identity is not proven")
+    if binding.kind == "function":
+        return check_uc_function_tool(binding, ws, name, principal=principal, baked=baked)
+    return check_mcp_service(binding.service, ws, name, principal=principal)
 
 
-def check_mcp_service(service: str, ws: Any, name: str) -> Check:
-    """Look up a ``system.ai.*`` Unity Gateway MCP service and explain how to enable it (#1268)."""
+def check_mcp_service(service: str, ws: Any, name: str, *, principal: str | None = None) -> Check:
+    """Look up a Unity Gateway MCP service and classify the failure (#1268, #1433).
+
+    Statuses: pass (OK), fail (missing, or declared with the wrong kind),
+    refused (the identity lacks access), unavailable (WARN — not inspectable).
+    """
     from .sandbox import preview_off  # noqa: PLC0415
     from ._unity_gateway_mcp import CONNECTOR_SERVICES, CONNECTOR_SIGN_IN, ENABLE_ENHANCED_UG, ENHANCED_UG_SERVICES  # noqa: PLC0415
 
@@ -2434,21 +2595,55 @@ def check_mcp_service(service: str, ws: Any, name: str) -> Check:
         ws.api_client.do("GET", f"/api/2.1/unity-catalog/mcp-services/{service}")
     except Exception as exc:
         short = str(exc)[:160]
-        code = getattr(exc, "error_code", None)
-        if code in {"NOT_FOUND", "RESOURCE_DOES_NOT_EXIST"} or str(exc).startswith("NOT_FOUND"):
+        error = _uc_lookup_error(exc)
+        if error == "not_found":
+            if _uc_function_exists(ws, service):
+                return Check(
+                    name, Status.FAIL,
+                    f"kind mismatch: {service} is a UC function, but the declaration binds it "
+                    "as a Unity Gateway MCP service",
+                    f"Bind it with uc_tool({service!r}) instead of gateway_mcp/unity_gateway_mcp.")
             return Check(name, Status.FAIL, f"Unity Gateway MCP service {service} does not exist ({short})",
                          f"Check the service name ({service}) against the Unity Gateway MCP services in the "
                          "workspace. " + (ENABLE_ENHANCED_UG if beta else "Unity Gateway MCP services are GA."))
         if beta and preview_off(exc):
             return Check(name, Status.FAIL, f"Unity Gateway MCP service unavailable ({short})", ENABLE_ENHANCED_UG)
-        return Check(name, Status.WARN, f"MCP service not readable with the checking identity ({short})",
-                     f"Grant the calling users EXECUTE on {service} in Unity Gateway. "
-                     + (ENABLE_ENHANCED_UG if beta else "Unity Gateway MCP services are GA."))
+        if error == "denied":
+            who = principal or "the identity running doctor"
+            return Check(name, Status.FAIL,
+                         f"refused: {who} cannot use Unity Gateway MCP service {service} ({short})",
+                         f"Grant the calling users EXECUTE on {service} plus USE CATALOG and USE SCHEMA "
+                         "on its parents in Unity Catalog. "
+                         + (ENABLE_ENHANCED_UG if beta else "Unity Gateway MCP services are GA."))
+        return Check(name, Status.WARN, f"unavailable: could not inspect MCP service {service} ({short})",
+                     "Re-run apx-agent doctor; check the network, VPN and auth.")
     if service in CONNECTOR_SERVICES:
         return Check(name, Status.OK, "MCP service readable with the checking identity; "
                      "per-user provider sign-in is not proven", CONNECTOR_SIGN_IN)
     return Check(name, Status.OK, "MCP service readable with the checking identity; "
                  "runtime identity is not proven")
+
+
+def _checking_principal(ws: Any) -> str | None:
+    """The user running doctor — the representative OBO runtime identity, or None."""
+    try:
+        me = ws.current_user.me()
+    except Exception:
+        return None
+    user_name = getattr(me, "user_name", None)
+    return user_name if isinstance(user_name, str) and user_name else None
+
+
+def _app_service_principal(ws: Any, app_name: str | None) -> str | None:
+    """The App service principal's client id (the ``auth="app"`` runtime identity), or None."""
+    if not app_name:
+        return None
+    try:
+        app = ws.apps.get(app_name)
+    except Exception:
+        return None
+    client_id = getattr(app, "service_principal_client_id", None)
+    return client_id if isinstance(client_id, str) and client_id else None
 
 
 def check_workspace_managed_mcp(plan: Any) -> Check | None:
@@ -2661,7 +2856,23 @@ def check_declared_tools(cwd: Path, *, auth_ok: bool, online: bool = True) -> li
 
     from ._resources import collect_service_bindings  # noqa: PLC0415
 
-    checks.extend(check_service_binding(binding, ws) for binding in collect_service_bindings(agent))
+    bindings = collect_service_bindings(agent)
+    if bindings:
+        from ._schema import load_baked_schema  # noqa: PLC0415
+
+        baked = load_baked_schema(cwd)
+        checking = _checking_principal(ws)
+        app_sp: str | None = None
+        if cfg is not None and any(binding.auth == "app" for binding in bindings):
+            app_sp = _app_service_principal(ws, cfg.name)
+        checks.extend(
+            check_service_binding(
+                binding, ws,
+                principal=checking if binding.auth == "user" else app_sp,
+                baked=baked,
+            )
+            for binding in bindings
+        )
     managed = check_workspace_managed_mcp(plan)
     if managed is not None:
         checks.append(managed)

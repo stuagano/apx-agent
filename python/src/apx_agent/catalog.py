@@ -471,7 +471,7 @@ def uc_tool(
     """
     from ._resources import ServiceBinding, bind_service
 
-    binding = ServiceBinding(object_name, auth)  # validates catalog.schema.object
+    binding = ServiceBinding(object_name, auth, kind="function")  # validates catalog.schema.object
     return bind_service(
         uc_function_tool(object_name, auth=auth, name=name, description=description, ws=ws),
         binding,

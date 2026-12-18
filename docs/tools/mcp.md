@@ -81,10 +81,26 @@ Enable steps:
 2. Grant the calling users access to the MCP service and to the underlying data or warehouse.
 3. For connectors, each user signs in to the provider with their own account the first time.
 
-`apx-agent doctor` looks up every declared service
-(`GET /api/2.1/unity-catalog/mcp-services/<service>`) with the checking identity and prints these
-steps when a service is unavailable or unreadable. It does not prove the runtime identity can
-call the service.
+`apx-agent doctor` validates every declared binding — `gateway_mcp`/`unity_gateway_mcp` services,
+`uc_tool` functions, and `system.ai.*` bindings — against Unity Catalog, read-only, and reports
+one of four statuses per binding:
+
+- **pass** — the object exists, matches the declared kind (MCP service vs UC function) and, for
+  functions with a baked signature (`.apx/schema.json`), matches the declared input schema, and
+  the runtime identity holds the required privilege (`EXECUTE` on functions).
+- **fail** — the binding is broken: the object does not exist (the report names it), the UC object
+  is a different kind than declared (a function bound with `gateway_mcp` or an MCP service bound
+  with `uc_tool`), or the declared input schema drifted from the live signature. The report shows
+  the difference.
+- **refused** — the identity lacks access: a missing `EXECUTE` grant on a function, or a denied
+  read on an MCP service. A refusal is a grant problem, not a broken tool, and is reported
+  separately from failures; the fix is the exact `GRANT` (doctor never grants — it is read-only).
+- **unavailable** — doctor could not inspect the object or its grants (network, or no `MANAGE`
+  to read grants), so it cannot prove anything either way.
+
+For `auth="user"` bindings doctor checks the identity running it as the representative OBO user;
+for `auth="app"` it resolves the App service principal. When the runtime identity cannot be named,
+existence is still verified and the grant check is reported as not verified.
 
 ### `system.ai.sandbox` and `sandbox_tool`
 
