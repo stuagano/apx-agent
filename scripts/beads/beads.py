@@ -453,6 +453,280 @@ def merge_close_force(cwd: Path, bead_id: str) -> bool:
     return only_intake_hold_blockers(row["dependencies"])
 
 
+
+# ---------------------------------------------------------------------------
+# Carry a merged PR's graded checklist onto the bead it closes.
+#
+# Closing a bead on merge (or when its issue closes) used to leave the bead's
+# acceptance criteria as `- [ ]`, even though the PR body carried the graded
+# `- [x]` checklist the beads check requires. The close now copies the PR's
+# checked items, with their evidence, onto the matching bead criteria, posts
+# the graded checklist as a bead comment, and flags every criterion that is
+# still unchecked in that comment instead of closing silently.
+# ---------------------------------------------------------------------------
+
+_CHECKBOX_ITEM = re.compile(r"^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+(\S.*?)[ \t]*$")
+_CARRY_MARKER = "<!-- beads:graded-criteria -->"
+_CARRY_FLAG = "<!-- beads:unchecked-criteria -->"
+_NORM_DROP = re.compile(r"[`*_\"'\u201c\u201d\u2018\u2019]")
+
+
+@dataclass(frozen=True)
+class GradedItem:
+    checked: bool
+    text: str
+
+
+def graded_checklist(body: str) -> list[GradedItem]:
+    """The `- [x]` / `- [ ]` items of a PR body's graded acceptance-criteria section."""
+    start = _CRITERIA_HEADING.search(body)
+    if start is None and GRADED_MARKER in body:
+        start = re.search(re.escape(GRADED_MARKER), body)
+    if start is None:
+        return []
+    rest = body[start.end():]
+    nxt = _HEADING.search(rest)
+    section = rest[: nxt.start()] if nxt is not None else rest
+    items: list[GradedItem] = []
+    current: list[str] | None = None
+    checked = False
+    for line in section.splitlines():
+        match = _CHECKBOX_ITEM.match(line)
+        if match is not None:
+            if current is not None:
+                items.append(GradedItem(checked, " ".join(current)))
+            checked = match.group(1).lower() == "x"
+            current = [match.group(2)]
+        elif current is not None and line.startswith((" ", "\t")) and line.strip():
+            current.append(line.strip())
+        elif not line.strip():
+            continue
+        elif current is not None:
+            items.append(GradedItem(checked, " ".join(current)))
+            current = None
+    if current is not None:
+        items.append(GradedItem(checked, " ".join(current)))
+    return items
+
+
+def _criterion_key(text: str) -> str:
+    """Comparable form of a criterion: no evidence suffix, markup, or case."""
+    text = re.split(r"\s(?:\u2014|\u2013|--)\s", text, maxsplit=1)[0]
+    text = _NORM_DROP.sub("", text).lower()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
+
+
+@dataclass(frozen=True)
+class CarryResult:
+    criteria: str
+    unchecked: list[str]
+    newly_checked: int
+
+
+def carry_graded_criteria(
+    bead_criteria: str,
+    graded: list[GradedItem],
+    pr_number: int,
+) -> CarryResult:
+    """Copy checked PR items onto matching unchecked bead criteria.
+
+    Matching is deliberately conservative, because a false tick is worse than
+    a flag:
+
+    * a bead criterion is paired with a PR item when their normalized text is
+      equal and that text is unique on both sides;
+    * when the bead and the PR list the same number of criteria, any still
+      unpaired criterion is paired with the PR item in the same position,
+      unless that position contradicts a normalized match;
+    * anything else stays unpaired.
+
+    A paired criterion is checked only when its PR item is checked. Returns
+    the new acceptance-criteria text, the criteria still unchecked, and how
+    many criteria were newly checked. Already checked bead criteria are left
+    as they are.
+    """
+    lines = bead_criteria.split("\n")
+    bead_items: list[tuple[int, bool, str]] = []
+    for index, line in enumerate(lines):
+        match = _CHECKBOX_ITEM.match(line)
+        if match is not None:
+            bead_items.append((index, match.group(1).lower() == "x", match.group(2)))
+    keys = [_criterion_key(text) for _, _, text in bead_items]
+    pr_keys = [_criterion_key(item.text) for item in graded]
+    pairs: dict[int, int] = {}
+    for i, key in enumerate(keys):
+        if not key or keys.count(key) != 1 or pr_keys.count(key) != 1:
+            continue
+        pairs[i] = pr_keys.index(key)
+    if bead_items and len(bead_items) == len(graded):
+        taken = set(pairs.values())
+        for i in range(len(bead_items)):
+            if i in pairs or i in taken:
+                continue
+            # Keep order: a positional pair must not cross a normalized one.
+            if any((a < i) != (b < i) for a, b in pairs.items()):
+                continue
+            pairs[i] = i
+    newly = 0
+    for i, j in sorted(pairs.items()):
+        index, already, _ = bead_items[i]
+        if already or not graded[j].checked:
+            continue
+        evidence = graded[j].text
+        source = f"graded in PR #{pr_number}" if pr_number else "graded in the merged PR"
+        if not re.search(r"\s(?:\u2014|\u2013|--)\s", evidence):
+            evidence = f"{evidence} \u2014 {source}"
+        else:
+            evidence = f"{evidence} ({source})"
+        lines[index] = f"- [x] {evidence}"
+        newly += 1
+    unchecked = []
+    for line in lines:
+        match = _CHECKBOX_ITEM.match(line)
+        if match is not None and match.group(1) == " ":
+            unchecked.append(match.group(2))
+    return CarryResult("\n".join(lines), unchecked, newly)
+
+
+def bead_has_carry_comment(cwd: Path, bead_id: str) -> bool:
+    result = _run([_bd(), "comments", bead_id, "--json"], cwd=cwd, check=False)
+    if result.returncode != 0:
+        return False
+    try:
+        rows = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if isinstance(row, dict) and _CARRY_MARKER in str(row.get("text")):
+            return True
+    return False
+
+
+def comment_bead_text(cwd: Path, bead_id: str, text: str) -> None:
+    _run([_bd(), "--sandbox", "comments", "add", bead_id, text], cwd=cwd, check=True)
+
+
+def carry_pr_checklist(
+    cwd: Path,
+    bead_id: str,
+    *,
+    pr_number: int,
+    pr_body: str,
+    closed_by: str,
+    dry_run: bool,
+) -> str:
+    """Carry the PR's graded checklist onto the bead and flag unchecked criteria.
+
+    Runs after the bead is closed (by this run or an earlier one). Never
+    reopens a bead. Idempotent: a bead that already has the carry comment is
+    left alone.
+    """
+    row = show_bead(cwd, bead_id)
+    criteria = row.get("acceptance_criteria")
+    if not isinstance(criteria, str):
+        criteria = ""
+    if not any(_CHECKBOX_ITEM.match(line) for line in criteria.split("\n")):
+        return "no-criteria"
+    if bead_has_carry_comment(cwd, bead_id):
+        return "already-carried"
+    graded = graded_checklist(pr_body)
+    carried_result = carry_graded_criteria(criteria, graded, pr_number)
+    new_criteria = carried_result.criteria
+    unchecked = carried_result.unchecked
+    newly = carried_result.newly_checked
+    source = f"PR #{pr_number}" if pr_number else "the merged pull request"
+    parts = [
+        _CARRY_MARKER,
+        f"Acceptance criteria carried over when {closed_by}.",
+        f"{newly} criterion(s) newly checked from the graded checklist in {source}.",
+    ]
+    if not graded:
+        parts.append(f"{source} has no graded acceptance-criteria checklist.")
+    if unchecked:
+        parts.append(
+            f"{_CARRY_FLAG} {len(unchecked)} acceptance criterion(s) still unchecked; "
+            "verify them or move them to a follow-up bead (do not reopen this bead):"
+        )
+        parts.extend(f"- [ ] {item}" for item in unchecked)
+    else:
+        parts.append("Every acceptance criterion on this bead is checked.")
+    parts.append("")
+    parts.append(f"Graded checklist from {source}:")
+    parts.extend(
+        f"- [{'x' if item.checked else ' '}] {item.text}" for item in graded
+    )
+    if dry_run:
+        return f"would-carry ({newly} checked, {len(unchecked)} unchecked)"
+    if newly:
+        _run(
+            [_bd(), "--sandbox", "update", bead_id, "--acceptance", new_criteria],
+            cwd=cwd,
+            check=True,
+        )
+    comment_bead_text(cwd, bead_id, "\n".join(parts))
+    flag = f", {len(unchecked)} still unchecked (flagged)" if unchecked else ""
+    return f"carried {newly}{flag}"
+
+
+def merged_pr_for_issue(repository: str, number: int) -> tuple[int, str] | None:
+    """The merged PR that closed this issue, as (number, body), or None."""
+    if repository == "":
+        return None
+    owner, _, name = repository.partition("/")
+    query = (
+        "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+        "{issue(number:$number){closedByPullRequestsReferences(first:10,includeClosedPrs:true)"
+        "{nodes{number merged body}}}}}"
+    )
+    result = _run(
+        [
+            "gh", "api", "graphql",
+            "-f", f"query={query}",
+            "-f", f"owner={owner}",
+            "-f", f"name={name}",
+            "-F", f"number={number}",
+        ],
+        cwd=Path.cwd(),
+        check=False,
+    )
+    if result.returncode == 0:
+        try:
+            payload = json.loads(result.stdout)
+            nodes = payload["data"]["repository"]["issue"]["closedByPullRequestsReferences"]["nodes"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            nodes = []
+        for node in nodes if isinstance(nodes, list) else []:
+            if isinstance(node, dict) and node.get("merged") is True:
+                return int(node["number"]), _blank_body(node.get("body"))
+    # The closing PR may have been closed unmerged while a later merged PR
+    # (for example one it was stacked into) delivered the work.
+    listed = _run(
+        [
+            "gh", "pr", "list", "--repo", repository, "--state", "merged",
+            "--search", str(number), "--limit", "20",
+            "--json", "number,title,body",
+        ],
+        cwd=Path.cwd(),
+        check=False,
+    )
+    if listed.returncode != 0:
+        return None
+    try:
+        rows = json.loads(listed.stdout)
+    except json.JSONDecodeError:
+        return None
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        body = _blank_body(row.get("body"))
+        title = row.get("title")
+        if number in closing_issue_numbers(f"{title if isinstance(title, str) else ''}\n{body}"):
+            return int(row["number"]), body
+    return None
+
 def close_bead(
     cwd: Path,
     bead_id: str,
@@ -567,6 +841,41 @@ def issues_from_payload(payload: Any) -> list[IssueSnapshot]:
     return snapshots
 
 
+
+def carry_issue_checklist(cwd: Path, bead_id: str, number: int, *, dry_run: bool) -> bool:
+    """Carry the closing merged PR's checklist onto a bead closed by its issue.
+
+    Issue sync can close the bead before the merge job runs, or the issue can
+    be closed by hand after the PR merged. Failures are printed, not raised,
+    so the sync itself still finishes. Returns True when it wrote something.
+
+    A closed bead whose criteria are all checked already is left alone, so the
+    daily sync does not comment on beads graded earlier.
+    """
+    try:
+        row = show_bead(cwd, bead_id)
+        criteria = row.get("acceptance_criteria")
+        if isinstance(criteria, str) and not any(
+            (m := _CHECKBOX_ITEM.match(line)) is not None and m.group(1) == " "
+            for line in criteria.splitlines()
+        ):
+            return False
+        found = merged_pr_for_issue(_repository(), number)
+        pr_number, pr_body = found if found is not None else (0, "")
+        carried = carry_pr_checklist(
+            cwd,
+            bead_id,
+            pr_number=pr_number,
+            pr_body=pr_body,
+            closed_by=f"GitHub issue #{number} closed",
+            dry_run=dry_run,
+        )
+        print(f"{bead_id} criteria: {carried}")
+        return carried.startswith("carried")
+    except (SystemExit, OSError) as exc:
+        print(f"{bead_id} criteria carry-over failed: {exc}")
+        return False
+
 def apply_issue_sync(cwd: Path, issue: IssueSnapshot, *, dry_run: bool) -> IssueSync:
     """Create, close, or reopen the bead that matches this issue URL."""
     row = find_bead_row(cwd, issue.url)
@@ -582,6 +891,9 @@ def apply_issue_sync(cwd: Path, issue: IssueSnapshot, *, dry_run: bool) -> Issue
     if action == "skip":
         return IssueSync("", "skipped")
     if action == "unchanged":
+        if status == "closed" and normalize_github_state(issue.state) == "closed":
+            if carry_issue_checklist(cwd, bead_id, issue.number, dry_run=dry_run):
+                return IssueSync(bead_id, "carried")
         return IssueSync(bead_id, "unchanged")
     if action == "create":
         if dry_run:
@@ -595,6 +907,8 @@ def apply_issue_sync(cwd: Path, issue: IssueSnapshot, *, dry_run: bool) -> Issue
             dry_run=dry_run,
             force=True,
         )
+        if outcome in ("closed", "would-close"):
+            carry_issue_checklist(cwd, bead_id, issue.number, dry_run=dry_run)
         return IssueSync(bead_id, outcome)
     if action == "reopen":
         outcome = reopen_bead(
@@ -905,6 +1219,24 @@ def close_pull_request(
         print(f"{bead_id} {outcome}")
         if outcome == "closed":
             changed = True
+        if outcome in ("closed", "already-closed", "would-close"):
+            try:
+                carried = carry_pr_checklist(
+                    cwd,
+                    bead_id,
+                    pr_number=pr.number,
+                    pr_body=pr.body,
+                    closed_by=reason,
+                    dry_run=dry_run,
+                )
+            except (SystemExit, OSError) as exc:
+                # The close itself succeeded; report the carry-over failure
+                # without failing the close job.
+                print(f"{bead_id} criteria carry-over failed: {exc}")
+            else:
+                print(f"{bead_id} criteria: {carried}")
+                if carried.startswith("carried"):
+                    changed = True
     note = issue_close_note(pr)
     for number in numbers:
         if repository == "":
@@ -1038,6 +1370,8 @@ def cmd_close_merged(args: argparse.Namespace) -> int:
 def _sync_one(cwd: Path, issue: IssueSnapshot, args: argparse.Namespace) -> bool:
     """Apply one issue. Return True when the hive changed."""
     result = apply_issue_sync(cwd, issue, dry_run=args.dry_run)
+    if result.outcome == "carried":
+        return not args.dry_run
     if result.outcome == "skipped" or result.outcome == "unchanged":
         return False
     if result.outcome == "would-create":
