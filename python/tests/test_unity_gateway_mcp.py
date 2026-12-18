@@ -277,6 +277,8 @@ def test_doctor_fails_when_the_service_does_not_exist(service, beta, exc):
     """Live fevm-classic shape: a missing service is NOT_FOUND, not a grant problem (#1277)."""
     ws = MagicMock()
     ws.api_client.do.side_effect = exc
+    # The kind cross-probe (#1433): no UC function with this name either.
+    ws.functions.get.side_effect = DatabricksError("Resource not found", error_code="NOT_FOUND")
 
     check = check_service_binding(ServiceBinding(service), ws)
 
@@ -291,6 +293,8 @@ def test_doctor_does_not_crash_on_a_custom_uc_binding():
     """#1432: a non-system.ai binding is looked up like any MCP service and reports, never raises."""
     ws = MagicMock()
     ws.api_client.do.side_effect = DatabricksError("Resource not found", error_code="NOT_FOUND")
+    # The kind cross-probe (#1433): no UC function with this name either.
+    ws.functions.get.side_effect = DatabricksError("Resource not found", error_code="NOT_FOUND")
 
     check = check_service_binding(ServiceBinding("main.tools.mine"), ws)
 
@@ -300,13 +304,15 @@ def test_doctor_does_not_crash_on_a_custom_uc_binding():
         "GET", "/api/2.1/unity-catalog/mcp-services/main.tools.mine")
 
 
-def test_doctor_warns_when_the_service_is_not_readable():
+def test_doctor_refused_when_the_service_is_not_readable():
+    """#1433: a permission refusal is reported as refused, not as an error."""
     ws = MagicMock()
     ws.api_client.do.side_effect = PermissionDenied("no EXECUTE")
 
     check = check_service_binding(ServiceBinding("system.ai.github"), ws)
 
-    assert check.status is Status.WARN
+    assert check.status is Status.FAIL
+    assert check.detail.startswith("refused:")
     assert check.fix is not None and "EXECUTE on system.ai.github" in check.fix
 
 

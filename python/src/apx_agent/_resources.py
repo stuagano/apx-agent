@@ -213,9 +213,13 @@ class ServiceBinding:
     Databricks-provided ``system.ai.*`` service, a custom Unity Gateway MCP
     service, or a UC function / published tool object bound with ``uc_tool``
     (#1432). ``auth`` is ``"user"`` (OBO, the default) or ``"app"`` (the App
-    service principal, only when explicitly requested). ``sandbox_tool``
-    declares ``ServiceBinding("system.ai.sandbox", auth)``, the binding that
-    ``agentbricks tools add sandbox [--auth app]`` writes.
+    service principal, only when explicitly requested). ``kind`` is what the
+    declaration expects the object to be: ``"mcp_service"`` (the default —
+    ``sandbox_tool``, ``unity_gateway_mcp``/``gateway_mcp``) or ``"function"``
+    (``uc_tool``, #1433). ``apx-agent doctor`` validates the object against
+    the declared kind and reports a kind mismatch as a failure.
+    ``sandbox_tool`` declares ``ServiceBinding("system.ai.sandbox", auth)``,
+    the binding that ``agentbricks tools add sandbox [--auth app]`` writes.
     ``unity_gateway_mcp(service)`` (#1268) declares ``ServiceBinding(service,
     "user")`` on each MCP tool it wraps, so ``sandbox_tool()`` and
     ``unity_gateway_mcp("system.ai.sandbox")`` share one binding.
@@ -226,6 +230,7 @@ class ServiceBinding:
 
     service: str
     auth: str = "user"
+    kind: str = "mcp_service"
 
     def __post_init__(self) -> None:
         parts = self.service.split(".")
@@ -236,6 +241,10 @@ class ServiceBinding:
             )
         if self.auth not in ("user", "app"):
             raise ValueError(f"ServiceBinding auth must be 'user' or 'app', got {self.auth!r}")
+        if self.kind not in ("function", "mcp_service"):
+            raise ValueError(
+                f"ServiceBinding kind must be 'function' or 'mcp_service', got {self.kind!r}"
+            )
 
 
 def bind_service(fn: Any, binding: ServiceBinding) -> Any:

@@ -495,14 +495,16 @@ class TestUcToolBinding:
     def test_declares_a_user_binding_by_default(self):
         tool = uc_tool("main.tools.classify_intent")
 
-        assert tool._apx_service_bindings == [ServiceBinding("main.tools.classify_intent", "user")]
+        assert tool._apx_service_bindings == [
+            ServiceBinding("main.tools.classify_intent", "user", kind="function")]
         # The declared auth matches the runtime identity (never silently app).
         assert infer_operation_authorization(tool).execution_identity == "user"
 
     def test_explicit_app_auth_binds_and_runs_as_app(self):
         tool = uc_tool("main.tools.classify_intent", auth="app")
 
-        assert tool._apx_service_bindings == [ServiceBinding("main.tools.classify_intent", "app")]
+        assert tool._apx_service_bindings == [
+            ServiceBinding("main.tools.classify_intent", "app", kind="function")]
         assert infer_operation_authorization(tool).execution_identity == "service"
 
     @pytest.mark.parametrize("object_name", ["two.parts", "a.b.c.d", "a..b", ""])
