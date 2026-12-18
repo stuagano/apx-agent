@@ -114,8 +114,8 @@ from ._genie_scorers import genie_scorers
 # Databricks Sandbox tool factory
 from .sandbox import sandbox_tool
 
-# Unity Gateway MCP services (system.ai.*)
-from ._unity_gateway_mcp import unity_gateway_mcp, unity_gateway_mcp_url
+# Unity Gateway MCP services (system.ai.* and custom UC services)
+from ._unity_gateway_mcp import gateway_mcp, unity_gateway_mcp, unity_gateway_mcp_url
 
 # Unity Catalog tool factories
 from .catalog import (
@@ -124,6 +124,7 @@ from .catalog import (
     schema_tool,
     uc_function_tool,
     uc_function_toolkit,
+    uc_tool,
 )
 from .uc_comment import uc_comment_tool
 from .workspace_graph import workspace_graph_tools
@@ -580,12 +581,14 @@ __all__ = [
     "sandbox_tool",
     "unity_gateway_mcp",
     "unity_gateway_mcp_url",
+    "gateway_mcp",
     "catalog_tool",
     "lineage_tool",
     "workspace_graph_tools",
     "schema_tool",
     "uc_function_tool",
     "uc_function_toolkit",
+    "uc_tool",
     "uc_comment_tool",
     "vector_search_tool",
     "sql_tool",

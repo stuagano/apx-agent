@@ -17,6 +17,22 @@ All notable changes to apx-agent. Format loosely follows
   a failure warns and never breaks the sandbox lifecycle — with
   `--strict-registry` to make one fail the command and `--no-registry` to
   skip the write entirely. See `docs/running/sandbox-host.md`.
+- **`ServiceBinding` accepts any three-part Unity Catalog name, with new
+  `uc_tool` and `gateway_mcp` binding helpers (#1432).** `ServiceBinding`
+  validation widened from `system.ai.*` to any valid `catalog.schema.service`
+  name, so custom Unity Catalog MCP services and UC tool objects can be
+  declared and collected like built-in services; malformed names are still
+  rejected. `uc_tool(name)` binds a UC function or a tool published to UC by
+  its three-part name — resolving and executing through `uc_function_tool` —
+  and declares the matching `ServiceBinding`. `gateway_mcp(name)` wraps any
+  Unity Catalog MCP service's tools, built-in or custom, through the same
+  path as `unity_gateway_mcp`. Both default to on-behalf-of (caller) auth and
+  never fall back to the App identity silently: `uc_tool` and
+  `uc_function_tool` run as the App service principal only with an explicit
+  `auth="app"`, and the declared binding auth always matches the runtime
+  identity. Existing `system.ai.*` bindings, including `sandbox_tool()` and
+  `unity_gateway_mcp`, behave as before. See `docs/tools/overview.md` and
+  `docs/tools/mcp.md`.
 - **The `agent_registry` table is now a runtime routing ledger (#1436).** New
   nullable columns record where an agent runs (`runtime_target`:
   `app`/`sandbox`/`model-serving`), its lifecycle `stage`

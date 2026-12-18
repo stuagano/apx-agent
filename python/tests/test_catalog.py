@@ -8,7 +8,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from apx_agent.catalog import catalog_tool, lineage_tool, schema_tool, uc_function_tool
+from apx_agent import ServiceBinding
+from apx_agent.catalog import catalog_tool, lineage_tool, schema_tool, uc_function_tool, uc_tool
+from apx_agent._apps_authorization import infer_operation_authorization
 from apx_agent._inspection import _inspect_tool_fn
 
 
@@ -464,6 +466,73 @@ class TestUcFunctionToolFactory:
         tool = uc_function_tool("main.tools.fn")
         result = await tool(params={}, ws=ws)
         assert result == [{"a": "1"}, {"a": "2"}]
+
+
+# ---------------------------------------------------------------------------
+# uc_function_tool auth (#1432): OBO by default, app only when explicit
+# ---------------------------------------------------------------------------
+
+
+class TestUcFunctionToolAuth:
+    def test_defaults_to_caller_auth(self):
+        assert infer_operation_authorization(uc_function_tool("main.tools.fn")).execution_identity == "user"
+
+    def test_explicit_app_auth_runs_as_the_app(self):
+        assert infer_operation_authorization(
+            uc_function_tool("main.tools.fn", auth="app")).execution_identity == "service"
+
+    def test_rejects_unknown_auth(self):
+        with pytest.raises(ValueError, match="auth"):
+            uc_function_tool("main.tools.fn", auth="sp")
+
+
+# ---------------------------------------------------------------------------
+# uc_tool — bind a UC tool object by its three-part name (#1432)
+# ---------------------------------------------------------------------------
+
+
+class TestUcToolBinding:
+    def test_declares_a_user_binding_by_default(self):
+        tool = uc_tool("main.tools.classify_intent")
+
+        assert tool._apx_service_bindings == [ServiceBinding("main.tools.classify_intent", "user")]
+        # The declared auth matches the runtime identity (never silently app).
+        assert infer_operation_authorization(tool).execution_identity == "user"
+
+    def test_explicit_app_auth_binds_and_runs_as_app(self):
+        tool = uc_tool("main.tools.classify_intent", auth="app")
+
+        assert tool._apx_service_bindings == [ServiceBinding("main.tools.classify_intent", "app")]
+        assert infer_operation_authorization(tool).execution_identity == "service"
+
+    @pytest.mark.parametrize("object_name", ["two.parts", "a.b.c.d", "a..b", ""])
+    def test_rejects_malformed_uc_names(self, object_name):
+        with pytest.raises(ValueError, match="catalog.schema"):
+            uc_tool(object_name)
+
+    def test_rejects_unknown_auth(self):
+        with pytest.raises(ValueError, match="auth"):
+            uc_tool("main.tools.fn", auth="sp")
+
+    def test_resolves_the_tool_like_uc_function_tool(self):
+        tool = uc_tool("main.tools.classify_intent", name="classify")
+
+        assert tool.__name__ == "classify"
+        assert inspect.iscoroutinefunction(tool)
+
+    @pytest.mark.asyncio
+    async def test_executes_through_uc_function_tool(self, monkeypatch):
+        from apx_agent import catalog as cat_module
+
+        ws = MagicMock()
+        ws.functions.get.return_value = _make_func_info([("text", "STRING", 0)])
+        run_sql = MagicMock(return_value=[{"result": "billing"}])
+        monkeypatch.setattr(cat_module, "run_sql", run_sql)
+        tool = uc_tool("main.tools.classify_intent")
+
+        assert await tool(params={"text": "hello"}, ws=ws) == "billing"
+        run_sql.assert_called_once_with(
+            ws, "SELECT main.tools.classify_intent('hello')", warehouse_id=None)
 
 
 # ---------------------------------------------------------------------------

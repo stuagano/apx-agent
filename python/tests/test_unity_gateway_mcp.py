@@ -19,6 +19,7 @@ from apx_agent import (
     Agent,
     ServiceBinding,
     collect_service_bindings,
+    gateway_mcp,
     mcp_tool,
     sandbox_tool,
     unity_gateway_mcp,
@@ -94,10 +95,29 @@ def test_sandbox_mcp_shares_sandbox_tools_binding_without_a_name_clash():
     assert [t.__name__ for t in tools] == ["run_in_sandbox", "sandbox_run_in_sandbox"]
 
 
-@pytest.mark.parametrize(("service", "tools"), [("main.tools.mine", ["x"]), ("system.ai.dbsql", [])])
-def test_factory_rejects_non_system_services_and_empty_tool_lists(service, tools):
+def test_factory_rejects_empty_tool_lists():
     with pytest.raises(ValueError):
-        unity_gateway_mcp(service, tools=tools)
+        unity_gateway_mcp("system.ai.dbsql", tools=[])
+
+
+def test_custom_uc_mcp_service_compiles_to_a_user_binding():
+    """#1432: a custom three-part UC MCP service binds like a system.ai.* service."""
+    tools = unity_gateway_mcp("main.tools.mine", tools=["run"])
+
+    assert [t.__name__ for t in tools] == ["mine_run"]
+    assert collect_service_bindings(Agent(tools=tools)) == [ServiceBinding("main.tools.mine", "user")]
+    plan = compile_authorization_plan(Agent(tools=tools), model="")
+    assert "ai-gateway" in plan.user_api_scopes
+
+
+def test_gateway_mcp_binds_any_uc_mcp_service_by_name():
+    """gateway_mcp (#1432) is unity_gateway_mcp for built-in and custom services alike, OBO-only."""
+    for name in ("main.tools.mine", "system.ai.web_search"):
+        tools = gateway_mcp(name, tools=["run"])
+
+        assert [t.__name__ for t in tools] == [f"{name.rsplit('.', 1)[1]}_run"]
+        assert collect_service_bindings(Agent(tools=tools)) == [ServiceBinding(name, "user")]
+        assert infer_operation_authorization(tools[0]).execution_identity == "user"
 
 
 def test_discovery_lists_tools_with_the_default_client(monkeypatch):
@@ -265,6 +285,19 @@ def test_doctor_fails_when_the_service_does_not_exist(service, beta, exc):
     assert check.fix is not None and "Check the service name" in check.fix
     assert "Grant" not in check.fix
     assert (ug.ENABLE_ENHANCED_UG in check.fix) is beta
+
+
+def test_doctor_does_not_crash_on_a_custom_uc_binding():
+    """#1432: a non-system.ai binding is looked up like any MCP service and reports, never raises."""
+    ws = MagicMock()
+    ws.api_client.do.side_effect = DatabricksError("Resource not found", error_code="NOT_FOUND")
+
+    check = check_service_binding(ServiceBinding("main.tools.mine"), ws)
+
+    assert check.status is Status.FAIL
+    assert "does not exist" in check.detail
+    ws.api_client.do.assert_called_once_with(
+        "GET", "/api/2.1/unity-catalog/mcp-services/main.tools.mine")
 
 
 def test_doctor_warns_when_the_service_is_not_readable():

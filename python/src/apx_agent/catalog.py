@@ -10,7 +10,7 @@ import logging
 import math
 import os
 import re
-from typing import Any
+from typing import Any, Literal
 
 from databricks.sdk.errors.base import DatabricksError
 
@@ -259,6 +259,7 @@ def schema_tool(
 def uc_function_tool(
     function_name: str,
     *,
+    auth: Literal["user", "app"] = "user",
     name: str | None = None,
     description: str | None = None,
     ws: Any | None = None,
@@ -290,6 +291,10 @@ def uc_function_tool(
 
     Args:
         function_name: Fully qualified UC function name (``catalog.schema.function``).
+        auth:          ``"user"`` (default) runs as the calling user (OBO), so
+                       the caller's UC grants apply. ``"app"`` runs as the App
+                       service principal; it is never used unless explicitly
+                       requested.
         name:          Tool name shown to the LLM. Defaults to the short function name.
         description:   Tool description override. When omitted and ``ws`` is set,
                        falls back to the UC function's ``comment``.
@@ -298,7 +303,10 @@ def uc_function_tool(
                        the default description. Without ``ws``, the generic
                        fallback description is used.
     """
-    from ._defaults import UserClientDependency
+    if auth not in ("user", "app"):
+        raise ValueError("uc_function_tool() auth must be 'user' or 'app'")
+
+    from ._defaults import ClientDependency, UserClientDependency
 
     _short_name = function_name.rsplit(".", 1)[-1]
     _tool_name = name or _short_name
@@ -344,8 +352,7 @@ def uc_function_tool(
         ),
     )
 
-    async def _call_uc_function(params: dict[str, Any], ws: UserClientDependency) -> Any:  # type: ignore[valid-type]
-        """Placeholder doc — overwritten below."""
+    async def _execute(params: dict[str, Any], ws: Any) -> Any:
         # Fetch and cache function definition on first call
         if not _cache:
             try:
@@ -405,6 +412,17 @@ def uc_function_tool(
             return next(iter(rows[0].values()))
         return rows
 
+    if auth == "user":
+        async def _call_uc_function(params: dict[str, Any], ws: UserClientDependency) -> Any:  # type: ignore[valid-type]
+            """Placeholder doc — overwritten below."""
+            return await _execute(params, ws)
+    else:
+        async def _call_uc_function(  # type: ignore[misc]
+            params: dict[str, Any], ws: ClientDependency,  # type: ignore[valid-type]
+        ) -> Any:
+            """Placeholder doc — overwritten below."""
+            return await _execute(params, ws)
+
     # Declare the UC function as a Mosaic AI resource so the compile path can
     # auto-derive ``resources=[DatabricksFunction(...)]`` at log time.
     from ._resources import ResourceSpec
@@ -414,6 +432,49 @@ def uc_function_tool(
         name=_tool_name,
         description=_initial_desc,
         resources=[ResourceSpec("uc_function", function_name)],
+    )
+
+
+def uc_tool(
+    object_name: str,
+    *,
+    auth: Literal["user", "app"] = "user",
+    name: str | None = None,
+    description: str | None = None,
+    ws: Any | None = None,
+) -> Any:
+    """Bind a Unity Catalog tool object by its three-part name (#1432).
+
+    ``object_name`` is a UC function or a tool published to UC with
+    ``publish_tools_to_uc`` — both are UC functions, resolved and executed
+    through :func:`uc_function_tool`. On top of that, ``uc_tool`` declares a
+    ``ServiceBinding(object_name, auth)`` on the tool, so the agent's declared
+    bindings name every governed object it calls.
+
+    Runs as the calling user (OBO) by default, so the caller's UC grants apply;
+    pass ``auth="app"`` explicitly to run as the App service principal. The
+    declared binding auth always matches the runtime identity.
+
+    Args:
+        object_name: Three-part UC object name (``catalog.schema.object``).
+        auth:        ``"user"`` (default, OBO) or ``"app"`` (App service
+                     principal, only when explicitly requested).
+        name:        Tool name shown to the LLM. Defaults to the short object name.
+        description: Tool description override (see :func:`uc_function_tool`).
+        ws:          Optional workspace client for a factory-time comment lookup.
+
+    Example::
+
+        from apx_agent import Agent, uc_tool
+
+        agent = Agent(tools=[uc_tool("main.tools.classify_intent")])
+    """
+    from ._resources import ServiceBinding, bind_service
+
+    binding = ServiceBinding(object_name, auth)  # validates catalog.schema.object
+    return bind_service(
+        uc_function_tool(object_name, auth=auth, name=name, description=description, ws=ws),
+        binding,
     )
 
 

@@ -122,8 +122,23 @@ def test_factory_rejects_bad_arguments(kwargs):
         sandbox_tool(**kwargs)
 
 
-@pytest.mark.parametrize("args", [("main.ai.sandbox", "user"), ("system.ai.sandbox", "obo")])
-def test_service_binding_rejects_non_system_services_and_unknown_auth(args):
+@pytest.mark.parametrize("service", [
+    "system.ai.sandbox",  # Databricks-provided Unity Gateway MCP service
+    "main.tools.mine",    # custom UC service / tool object (#1432)
+])
+def test_service_binding_accepts_three_part_uc_names(service):
+    assert ServiceBinding(service).service == service
+    assert ServiceBinding(service).auth == "user"  # OBO by default, never app silently
+
+
+@pytest.mark.parametrize("args", [
+    ("ai.sandbox", "user"),          # two parts
+    ("a.b.c.d", "user"),             # four parts
+    ("system..sandbox", "user"),     # empty part
+    ("", "user"),                    # empty name
+    ("system.ai.sandbox", "obo"),    # unknown auth
+])
+def test_service_binding_rejects_malformed_names_and_unknown_auth(args):
     with pytest.raises(ValueError):
         ServiceBinding(*args)
 

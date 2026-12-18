@@ -131,8 +131,9 @@ These are pre-built tools for the Databricks platform. Each factory returns a re
 
 | Factory | What it does | Resource declared |
 |---------|--------------|-------------------|
-| `uc_function_tool(name)` | Execute a registered UC function with a `params` dictionary. UC types guide SQL literal conversion. | `DatabricksFunction` |
+| `uc_function_tool(name, auth="user")` | Execute a registered UC function with a `params` dictionary. UC types guide SQL literal conversion. Runs as the calling user (OBO) by default; `auth="app"` runs as the App service principal. | `DatabricksFunction` |
 | `uc_function_toolkit(schema)` | All agent-facing functions in a UC schema as tools | `DatabricksFunction` (×N) |
+| `uc_tool(name, auth="user")` | Bind a UC function or published tool object by its three-part UC name; resolves like `uc_function_tool` and declares a `ServiceBinding(name, auth)` so the binding names every governed object the agent calls. OBO by default; app identity only when explicitly requested. | `DatabricksFunction`, `ServiceBinding(name, auth)` |
 | `genie_tool(space_id)` | Ask a natural-language question to a Genie space; follow-ups in one session continue the same conversation | `DatabricksGenieSpace` |
 | `genie_agent_tool(space_id, volumes=[...])` | Ask a Genie Agent in Agent mode; streams reasoning and SQL as trace progress and returns the cited report (`structured=True` for a dict). With attached UC volumes it also answers from files and cites their pages (Public Preview) | `DatabricksGenieSpace`, `genie` user scope; `uc_securable` `VOLUME` / `READ_VOLUME` per declared volume |
 | `genie_one_tool()` | Ask Genie One (workspace-wide Genie) via its managed MCP; asks and polls in one call, as the calling user, and returns the finished answer or a deep link after `wait_s` | `genie` user scope |
@@ -499,6 +500,21 @@ agent = Agent(
 ```
 
 Use `include=[...]` and `exclude=[...]` to bound the surface when a schema mixes agent-facing tools with internal helpers.
+
+### Binding UC tool objects by name — `uc_tool`
+
+`uc_tool(name)` binds any governed Unity Catalog tool object — a UC function, or a tool published to UC with `publish_tools_to_uc` — by its three-part name. It resolves and executes exactly like `uc_function_tool`, and additionally declares a `ServiceBinding(name, auth)` so `collect_service_bindings(agent)` names every governed object the agent calls:
+
+```python
+from apx_agent import Agent, uc_tool
+
+agent = Agent(tools=[
+    uc_tool("main.tools.classify_intent"),        # UC function
+    uc_tool("main.agents.lookup_customer"),       # tool published to UC
+])
+```
+
+Bindings default to caller auth (`auth="user"`, on-behalf-of): the call runs as the calling user and the user's UC grants apply. App identity is used only when explicitly requested (`auth="app"`), and the declared binding auth always matches the runtime identity — there is no silent fallback. The same `auth="user" / "app"` choice is available on `uc_function_tool` itself. `ServiceBinding` accepts any valid three-part `catalog.schema.object` name — built-in `system.ai.*` services, custom UC MCP services, and UC tool objects alike — and rejects malformed names.
 
 ---
 
