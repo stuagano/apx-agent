@@ -68,7 +68,7 @@ from ._stream import (
     is_control_flow_message,
     note_namespace,
     streams_live,
-    update_event,
+    turn_event,
 )
 
 if TYPE_CHECKING:
@@ -622,6 +622,24 @@ def _approval_required_chunk(payload: Any, thread_id: str | None) -> Any:
             id=f"appr-{uuid.uuid4().hex[:8]}",
         ),
         custom_outputs={"approval_required": payload},
+    )
+
+
+def _step_started_chunk(payload: dict[str, Any]) -> Any:
+    """A ChatAgentChunk announcing that a sequential step began (#1468).
+
+    Empty delta — no client-visible text — with the event under
+    ``custom_outputs["step_started"]``, mirroring ``_approval_required_chunk``.
+    """
+    from mlflow.types.agent import ChatAgentChunk, ChatAgentMessage
+
+    return ChatAgentChunk(
+        delta=ChatAgentMessage(
+            role="assistant",
+            content="",
+            id=f"step-{uuid.uuid4().hex[:8]}",
+        ),
+        custom_outputs={"step_started": payload},
     )
 
 
@@ -1240,10 +1258,16 @@ def chat_agent_for(
                     subgraphs = streams_live(self._agent)
                     echoes: list[tuple[str, ...]] = []
                     for item in graph.stream(
-                        stream_input, stream_mode="updates", subgraphs=subgraphs,
+                        stream_input, stream_mode=["updates", "custom"], subgraphs=subgraphs,
                         **({"config": lg_config} if lg_config else {}),
                     ):
-                        namespace, chunk = update_event(item, subgraphs)
+                        namespace, mode, chunk = turn_event(item, subgraphs)
+                        if mode == "custom":
+                            # Per-step agent-start events (#1468): an empty
+                            # delta carrying the event in custom_outputs.
+                            if isinstance(chunk, dict):
+                                yield _step_started_chunk(chunk)
+                            continue
                         if not isinstance(chunk, dict):
                             continue
                         note_namespace(echoes, namespace)

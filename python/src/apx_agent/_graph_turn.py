@@ -48,6 +48,7 @@ def run_graph_turn(
     resume: Any | None = None,
     read_interrupt: Callable[[Any, dict[str, Any] | None], Any | None],
     emit_message: Callable[[Any], None] | None = None,
+    emit_event: Callable[[Any], None] | None = None,
     invocation_id: str | None = None,
     recovery: bool = False,
     domain_input: dict[str, Any] | None = None,
@@ -157,7 +158,7 @@ def run_graph_turn(
             # values close the turn — subgraphs echo their own values channels.
             subgraphs = streams_live(agent)
             for item in graph.stream(
-                graph_input, stream_mode=["messages", "values"], subgraphs=subgraphs,
+                graph_input, stream_mode=["messages", "values", "custom"], subgraphs=subgraphs,
                 **({"config": config} if config else {}), **_graph_context(agent),
             ):
                 namespace, mode, value = turn_event(item, subgraphs)
@@ -165,6 +166,11 @@ def run_graph_turn(
                     message = value[0]
                     if not is_control_flow_message(message):
                         emit_message(message)
+                elif mode == "custom":
+                    # Per-step agent-start events (#1468); dropped when the
+                    # caller passes no emit_event.
+                    if emit_event is not None:
+                        emit_event(value)
                 elif mode == "values" and not namespace:
                     result = value
             if result is None:
