@@ -1454,6 +1454,13 @@ handoff graph) describes the current graph and how wrappers should adapt.
   `apx-agent doctor` adds an `App Space role` row, which warns when the space
   can't be read. See `docs/design/a2a-trust-model.md`.
 
+- **Test-only: the step-start-event tests no longer fail the
+  `no-getattr-literal` hook (#1481).** The `run_graph_turn` assertion read
+  emitted message contents via `getattr(m, "content", ...)`, which the
+  pre-commit hook bans; it now uses `m.content` with `isinstance` narrowing
+  and keeps the truthiness filter that drops the empty-string chunks the
+  streamed path emits. No source or behavior change.
+
 ## [0.7.3] — 2026-11-08
 
 Headline: declared agent memory does real work (context-window trim,
