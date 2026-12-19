@@ -23,6 +23,11 @@ handoff graph) describes the current graph and how wrappers should adapt.
   are unchanged. Set `APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1` to restore the
   previous silent behavior for one release; see
   `docs/design/tool-registry-source-of-truth.md` for the migration.
+- **`APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1` also silences the CLI notice
+  (#1492).** With the flag set, the registry step of `apx-agent uc publish`
+  no longer prints the standalone-write deprecation notice — matching the
+  library warning the flag already suppresses — while the standalone write
+  still happens this release. Without the flag the notice still prints.
 - **Every handoff member runs through a member-node wrapper (#1460).** In the
   compiled graph, the start member's node used to be its compiled ReAct
   runnable directly; now every member, the start member included, is a private
