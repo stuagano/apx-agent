@@ -43,6 +43,7 @@ from ._apx_models import (
     TopologyDigestRelationship,
     TopologyDigestResponse,
 )
+from ._coerce import _coerce_int
 from ._defaults import Dependencies
 from ._models import (
     FLOW_GRAPH_FULL_GRAPH_ENDPOINT,
@@ -219,15 +220,6 @@ def _classify_sub_agent(raw: str) -> _SubAgentRef:
         return _SubAgentRef(display_name=raw, kind="unresolved")
     # Bare endpoint name
     return _SubAgentRef(display_name=raw, kind="endpoint")
-
-
-def _coerce_int(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 # ---------------------------------------------------------------------------

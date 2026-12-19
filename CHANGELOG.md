@@ -1506,6 +1506,13 @@ handoff graph) describes the current graph and how wrappers should adapt.
   and keeps the truthiness filter that drops the empty-string chunks the
   streamed path emits. No source or behavior change.
 
+### Changed
+
+- **One `_coerce_int` helper (#1497).** The identical integer-coercion helper
+  copied into `_eval_chain.py`, `_topology.py` and `_trace_export.py` now lives
+  once in a private `_coerce.py` that all three import. No behavior or public
+  API change.
+
 ### Added
 
 - **Unity Gateway-first tracing, linked to MLflow span trees (#1483).**

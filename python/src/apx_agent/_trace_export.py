@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ._coerce import _coerce_int
 from ._data_governance import apply_default_agent_tags
 from ._sql import run_sql
 
@@ -157,15 +158,6 @@ def _root_span(spans: list[Any]) -> Any:
         if not parent:
             return span
     return spans[0]
-
-
-def _coerce_int(value: Any) -> int | None:
-    if value is None or value == "":
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _coerce_bool(value: Any) -> bool | None:
