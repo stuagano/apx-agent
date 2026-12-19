@@ -2,55 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
-from ._ui_edit import _find_deploy_root
+# The .env helpers live beside _find_deploy_root in _ui_edit, which
+# _find_env_path walks up from; re-exported here for _dev and _ui_probe.
+from ._ui_edit import _find_env_path, _read_env_file, _write_env_file
 from ._ui_nav import _apx_nav_css, _apx_nav_html, _deploy_overlay_html
 from ._ui_theme import apx_theme_style
-
-
-def _find_env_path() -> "Path | None":
-    """Return the .env file in the project root (creates it if absent)."""
-    root = _find_deploy_root()
-    if root is None:
-        return None
-    return root / ".env"
-
-
-def _read_env_file(path: "Path") -> "dict[str, str]":
-    """Parse a .env file into a dict, ignoring comments and blank lines."""
-    result: dict[str, str] = {}
-    if not path.exists():
-        return result
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" in line:
-            k, _, v = line.partition("=")
-            result[k.strip()] = v.strip()
-    return result
-
-
-def _write_env_file(path: "Path", updates: "dict[str, str]") -> None:
-    """Merge updates into an existing .env file, preserving comments and other vars."""
-    lines: list[str] = []
-    written: set[str] = set()
-    if path.exists():
-        for line in path.read_text().splitlines():
-            stripped = line.strip()
-            if stripped and not stripped.startswith("#") and "=" in stripped:
-                key = stripped.partition("=")[0].strip()
-                if key in updates:
-                    lines.append(f"{key}={updates[key]}")
-                    written.add(key)
-                    continue
-            lines.append(line)
-    for k, v in updates.items():
-        if k not in written:
-            lines.append(f"{k}={v}")
-    path.write_text("\n".join(lines) + "\n")
 
 
 def _render_setup_ui(current: "dict[str, str]", embed: bool = False) -> str:
