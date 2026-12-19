@@ -1517,6 +1517,12 @@ handoff graph) describes the current graph and how wrappers should adapt.
   copied into `_eval_chain.py`, `_topology.py` and `_trace_export.py` now lives
   once in a private `_coerce.py` that all three import. No behavior or public
   API change.
+- **The nested-timeout escalation test is event-ordered (#1502).**
+  `test_timeout_and_nested_failure_stop_outer_siblings` parked the slow step on
+  a fixed 10s sleep inside a 1s wall-clock guard, so a loaded `pytest -n auto`
+  runner could starve the loop past the guard and fail a healthy run. The step
+  now parks on an event only the step deadline can end, and the guard widens to
+  10s. Test-only; no production behavior change.
 
 ### Added
 
