@@ -61,6 +61,13 @@ All notable changes to apx-agent. Format loosely follows
   previous step's output contract, so routing can select the next agent by
   output contract type. Agents that declare no contracts behave exactly as
   before.
+- **HandoffAgent transfers end the member's turn (#1449).** New
+  `transfer_ends_turn=True` (the default) builds the compiled
+  `transfer_to_<name>` tools with `return_direct`, so a member's tool loop
+  stops as soon as it calls a transfer — no further model or tool calls, and
+  a later self-tool call can no longer hide the transfer from routing, losing
+  the handoff. `transfer_ends_turn=False` keeps the previous behavior.
+  `LoopAgent`'s `finish_loop` sentinel is unchanged.
 - **`apx-agent tools list` discovers governed tools in one place (#1431).**
   The read-only command extends `uc tools` (Unity Catalog functions only) to
   every kind the Tool Registry governs through Unity Gateway: Unity Catalog
