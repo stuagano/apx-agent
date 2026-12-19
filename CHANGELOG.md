@@ -6,6 +6,21 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Structured per-request context that tools can read (#1454).** A caller
+  attaches app-defined data to a turn as `custom_inputs["request_context"]`
+  (a top-level `request_context` key in the durable host's native input,
+  resent on approval resumes) — a dedicated request field, never the user
+  message. Tools read it through `Dependencies.RequestContext`: a read-only
+  mapping injected at call time and excluded from the tool schema. It rides
+  the per-turn compile context, so every member of a composite agent sees it
+  after handoffs, concurrent requests stay isolated, and it never appears in
+  model input, streamed output, or stored conversation history. It is app
+  data, not identity: identity resolution never reads it, and the keys
+  identity consumes (`user_token`, `workspace_host`, `user_id`, `user_email`,
+  plus the agent's `query_identity` claim field) are refused with
+  `ValueError` before the turn runs. Direct `/tools/<name>` routes and turns
+  that send no context resolve an empty mapping. Documented in
+  `docs/tools/custom-tools.md` with a runnable `examples/request-context/`.
 - **Name-based agent resolution and stale-row cleanup for the agent registry
   (#1439).** `remote_agent_tool(agent="name")` and `spawn_sub_agent` resolve a
   registered agent name to its current endpoint from the `agent_registry`

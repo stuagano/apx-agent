@@ -19,6 +19,7 @@ from ._agents import BaseAgent, GraphAgent, LlmAgent
 from ._audit import CONVERSATION_HEADER, valid_conversation_id
 from ._compile import compile_to_langgraph
 from ._graph_turn import run_graph_turn
+from ._request_context import REQUEST_CONTEXT_KEY, extract_request_context
 from ._mlflow_tracing import set_active_conversation
 from ._platform_tools import ClientFor, platform_tool_leaves
 
@@ -385,6 +386,13 @@ def compile_durable_handlers(
                 value = {k: v for k, v in value.items() if k != tenant_cfg.tenant_field}
                 tenant = open_tenant_session(tenant_cfg, tenant_id, host=service_ws.config.host)
                 thread_user = tenant_principal(thread_user, tenant_id)
+        # #1454: the request context is request-scoped app data, not native
+        # input — popped before validation, validated, and re-derived on every
+        # call (a resume resends it), never read back from the checkpoint.
+        request_context = None
+        if isinstance(value, dict) and REQUEST_CONTEXT_KEY in value:
+            request_context = extract_request_context(value, agent=agent)
+            value = {k: v for k, v in value.items() if k != REQUEST_CONTEXT_KEY}
         validated = _validate_native_input(value, agent, checkpointed=checkpointer is not None,
                                            recovery=recovery, session_id=context.session_id)
         messages = validated["messages"]
@@ -411,6 +419,7 @@ def compile_durable_handlers(
 
         graph = compile_to_langgraph(
             agent, ws=user_ws, service_ws=service_ws, model=model, headers=headers,
+            request_context=request_context,
             **({"checkpointer": checkpointer} if checkpointer is not None else {}),
             platform_tools=platform, **({"tenant": tenant} if tenant is not None else {}),
         )

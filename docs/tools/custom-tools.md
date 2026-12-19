@@ -103,6 +103,7 @@ Available injected types:
 | `Dependencies.Principal` | Current user's username string, or `None` in local dev |
 | `Dependencies.Progress` | Callable to emit a progress marker into the trace |
 | `Dependencies.Request` | Raw FastAPI `Request` object |
+| `Dependencies.RequestContext` | Read-only mapping of the turn's caller-attached request context (app data, never identity) |
 | `Dependencies.State` | Dict-like state shared by tools and composition steps in this invocation |
 
 `Dependencies.Workspace` is the most common choice — it passes the calling user's identity through to UC, SQL warehouses, and Genie spaces.
@@ -174,6 +175,53 @@ pipeline = SequentialAgent([
     Agent(tools=[load_account_notes]),
 ])
 ```
+
+### Per-request context — `Dependencies.RequestContext`
+
+A caller can attach app-defined structured data to a turn — filters, ids,
+display settings — without putting it in the user message, and tools read it
+through `Dependencies.RequestContext`:
+
+```python
+from apx_agent import Dependencies, tool
+
+@tool
+def search_orders(query: str, context: Dependencies.RequestContext) -> list[dict]:
+    """Search orders, honoring the caller's display settings."""
+    limit = int(context.get("display_limit", 10))
+    return run_search(query, region=context.get("region"), limit=limit)
+```
+
+Callers attach the context as a dedicated request field, never in a message:
+
+- **ChatAgent** (`/invocations`, local `agents run`, Model Serving, Apps) and
+  **ResponsesAgent**: `custom_inputs={"request_context": {"region": "emea", "display_limit": 5}}`.
+- **Durable host**: a top-level `request_context` key in the native input
+  `value`, alongside `messages`. On an approval resume the caller resends it
+  with the `resume` decision; each call re-derives it (never restored from
+  the checkpoint), exactly like the per-request identity.
+- **Direct `/tools/<name>` routes and MCP dispatch**: no turn context exists,
+  so tools resolve an empty mapping.
+
+Guarantees:
+
+- The value rides the per-turn compile context, so **every member of a
+  composite agent** — `HandoffAgent` members after a transfer, sequence and
+  router steps, `GraphAgent` tools — sees the same read-only mapping.
+- It **never appears in model input, streamed output, or stored conversation
+  history**; it reaches tools only as an injected parameter.
+- Concurrent requests are isolated: each turn compiles its own context.
+- It is **app data, not identity**. Identity resolution never reads it, and
+  the keys identity consumes (`user_token`, `workspace_host`, `user_id`,
+  `user_email`, plus the agent's `query_identity` claim field) are refused
+  with `ValueError` before the turn runs. Tools must never treat the values
+  as an identity or authorization source.
+
+Not carried: A2A turns (the A2A wire has no `request_context` field) and the
+`executor="openai-compat"` path, which resolves no `Dependencies.*` at all.
+Turns that send no request context behave exactly as before — tools see `{}`.
+
+See `python/examples/request-context/` for a runnable example.
 
 For agent-to-agent handoffs, set `output_key` on the producing agent and
 reference that key in the downstream agent's instructions:

@@ -71,6 +71,7 @@ from ._audit import (
 from ._chat_agent import _pending_interrupt, _resume_decision
 from ._compaction import SUMMARY_PREFIX, maybe_compact_history
 from ._compile import _build_chat_databricks, compile_to_langgraph
+from ._request_context import extract_request_context
 from ._conversation import (
     CompactionData,
     ConversationItem,
@@ -1214,6 +1215,9 @@ def compile_to_responses_agent(
         # refuse) before it scopes the session key.
         tenant_id = _request_tenant_id(_agent, custom_inputs)
         custom_inputs = _scope_session_by_principal(custom_inputs, tenant_id)
+        # #1454: the side-channel request context rides the per-turn compile,
+        # never the input items. Validated before the turn runs.
+        request_context = extract_request_context(custom_inputs, agent=_agent)
         conv = _load_or_create_conversation(_conversation_store, custom_inputs, agent_id=_agent_id)
         conv_id = conv.conversation_id if conv is not None else None
         conv_items = conv.items if conv is not None else []
@@ -1327,6 +1331,8 @@ def compile_to_responses_agent(
                         service_ws=service_ws,
                         model=effective_model,
                         headers=req_headers,
+                        **({"request_context": request_context}
+                           if request_context is not None else {}),
                         **({"tenant": tenant} if tenant is not None else {}),
                         **({"checkpointer": cp} if cp else {}),
                     )
@@ -1426,6 +1432,8 @@ def compile_to_responses_agent(
         # refuse) before it scopes the session key.
         tenant_id = _request_tenant_id(_agent, custom_inputs)
         custom_inputs = _scope_session_by_principal(custom_inputs, tenant_id)
+        # #1454: see invoke — validated once, rides the per-turn compile.
+        request_context = extract_request_context(custom_inputs, agent=_agent)
         conv = _load_or_create_conversation(_conversation_store, custom_inputs, agent_id=_agent_id)
         conv_id = conv.conversation_id if conv is not None else None
         conv_items = conv.items if conv is not None else []
@@ -1538,6 +1546,8 @@ def compile_to_responses_agent(
                     service_ws=service_ws,
                     model=effective_model,
                     headers=req_headers,
+                    **({"request_context": request_context}
+                       if request_context is not None else {}),
                     **({"tenant": tenant} if tenant is not None else {}),
                     **({"checkpointer": cp} if cp else {}),
                 )
