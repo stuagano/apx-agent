@@ -1508,6 +1508,13 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One tool-name `_slug` helper for HTTP and MCP tools (#1511).** The
+  identical tool-name slugifier copied into `http_tools.py` and
+  `mcp_consume.py` now lives once in a private `_tool_slug.py` that takes the
+  empty-slug fallback as a parameter; each caller keeps its own
+  (`http_request` / `mcp_tool`), and `mcp_consume._slug` stays importable
+  with one argument for `_unity_gateway_mcp`. No behavior or public API
+  change.
 - **One `_percentile` helper (#1506).** The identical nearest-rank latency
   percentile helper copied into `_canary_apps.py` and `_eval_sweep.py` now
   lives once in a private `_percentile.py`; both import it, as do the
