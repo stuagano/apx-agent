@@ -22,6 +22,8 @@ from apx_agent._publish import (
     promote_agent_to_prod,
     publish_to_registry,
     register_sandbox_preview,
+    resolve_agent_endpoint,
+    retire_expired_registry_rows,
     retire_sandbox_preview,
     runtime_target_for_endpoint_type,
     touch_sandbox_preview,
@@ -428,8 +430,25 @@ def test_list_treats_an_expired_row_as_retired(monkeypatch: pytest.MonkeyPatch) 
         "apx_agent._sql.run_sql",
         _capture(calls, {f"FROM {_TABLE}": [live, stale, forever]}),
     )
-    rows = list_registry_agents(registry_table=_TABLE, ws=MagicMock())
+    rows = list_registry_agents(registry_table=_TABLE, ws=MagicMock(), include_stale=True)
     assert [row["stage"] for row in rows] == ["preview", "retired", "prod"]
+
+
+def test_list_hides_expired_and_retired_rows_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1439: callers routing to an agent must not see a dead host."""
+    import time
+
+    live = {"agent_id": "a", "name": "n", "stage": "preview", "expires_at": time.time() + 3600.0}
+    expired = {"agent_id": "b", "name": "m", "stage": "preview", "expires_at": 1.0}
+    retired = {"agent_id": "d", "name": "r", "stage": "retired", "expires_at": None}
+    forever = {"agent_id": "c", "name": "p", "stage": "prod", "expires_at": None}
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        _capture(calls, {f"FROM {_TABLE}": [live, expired, retired, forever]}),
+    )
+    rows = list_registry_agents(registry_table=_TABLE, ws=MagicMock())
+    assert [row["name"] for row in rows] == ["n", "p"]
 
 
 # ---------------------------------------------------------------------------
@@ -496,3 +515,169 @@ def test_promote_denies_a_row_owned_by_another_principal(
         )
     # The migration backfill UPDATE runs before the gate; the promote writes do not.
     assert not any(s.startswith("MERGE") or "SET stage = 'retired'" in s for s in calls)
+
+
+# ---------------------------------------------------------------------------
+# Name resolution (#1439)
+# ---------------------------------------------------------------------------
+
+
+def _registry_rows(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[str]:
+    calls: list[str] = []
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls, {f"FROM {_TABLE}": rows}))
+    return calls
+
+
+_PROD_ROW = {
+    "agent_id": "a", "name": "billing", "stage": "prod",
+    "endpoint_url": "https://fake.cloud.databricks.com/apps/billing",
+    "workspace_host": "https://ws.example.com", "updated_at": 100.0,
+    "expires_at": None,
+}
+
+
+def test_resolve_returns_the_current_prod_row_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    _registry_rows(monkeypatch, [dict(_PROD_ROW)])
+    url = resolve_agent_endpoint("billing", registry_table=_TABLE, ws=MagicMock())
+    assert url == _PROD_ROW["endpoint_url"]
+
+
+def test_resolve_can_target_the_preview_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    preview = dict(
+        _PROD_ROW, stage="preview",
+        endpoint_url="https://fake.cloud.databricks.com/preview/billing",
+    )
+    _registry_rows(monkeypatch, [dict(_PROD_ROW), preview])
+    url = resolve_agent_endpoint(
+        "billing", stage="preview", registry_table=_TABLE, ws=MagicMock()
+    )
+    assert url == preview["endpoint_url"]
+
+
+def test_resolve_rejects_an_invalid_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match="stage"):
+        resolve_agent_endpoint("billing", stage="canary", registry_table=_TABLE, ws=MagicMock())
+
+
+def test_resolve_unknown_name_raises_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _registry_rows(monkeypatch, [dict(_PROD_ROW)])
+    with pytest.raises(KeyError, match="no agent named 'ghost'"):
+        resolve_agent_endpoint("ghost", registry_table=_TABLE, ws=MagicMock())
+
+
+def test_resolve_wrong_stage_names_the_agent_and_its_stages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _registry_rows(monkeypatch, [dict(_PROD_ROW)])
+    with pytest.raises(KeyError, match=r"'billing' has no live 'preview' row.*prod"):
+        resolve_agent_endpoint("billing", stage="preview", registry_table=_TABLE, ws=MagicMock())
+
+
+def test_resolve_never_returns_an_expired_or_retired_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    stale_prod = dict(_PROD_ROW, stage="retired")
+    expired_preview = dict(
+        _PROD_ROW, agent_id="b", stage="preview",
+        endpoint_url="https://fake.cloud.databricks.com/preview/billing",
+        expires_at=1.0,
+    )
+    _registry_rows(monkeypatch, [stale_prod, expired_preview])
+    with pytest.raises(KeyError, match="no live 'prod' row"):
+        resolve_agent_endpoint("billing", registry_table=_TABLE, ws=MagicMock())
+    with pytest.raises(KeyError, match="no live 'preview' row"):
+        resolve_agent_endpoint("billing", stage="preview", registry_table=_TABLE, ws=MagicMock())
+
+
+def test_resolve_without_a_routable_url_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    no_url = dict(_PROD_ROW, endpoint_url=None)
+    _registry_rows(monkeypatch, [no_url])
+    with pytest.raises(ValueError, match="'billing'.*no routable endpoint_url"):
+        resolve_agent_endpoint("billing", registry_table=_TABLE, ws=MagicMock())
+
+
+def test_resolve_prefers_the_calling_workspaces_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    local = dict(_PROD_ROW, updated_at=100.0)
+    remote = dict(
+        _PROD_ROW, agent_id="b",
+        endpoint_url="https://fake.cloud.databricks.com/apps/billing-elsewhere",
+        workspace_host="https://elsewhere.example.com", updated_at=200.0,
+    )
+    _registry_rows(monkeypatch, [remote, local])
+    ws = MagicMock()
+    ws.config.host = "https://ws.example.com"
+    url = resolve_agent_endpoint("billing", registry_table=_TABLE, ws=ws)
+    assert url == local["endpoint_url"]
+
+
+def test_resolve_reads_the_table_from_the_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _registry_rows(monkeypatch, [dict(_PROD_ROW)])
+    monkeypatch.setenv("APX_REGISTRY_TABLE", _TABLE)
+    url = resolve_agent_endpoint("billing", ws=MagicMock())
+    assert url == _PROD_ROW["endpoint_url"]
+    assert any(f"FROM {_TABLE}" in c for c in calls)
+
+
+def test_resolve_without_a_table_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APX_REGISTRY_TABLE", raising=False)
+    with pytest.raises(RuntimeError, match="cannot resolve agent 'billing'.*APX_REGISTRY_TABLE"):
+        resolve_agent_endpoint("billing", ws=MagicMock())
+
+
+# ---------------------------------------------------------------------------
+# Expired-row cleanup (#1439)
+# ---------------------------------------------------------------------------
+
+_EXPIRED_ROW = {
+    "agent_id": "b", "name": "demo", "stage": "preview", "expires_at": 500.0,
+}
+
+
+def test_cleanup_is_a_dry_run_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        _capture(calls, {"SELECT agent_id": [dict(_EXPIRED_ROW)]}),
+    )
+    rows = retire_expired_registry_rows(registry_table=_TABLE, ws=MagicMock(), now=1000.0)
+    assert rows == [_EXPIRED_ROW]
+    [select] = calls
+    assert select.startswith(f"SELECT agent_id, name, stage, expires_at FROM {_TABLE}")
+    assert "expires_at <= 1000.0" in select
+    assert "stage != 'retired'" in select  # live rows are never candidates
+
+
+def test_cleanup_apply_marks_expired_rows_retired_and_never_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        _capture(calls, {"SELECT agent_id": [dict(_EXPIRED_ROW)]}),
+    )
+    rows = retire_expired_registry_rows(
+        registry_table=_TABLE, ws=MagicMock(), apply=True, now=1000.0,
+    )
+    assert rows == [_EXPIRED_ROW]
+    update = next(s for s in calls if s.startswith("UPDATE"))
+    assert update.startswith(f"UPDATE {_TABLE} SET stage = 'retired'")
+    assert "expires_at <= 1000.0" in update
+    assert "stage != 'retired'" in update  # already-retired rows stay frozen
+    # Ledger rows are never deleted, in either mode.
+    assert not any("DELETE" in s for s in calls)
+
+
+def test_cleanup_with_nothing_expired_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr("apx_agent._sql.run_sql", _capture(calls))
+    rows = retire_expired_registry_rows(
+        registry_table=_TABLE, ws=MagicMock(), apply=True, now=1000.0,
+    )
+    assert rows == []
+    assert not any(s.startswith("UPDATE") for s in calls)
+
+
+def test_cleanup_on_an_unmigrated_table_finds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "apx_agent._sql.run_sql",
+        MagicMock(side_effect=RuntimeError("[UNRESOLVED_COLUMN] `expires_at`")),
+    )
+    assert retire_expired_registry_rows(registry_table=_TABLE, ws=MagicMock()) == []
