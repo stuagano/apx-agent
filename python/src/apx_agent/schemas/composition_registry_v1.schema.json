@@ -2,8 +2,51 @@
   "$defs": {
     "HandoffSpec": {
       "additionalProperties": false,
-      "description": "A handoff composition: members that may transfer control to each other,\nand the member every conversation starts with.",
+      "description": "A handoff composition: members that may transfer control to each other,\nand the member every conversation starts with.\n\nThe optional fields pass straight to ``HandoffAgent``: ``max_handoffs``,\n``transfer_ends_turn``, the per-member ``handoffs`` allowlist (#1452),\nand the ``model`` / ``description`` settings.",
       "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "handoffs": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Handoffs"
+        },
+        "max_handoffs": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Handoffs"
+        },
         "members": {
           "items": {
             "type": "string"
@@ -12,10 +55,35 @@
           "title": "Members",
           "type": "array"
         },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
         "start": {
           "minLength": 1,
           "title": "Start",
           "type": "string"
+        },
+        "transfer_ends_turn": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transfer Ends Turn"
         }
       },
       "required": [
@@ -119,7 +187,7 @@
     },
     "RegistryEntry": {
       "additionalProperties": false,
-      "description": "One registry entry: an agent leaf, a sequence, or a handoff.\n\nA leaf declares ``prompt`` or ``prompt_file`` (never both) plus optional\n``description``, ``tools``, ``input``/``input_key`` and\n``output``/``output_key``. A composition declares exactly one of\n``sequence`` or ``handoff`` and no leaf fields.",
+      "description": "One registry entry: an agent leaf, a sequence, or a handoff.\n\nA leaf declares ``prompt`` or ``prompt_file`` (never both) plus optional\n``description``, ``tools``, ``input``/``input_key`` and\n``output``/``output_key``. A composition declares exactly one of\n``sequence`` or ``handoff`` and no leaf fields; a sequence step is an\nentry id, or an object carrying that step's contract overrides.",
       "properties": {
         "description": {
           "anyOf": [
@@ -220,7 +288,14 @@
           "anyOf": [
             {
               "items": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/SequenceStep"
+                  }
+                ]
               },
               "minItems": 1,
               "type": "array"
@@ -241,6 +316,68 @@
         }
       },
       "title": "RegistryEntry",
+      "type": "object"
+    },
+    "SequenceStep": {
+      "additionalProperties": false,
+      "description": "One sequence step: an entry id, optionally with per-use contract\noverrides.\n\nDeclared as the id string, or as ``{\"id\": ..., \"input\"/\"input_key\"/\n\"output\"/\"output_key\": ...}`` when this one use needs different contracts\nthan the leaf declaration (e.g. a typed ``output`` for the sequence step\nwhile the same leaf stays untyped as a handoff member). The leaf is\nrebuilt with the overrides for that step; every other reference keeps the\nshared instance.",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonSchemaNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "input_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Key"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonSchemaNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "output_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Key"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "SequenceStep",
       "type": "object"
     },
     "ToolSpec": {
@@ -331,7 +468,7 @@
   "$id": "https://github.com/stuagano/apx-agent/blob/main/python/src/apx_agent/schemas/composition_registry_v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A declarative composition registry (v1).",
+  "description": "A declarative composition registry (v1).\n\n``agents`` declares the entries. ``compositions`` optionally declares\ncompositions whose ids may repeat an agent entry's id \u2014 a sequence named\nlike one of its steps. References resolve to the ``agents`` entry first,\nand a shared-id composition builds under ``<id>#composition``.",
   "properties": {
     "agents": {
       "additionalProperties": {
@@ -339,6 +476,13 @@
       },
       "minProperties": 1,
       "title": "Agents",
+      "type": "object"
+    },
+    "compositions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RegistryEntry"
+      },
+      "title": "Compositions",
       "type": "object"
     },
     "tools": {

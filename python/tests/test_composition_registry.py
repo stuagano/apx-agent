@@ -59,6 +59,12 @@ def _with_agents(*agents: dict[str, Any]) -> dict[str, Any]:
     return _reg(agents=merged)
 
 
+def _with_compositions(compositions: dict[str, Any], *agents: dict[str, Any]) -> dict[str, Any]:
+    registry = _with_agents(*agents)
+    registry["compositions"] = compositions
+    return registry
+
+
 def _error_text(data: Any) -> str:
     with pytest.raises(CompositionRegistryError) as excinfo:
         parse_composition_registry(data)
@@ -498,3 +504,249 @@ async def test_enum_contract_rejects_bad_output(monkeypatch: pytest.MonkeyPatch)
     graph = compile_to_langgraph(built["pipeline"], ws=None, model="fake")
     with pytest.raises(OutputValidationError):
         await graph.ainvoke({"messages": [HumanMessage(content="go")]})
+
+
+# ---------------------------------------------------------------------------
+# 5. Supplied prebuilt agents (#1473)
+# ---------------------------------------------------------------------------
+
+
+def _supplied_registry() -> dict[str, Any]:
+    return _with_agents(
+        {"writer": {"prompt": "declared, but replaced"}},
+        {"reviewer": {"prompt": "y"}},
+        {"team": {"handoff": {"start": "writer", "members": ["writer", "reviewer"]}}},
+        {"pipeline": {"sequence": ["writer", "reviewer"]}},
+    )
+
+
+def test_supplied_leaf_used_as_member_and_step() -> None:
+    mine = LlmAgent(name="writer", instructions="supplied", tools=[])
+    built = build_from_registry(_supplied_registry(), agents={"writer": mine})
+    assert built["writer"] is mine
+    assert built["team"]._agents["writer"] is mine
+    assert built["pipeline"]._agents[0] is mine
+
+
+def test_supplied_agent_must_be_llm_agent() -> None:
+    with pytest.raises(CompositionRegistryError, match=r"agents\.writer.*must be an LlmAgent.*SequentialAgent"):
+        build_from_registry(_supplied_registry(), agents={"writer": SequentialAgent(agents=[LlmAgent()])})
+
+
+def test_supplied_agent_unknown_id_errors() -> None:
+    with pytest.raises(CompositionRegistryError, match=r"agents\.ghost.*not a declared agent id"):
+        build_from_registry(_supplied_registry(), agents={"ghost": LlmAgent()})
+
+
+def test_supplied_agent_composition_id_errors() -> None:
+    registry = _with_compositions(
+        {"pipeline": {"sequence": ["writer"]}},
+        {"writer": {"prompt": "x"}},
+    )
+    with pytest.raises(CompositionRegistryError, match=r"agents\.pipeline.*composition id"):
+        build_from_registry(registry, agents={"pipeline": LlmAgent()})
+    # A composition declared the legacy way, in `agents`, is rejected too.
+    with pytest.raises(CompositionRegistryError, match=r"agents\.team.*composition id"):
+        build_from_registry(_supplied_registry(), agents={"team": LlmAgent()})
+
+
+def test_supplied_agent_entry_may_not_declare_tools_or_contracts() -> None:
+    registry = _reg(agents={
+        "writer": {"prompt": "x", "tools": ["lookup"], "output": FINDING_SCHEMA, "output_key": "finding"},
+    })
+    with pytest.raises(CompositionRegistryError, match=r"agents\.writer.*remove: output, output_key, tools"):
+        build_from_registry(registry, agents={"writer": LlmAgent()}, tools={"lookup": lambda: None})
+
+
+# ---------------------------------------------------------------------------
+# 6. Per-use leaf configuration (#1473)
+# ---------------------------------------------------------------------------
+
+
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {"verdict": {"type": "string"}},
+    "required": ["verdict"],
+}
+
+
+def test_leaf_serves_handoff_member_and_typed_sequence_step() -> None:
+    built = build_from_registry(_with_agents(
+        {"writer": {"prompt": "x"}},
+        {"reviewer": {"prompt": "y"}},
+        {"team": {"handoff": {"start": "writer", "members": ["writer", "reviewer"]}}},
+        {"pipeline": {"sequence": [
+            {"id": "writer", "output": REVIEW_SCHEMA, "output_key": "verdict"},
+            "reviewer",
+        ]}},
+    ))
+    member = built["team"]._agents["writer"]
+    step = built["pipeline"]._agents[0]
+    assert member._output_schema is None  # the handoff use stays untyped
+    assert set(step._output_schema.model_fields) == {"verdict"}
+    assert step._output_key == "verdict"
+    assert step is not member  # a separate instance for the typed use
+
+
+def test_identical_step_overrides_share_one_instance() -> None:
+    built = build_from_registry(_with_agents(
+        {"writer": {"prompt": "x"}},
+        {"first": {"sequence": [{"id": "writer", "output_key": "k"}]}},
+        {"second": {"sequence": [{"id": "writer", "output_key": "k"}]}},
+    ))
+    assert built["first"]._agents[0] is built["second"]._agents[0]
+    # A step object with no overrides is a plain reference: the shared instance.
+    plain = build_from_registry(_with_agents(
+        {"writer": {"prompt": "x"}},
+        {"s1": {"sequence": ["writer"]}},
+        {"s2": {"sequence": [{"id": "writer"}]}},
+    ))
+    assert plain["s1"]._agents[0] is plain["s2"]._agents[0]
+
+
+def test_step_override_merges_with_leaf_declaration() -> None:
+    built = build_from_registry(_with_agents(
+        {"writer": {"prompt": "x", "output": FINDING_SCHEMA, "output_key": "finding"}},
+        {"pipeline": {"sequence": [{"id": "writer", "output_key": "elsewhere"}]}},
+    ))
+    step = built["pipeline"]._agents[0]
+    assert set(step._output_schema.model_fields) == {"record_id", "evidence"}  # leaf schema kept
+    assert step._output_key == "elsewhere"
+
+
+def test_step_overrides_only_apply_to_agent_entries() -> None:
+    registry = _with_agents(
+        {"writer": {"prompt": "x"}},
+        {"team": {"handoff": {"start": "writer", "members": ["writer"]}}},
+        {"pipeline": {"sequence": [{"id": "team", "output_key": "k"}]}},
+    )
+    text = _error_text(registry)
+    assert "agents.pipeline.sequence" in text and "per-use overrides" in text
+
+
+def test_step_override_on_supplied_agent_errors() -> None:
+    registry = _with_agents(
+        {"writer": {"prompt": "x"}},
+        {"pipeline": {"sequence": [{"id": "writer", "output_key": "k"}]}},
+    )
+    with pytest.raises(CompositionRegistryError, match=r"agents\.pipeline\.sequence.*supplied agent"):
+        build_from_registry(registry, agents={"writer": LlmAgent()})
+
+
+def test_step_object_rejects_unknown_fields() -> None:
+    text = _error_text(_with_agents(
+        {"writer": {"prompt": "x"}},
+        {"pipeline": {"sequence": [{"id": "writer", "tools": ["t"]}]}},
+    ))
+    # The str|SequenceStep union reports both branches; the SequenceStep one
+    # names the unknown field.
+    assert "Extra inputs are not permitted" in text and "tools" in text
+
+
+# ---------------------------------------------------------------------------
+# 7. A composition sharing an id with an agent entry (#1473)
+# ---------------------------------------------------------------------------
+
+
+def test_sequence_shares_id_with_its_step() -> None:
+    registry = _with_compositions(
+        {"writer": {"sequence": ["writer", "reviewer"]}},
+        {"writer": {"prompt": "x"}},
+        {"reviewer": {"prompt": "y"}},
+    )
+    built = build_from_registry(registry)
+    leaf, sequence = built["writer"], built["writer#composition"]
+    assert isinstance(leaf, LlmAgent) and isinstance(sequence, SequentialAgent)
+    assert sequence._name == "writer"
+    assert sequence._agents[0] is leaf
+
+
+def test_handoff_shares_id_with_its_member() -> None:
+    registry = _with_compositions(
+        {"support": {"handoff": {"start": "support", "members": ["support"]}}},
+        {"support": {"prompt": "x"}},
+    )
+    built = build_from_registry(registry)
+    assert isinstance(built["support"], LlmAgent)
+    assert isinstance(built["support#composition"], HandoffAgent)
+    assert built["support#composition"]._agents["support"] is built["support"]
+
+
+def test_composition_without_collision_uses_its_plain_id() -> None:
+    registry = _with_compositions({"pipeline": {"sequence": ["writer"]}}, {"writer": {"prompt": "x"}})
+    built = build_from_registry(registry)
+    assert isinstance(built["pipeline"], SequentialAgent)
+
+
+def test_compositions_map_rejects_leaves_and_duplicate_composition_ids() -> None:
+    text = _error_text(_with_compositions({"leaf": {"prompt": "x"}}, {"writer": {"prompt": "x"}}))
+    assert "compositions.leaf" in text
+    text = _error_text(_with_compositions(
+        {"team": {"sequence": ["writer"]}},
+        {"writer": {"prompt": "x"}},
+        {"team": {"handoff": {"start": "writer", "members": ["writer"]}}},
+    ))
+    assert "compositions.team" in text and "already declares a composition" in text
+
+
+def test_composition_references_resolve_agents_first(tmp_path: Path) -> None:
+    # The compositions-map entry named like a leaf is shadowed: references to
+    # the id resolve to the agent entry, and the composition is still built.
+    registry = _with_compositions({"writer": {"sequence": ["writer"]}}, {"writer": {"prompt": "x"}})
+    built = build_from_registry(registry)
+    assert built["writer#composition"]._agents == [built["writer"]]
+    registry_json = tmp_path / "registry.json"
+    registry_json.write_text(json.dumps(registry), encoding="utf-8")
+    assert build_from_registry(registry_json)["writer#composition"]._name == "writer"
+
+
+# ---------------------------------------------------------------------------
+# 8. Handoff options (#1473)
+# ---------------------------------------------------------------------------
+
+
+def test_handoff_declares_options() -> None:
+    built = build_from_registry(_with_agents(
+        {"a": {"prompt": "x"}},
+        {"b": {"prompt": "y"}},
+        {"team": {"handoff": {
+            "start": "a",
+            "members": ["a", "b"],
+            "max_handoffs": 2,
+            "transfer_ends_turn": False,
+            "handoffs": {"a": ["b"], "b": []},
+            "model": "fake-model",
+            "description": "Routes between two members.",
+        }}},
+    ))
+    team = built["team"]
+    assert team._max_handoffs == 2
+    assert team._transfer_ends_turn is False
+    assert team._handoffs is not None
+    assert set(team._handoffs["a"]) == {"b"} and team._handoffs["b"] == frozenset()
+    assert team.model == "fake-model"
+    assert team._description == "Routes between two members."
+
+
+def test_handoff_option_errors_name_entry_and_field() -> None:
+    base = {"start": "a", "members": ["a", "b"]}
+    registry = _with_agents({"a": {"prompt": "x"}, "b": {"prompt": "y"}})
+    text = _error_text(_reg(agents={**registry["agents"], "team": {"handoff": {**base, "max_handoffs": 0}}}))
+    assert "agents.team.handoff.max_handoffs" in text
+    text = _error_text(_reg(agents={**registry["agents"], "team": {"handoff": {**base, "model": ""}}}))
+    assert "agents.team.handoff.model" in text
+    text = _error_text(_reg(agents={
+        **registry["agents"],
+        "team": {"handoff": {**base, "handoffs": {"ghost": ["a"]}}},
+    }))
+    assert "agents.team.handoff" in text and "ghost" in text
+    text = _error_text(_reg(agents={
+        **registry["agents"],
+        "team": {"handoff": {**base, "handoffs": {"a": ["nowhere"]}}},
+    }))
+    assert "agents.team.handoff" in text and "nowhere" in text
+    text = _error_text(_reg(agents={
+        **registry["agents"],
+        "team": {"handoff": {**base, "handoffs": {"a": ["a"]}}},
+    }))
+    assert "cannot include the member itself" in text
