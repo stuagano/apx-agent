@@ -206,6 +206,18 @@ Prefer the declared options — `transfer_ends_turn`, `handoffs`, `route`, and a
 - **Routing** — do not re-derive it from the message history (since #1469 routing reads the member-recorded `next_hop`); a wrapper that scans the history for the last transfer call can disagree with the graph.
 - **The turn's first member** — with `route=` set, the `__entry__` node picks it per turn (since #1471); the hook's pick, else `start`, drives the first-member mechanics (no input scrub, the recorded conversation prefix, the hop-path reset).
 
+### Handoffs on the stream
+
+A streaming client can follow the routing without touching private helpers. Whenever an executed transfer's `HANDOFF:` sentinel streams, the turn emits one typed event in its place:
+
+```json
+{"type": "agent.handoff", "from": "triage", "to": "specialist", "index": 0, "path": ["triage", "specialist"]}
+```
+
+`from` is the member whose subgraph streamed the sentinel, `to` the member it names, `index` the 0-based hop count within the turn, and `path` every member the turn's transfers have visited so far, target included. The event lands between the two members: after the handing-off member's last text delta, before the receiving member's first. The `transfer_to_*` call, the sentinel result, and `finish_loop`/`LOOP_FINISHED` bookkeeping never appear as text, so a client that ignores the new event type sees exactly the output it saw before (#1488).
+
+The event surfaces through the `emit_event` callback on `run_graph_turn` and, on the durable host, on the SSE stream as `agent.handoff` — the same stream that carries a `SequentialAgent`'s step markers ([step start events](composition.md#step-start-events-in-the-stream)) as `agent.step.started` and `agent.step.finished`. A turn whose root agent is contract-protected keeps the pre-#1450 streaming shape (`subgraphs=False`) and emits no handoff events, exactly as it streams no member text.
+
 ## KeywordRouter — keyword-based routing
 
 Routes without an LLM call. Use when the routing rule is a keyword match and you want deterministic, zero-latency routing.

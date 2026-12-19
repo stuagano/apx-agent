@@ -54,6 +54,23 @@ def is_control_flow_message(msg: Any) -> bool:
     return False
 
 
+def handoff_target(msg: Any) -> str | None:
+    """The member an executed handoff transfer names, or ``None``.
+
+    The synthetic ``transfer_to_<member>`` tool returns a ``HANDOFF:<member>``
+    sentinel (plus optional context after a second colon). The sentinel
+    ToolMessage streams whole — never as token chunks — so it announces the
+    transfer exactly once (#1488). The transfer's AIMessage call chunk and
+    LoopAgent's ``LOOP_FINISHED`` sentinel name no target and stay silent.
+    """
+    from langchain_core.messages import ToolMessage
+
+    content = msg.content if isinstance(msg, ToolMessage) else None
+    if isinstance(content, str) and content.startswith("HANDOFF:"):
+        return content[len("HANDOFF:"):].split(":", 1)[0]
+    return None
+
+
 def note_namespace(seen: list[tuple[str, ...]], namespace: tuple[str, ...]) -> None:
     """Record a streamed event's namespace (non-empty ones mark subgraphs)."""
     if namespace:

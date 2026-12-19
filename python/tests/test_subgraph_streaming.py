@@ -41,14 +41,18 @@ from langchain_core.outputs import ChatGenerationChunk  # noqa: E402
 from mlflow.types.agent import ChatAgentMessage  # noqa: E402
 from mlflow.types.responses import ResponsesAgentRequest  # noqa: E402
 
-from apx_agent import HandoffAgent, LlmAgent, chat_agent_for, compile_to_langgraph  # noqa: E402
+from apx_agent import HandoffAgent, LlmAgent, LoopAgent, chat_agent_for, compile_to_langgraph  # noqa: E402
 from apx_agent import _compile  # noqa: E402
 from apx_agent._graph_turn import run_graph_turn  # noqa: E402
 from apx_agent._langgraph_executor import LangGraphExecutor  # noqa: E402
 from apx_agent._models import Message  # noqa: E402
 from apx_agent._executor import TextChunk, TurnComplete  # noqa: E402
 from apx_agent._responses_agent import compile_to_responses_agent  # noqa: E402
-from apx_agent._stream import is_completion_echo, is_control_flow_message  # noqa: E402
+from apx_agent._stream import (  # noqa: E402
+    handoff_target,
+    is_completion_echo,
+    is_control_flow_message,
+)
 
 
 def lookup(query: str) -> str:
@@ -74,6 +78,18 @@ HANDOFF_SCRIPT = [
 LLM_SCRIPT = [
     AIMessage(content="", id="a1", tool_calls=[_tc("lookup", {"query": "x"}, "c1")]),
     AIMessage(content="done", id="a2"),
+]
+
+# a hands to b, b hands to c, c answers: two hops for the index/path assertions.
+CHAIN_SCRIPT = [
+    AIMessage(content="", id="a1", tool_calls=[_tc("transfer_to_b", {"context": "go"}, "c1")]),
+    AIMessage(content="", id="b1", tool_calls=[_tc("transfer_to_c", {}, "c2")]),
+    AIMessage(content="c answer", id="c1"),
+]
+
+LOOP_FINISH_SCRIPT = [
+    AIMessage(content="", id="l1", tool_calls=[_tc("finish_loop", {}, "c1")]),
+    AIMessage(content="loop done", id="l2"),
 ]
 
 
@@ -149,6 +165,16 @@ def test_control_flow_message_detection() -> None:
     assert not is_control_flow_message(real_call)
     assert not is_control_flow_message(AIMessage(content="hello"))
     assert not is_control_flow_message(ToolMessage(content="result:x", tool_call_id="c"))
+
+
+def test_handoff_target_reads_the_sentinel() -> None:
+    """#1488: the executed transfer's sentinel names the target member."""
+    assert handoff_target(ToolMessage(content="HANDOFF:b", tool_call_id="c")) == "b"
+    assert handoff_target(ToolMessage(content="HANDOFF:b:go", tool_call_id="c")) == "b"
+    assert handoff_target(ToolMessage(content="LOOP_FINISHED", tool_call_id="c")) is None
+    assert handoff_target(ToolMessage(content="result:x", tool_call_id="c")) is None
+    # The call chunk names no target: the sentinel announces, exactly once.
+    assert handoff_target(AIMessage(content="", tool_calls=[_tc("transfer_to_b", {}, "c")])) is None
 
 
 def test_completion_echo_detection() -> None:
@@ -230,6 +256,85 @@ def test_run_graph_turn_single_agent_unchanged(monkeypatch: pytest.MonkeyPatch) 
         ("AIMessageChunk", "", False),  # langchain's end-of-stream marker
     ]
     assert [m.content for m in turn.values["messages"]] == ["hi", "", "result:x", "done"]
+
+
+# ---------------------------------------------------------------------------
+# #1488: transfers surface as typed agent.handoff events
+# ---------------------------------------------------------------------------
+
+
+def test_run_graph_turn_emits_one_handoff_event_per_transfer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_model(monkeypatch, HANDOFF_SCRIPT)
+    agent = _handoff()
+    graph = compile_to_langgraph(agent, ws=None, model="fake-model")
+    stream: list[tuple[str, Any]] = []
+
+    run_graph_turn(
+        graph, agent, [HumanMessage(content="hi", id="h1")],
+        config=None, read_interrupt=lambda _g, _c: None,
+        emit_message=lambda m: stream.append(("msg", m)),
+        emit_event=lambda e: stream.append(("event", e)),
+    )
+
+    handoffs = [e for kind, e in stream if kind == "event"]
+    assert handoffs == [
+        {"type": "agent.handoff", "from": "a", "to": "b", "index": 0, "path": ["a", "b"]}
+    ]
+    # The event sits between the members: after a's tool result, before b's
+    # answer — and the transfer itself never streams as text.
+    timeline = ["<handoff>" if kind == "event" else str(value.content) for kind, value in stream]
+    assert timeline.index("<handoff>") > timeline.index("result:x")
+    assert timeline.index("<handoff>") < timeline.index("b answer")
+    assert not any(kind == "msg" and "HANDOFF" in str(value.content) for kind, value in stream)
+
+
+def test_run_graph_turn_handoff_events_carry_each_hop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_model(monkeypatch, CHAIN_SCRIPT)
+    agent = HandoffAgent(
+        agents=[
+            LlmAgent(name="a", instructions="start"),
+            LlmAgent(name="b", instructions="middle"),
+            LlmAgent(name="c", instructions="last"),
+        ],
+        start="a",
+    )
+    graph = compile_to_langgraph(agent, ws=None, model="fake-model")
+    events: list[Any] = []
+
+    run_graph_turn(
+        graph, agent, [HumanMessage(content="hi", id="h1")],
+        config=None, read_interrupt=lambda _g, _c: None,
+        emit_message=lambda _m: None, emit_event=events.append,
+    )
+
+    assert events == [
+        {"type": "agent.handoff", "from": "a", "to": "b", "index": 0, "path": ["a", "b"]},
+        {"type": "agent.handoff", "from": "b", "to": "c", "index": 1, "path": ["a", "b", "c"]},
+    ]
+
+
+def test_run_graph_turn_loop_finish_emits_no_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``finish_loop`` is internal bookkeeping: no event, no text (#1488)."""
+    _install_model(monkeypatch, LOOP_FINISH_SCRIPT)
+    agent = LoopAgent(agent=LlmAgent(name="worker", tools=[lookup]), max_iterations=3)
+    graph = compile_to_langgraph(agent, ws=None, model="fake-model")
+    emitted: list[Any] = []
+    events: list[Any] = []
+
+    run_graph_turn(
+        graph, agent, [HumanMessage(content="hi", id="h1")],
+        config=None, read_interrupt=lambda _g, _c: None,
+        emit_message=emitted.append, emit_event=events.append,
+    )
+
+    assert events == []
+    assert not any(isinstance(m, ToolMessage) and "LOOP_FINISHED" in str(m.content) for m in emitted)
 
 
 # ---------------------------------------------------------------------------

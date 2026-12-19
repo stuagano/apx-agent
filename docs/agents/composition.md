@@ -436,6 +436,11 @@ Where the events surface (both types, on every streaming path):
   as a dict; without it the events are dropped.
 - **The compiled graph directly**: stream with `stream_mode` including
   `"custom"` and read the payloads from the `"custom"` items.
+- **The durable SSE stream** (durable host): the markers ride the invocation's
+  event stream as `agent.step.started` / `agent.step.finished` — the same
+  payload under the `agent.`-prefixed type — between the text deltas of the
+  steps around them, alongside the `agent.handoff` events a `HandoffAgent`
+  emits for its transfers ([handoffs on the stream](routing.md#handoffs-on-the-stream)).
 
 Paths that do not carry them: the non-streaming `invoke`/`predict` paths (no
 stream), the `LangGraphExecutor` (text-only surface), and runs whose root
