@@ -60,6 +60,7 @@ from ._tool_search import validate_tool_loading
 if TYPE_CHECKING:
     from httpx import AsyncClient
 
+    from ._event_sink import EventSink
     from ._sub_agent_tasks import SubAgentManager
 
 logger = logging.getLogger(__name__)
@@ -120,6 +121,7 @@ class AgentSettings(TypedDict, total=False):
     app_state: dict[str, Any]
     tenant_sql: TenantSqlConfig
     query_identity: QueryIdentityConfig
+    event_sink: "EventSink"
 
 
 class CompositeSettings(AgentSettings, total=False):
@@ -159,6 +161,12 @@ class BaseAgent:
     """Bring-your-own per-tenant SQL credentials for row-level filtering (deprecated; use ``query_identity``)."""
     query_identity: QueryIdentityConfig | None = None
     """One identity setting — the query identity resolves per request (#1448)."""
+    event_sink: "EventSink | None" = None
+    """Receives one ``step.output`` event per validated step output (#1467).
+
+    Declare it on the root composed agent; every host that compiles the agent
+    uses it. None (the default) emits nothing. A serve-time alternative is the
+    ``EVENT_SINK`` contextvar."""
     _prompt_variables: dict[str, dict[str, str | int | float | bool]] | None = None
     """Values for the ``{{ name }}`` placeholders of pinned prompt templates, keyed by binding key (#1350)."""
     _description: str | None = None
@@ -205,6 +213,9 @@ class BaseAgent:
             raise ValueError("recovery requires target='durable_agent_server'")
         if settings.get("tenant_sql") is not None and settings.get("query_identity") is not None:
             raise ValueError("declare identity once: query_identity= replaces tenant_sql=; set one, not both")
+        sink = settings.get("event_sink")
+        if sink is not None and not callable(getattr(sink, "emit", None)):
+            raise TypeError("event_sink must provide emit(event)")
         from pydantic import TypeAdapter
 
         from ._models import AgentConfig
@@ -221,6 +232,10 @@ class BaseAgent:
                 from ._app_state import normalize_app_state
 
                 setattr(self, key, normalize_app_state(value))
+                continue
+            if key == "event_sink":
+                # A Python sink object (validated above), never AgentConfig/TOML data.
+                setattr(self, key, value)
                 continue
             # Generated agent.py passes dicts; validate into the AgentConfig field's type (3b-3b).
             setattr(self, key, TypeAdapter(AgentConfig.model_fields[key].annotation).validate_python(value))

@@ -369,6 +369,61 @@ plain `SequentialAgent` of `LlmAgent` steps when the whole path is fixed, a
 sequence with handoff stages when one stage routes between specialists, and a
 top-level `HandoffAgent` when the model owns the entire route.
 
+### Step output events (event sink)
+
+A downstream multi-agent app often wants each validated step output as data it
+can persist (to Postgres, a table, a queue) and dispatch subscribers on.
+`event_sink=` receives one event per validated step output, for
+`SequentialAgent` steps and `HandoffAgent` members, nested or not:
+
+```python
+from apx_agent import EventSink
+
+class PostgresSink(EventSink):
+    def emit(self, event):
+        # {"agent": "extract", "type": "step.output",
+        #  "payload": {"record_id": 42, "evidence": ["record 42"]},
+        #  "request_id": "resp-<hex>", "ts": "2026-12-18T12:00:00+00:00"}
+        db.execute("INSERT INTO step_events ...", event)
+
+pipeline = SequentialAgent(
+    [Agent(name="extract", output_schema=Finding, output_key="finding"),
+     Agent(name="review", output_schema=Review, output_key="review")],
+    event_sink=PostgresSink(),
+)
+```
+
+The event shape is a plain JSON-ready dict with five keys: `agent` (the step
+or member name), `type` (`"step.output"`), `payload` (the validated output,
+deep-copied so the snapshot cannot be mutated by later steps), `request_id`
+(the served turn's own id — the durable native invocation id, else the turn's
+trace-derived `resp-<hex>` response id; `None` on untraced local runs), and
+`ts` (ISO-8601 UTC). Store the whole dict and dispatch subscribers from it.
+
+Rules:
+
+- An event is emitted once, after the step's output passes its declared
+  `output_schema` — a failed validation, guardrail rejection, or serialization
+  failure emits nothing. An agent without an `output_schema` produces no
+  validated step output and so no event.
+- The default sink is a no-op: without `event_sink=` nothing is emitted and no
+  behavior or output changes.
+- A sink error is logged at warning level and swallowed — a broken sink never
+  fails the turn. `emit` runs synchronously inside the step's node, so keep
+  slow persistence off the hot path (queue internally if needed).
+- Declare the sink on the root composed agent (or set the `EVENT_SINK`
+  contextvar around the turn for serve-time injection — the served hosts
+  compile per turn, so set it before the turn runs). It works on every host
+  that compiles the agent: chat, responses, durable, and local runs.
+
+This is app-facing and composable, unlike the durable runtime's
+`agent.step.completed` SDK event (see
+[runtime targets](../running/runtime-targets.md#exact-typed-native-workflow-artifacts)):
+that event is emitted only for native-invocation steps, carries allowlisted
+digests (`output_artifact={artifact_id, sha256}`) instead of the output
+itself, and is not pluggable. It is unchanged by the sink; a durable native
+step can emit both.
+
 ## ParallelAgent
 
 Use parallel composition for independent work that can run concurrently.
