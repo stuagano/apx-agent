@@ -449,11 +449,14 @@ class SubAgentManager:
 # ---------------------------------------------------------------------------
 
 _SPAWN_DESCRIPTION = (
-    "Start a declared sub-agent as a background task and return its task handle "
-    "(task_id) immediately, without waiting for it to finish. Use this to run "
-    "several sub-agents in parallel: spawn each one, keep working, then collect "
-    "results with check_sub_agents. The sub-agent runs with the caller's "
-    "identity; spawning fails rather than falling back to the app identity."
+    "Start a sub-agent as a background task and return its task handle "
+    "(task_id) immediately, without waiting for it to finish. The sub_agent "
+    "argument names a declared sub-agent, or an agent registered in the agent "
+    "registry — a registered name resolves to its current prod endpoint. Use "
+    "this to run several sub-agents in parallel: spawn each one, keep working, "
+    "then collect results with check_sub_agents. The sub-agent runs with the "
+    "caller's identity; spawning fails rather than falling back to the app "
+    "identity."
 )
 _CHECK_DESCRIPTION = (
     "Report spawned sub-agent task status without blocking. With task_id: that "
@@ -498,7 +501,32 @@ def make_sub_agent_tools(manager: SubAgentManager) -> list[Callable[..., Any]]:
         identity = capture_caller_identity(headers)
         try:
             record = manager.spawn(sub_agent, message, identity=identity)
-        except (KeyError, ValueError) as exc:
+        except KeyError as unknown:
+            # Not declared locally: fall back to the agent registry (#1439) —
+            # a registered name resolves to its current prod endpoint and
+            # becomes spawnable like a declared URL. With no registry
+            # configured, the declared-targets error is the useful one.
+            import os  # noqa: PLC0415 — lazy, matches the module's style
+
+            from ._registry import REGISTRY_TABLE_ENV  # noqa: PLC0415
+
+            if not os.environ.get(REGISTRY_TABLE_ENV):
+                return f"cannot spawn sub-agent: {unknown}"
+            try:
+                from ._publish import resolve_agent_endpoint  # noqa: PLC0415
+
+                url = resolve_agent_endpoint(sub_agent)
+            except Exception as exc:
+                return (
+                    f"cannot spawn sub-agent: {unknown}; "
+                    f"registry lookup for {sub_agent!r} failed too: {exc}"
+                )
+            manager.register_remote_target(sub_agent, url)
+            try:
+                record = manager.spawn(sub_agent, message, identity=identity)
+            except (KeyError, ValueError) as exc:
+                return f"cannot spawn sub-agent: {exc}"
+        except ValueError as exc:
             return f"cannot spawn sub-agent: {exc}"
         return json.dumps(_record_payload(record), ensure_ascii=False)
 

@@ -6,6 +6,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Name-based agent resolution and stale-row cleanup for the agent registry
+  (#1439).** `remote_agent_tool(agent="name")` and `spawn_sub_agent` resolve a
+  registered agent name to its current endpoint from the `agent_registry`
+  routing ledger — the live `prod` row by default, `stage="preview"` to target
+  the preview — re-resolving on every call so callers follow the agent across
+  redeploys and sandbox-to-app moves; an unreachable or unknown agent returns
+  a clear error naming it, and existing URL-based calls are unchanged. The
+  reusable lookup (`resolve_agent_endpoint`) is the one a runtime binder for
+  workflow `steps[i].agent` can call. Expired and retired rows are now hidden
+  from `apx agents list` (and `list_registry_agents`) by default and shown
+  with `--include-stale`, and the new `apx agents cleanup` retires expired
+  rows — dry-run by default, writing `stage='retired'` only with `--apply`,
+  never deleting rows.
 - **Workflow specs declare UC MCP services and registered agents (#1435).**
   The declarative workflow spec v1 gains a `mcp_service` tool kind — a
   three-part Unity Catalog MCP service name plus an optional `tools`
