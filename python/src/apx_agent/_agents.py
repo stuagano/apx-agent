@@ -1468,6 +1468,8 @@ class HandoffAgent(BaseAgent):
         start: str | None = None,
         max_handoffs: int = 5,
         transfer_ends_turn: bool = True,
+        handoffs: dict[str, list[str]] | None = None,
+        route: Callable[[list[Any], Any], str | None] | None = None,
         **settings: Unpack[CompositeSettings],
     ) -> None:
         self._set_settings(settings)
@@ -1484,13 +1486,42 @@ class HandoffAgent(BaseAgent):
         # return_direct so a member's loop stops right after it transfers
         # (#1449); False keeps the legacy plain-tool-call behavior.
         self._transfer_ends_turn = transfer_ends_turn
-        # Every member can transfer to every other member; check each edge.
+        # Per-member transfer allowlist (#1452): None lets every member
+        # transfer to every other member; a dict restricts each member to its
+        # listed targets (a member missing from the dict gets none).
+        if handoffs is None:
+            self._handoffs: dict[str, frozenset[str]] | None = None
+        else:
+            for source_name, targets in handoffs.items():
+                if source_name not in agents_dict:
+                    raise ValueError(
+                        f"HandoffAgent handoffs key '{source_name}' is not a member of the agents dict"
+                    )
+                for target_name in targets:
+                    if target_name not in agents_dict:
+                        raise ValueError(
+                            f"HandoffAgent handoffs['{source_name}'] target '{target_name}' "
+                            "is not a member of the agents dict"
+                        )
+                    if target_name == source_name:
+                        raise ValueError(
+                            f"HandoffAgent handoffs['{source_name}'] cannot include the member itself"
+                        )
+            self._handoffs = {name: frozenset(handoffs.get(name, ())) for name in agents_dict}
+        # Direct-routing hook (#1452): picks the first member of a turn without
+        # a model call; None (or an unknown name) starts at `start`.
+        self._route = route
+        # Member contracts are checked along the transfers that can happen:
+        # every edge without an allowlist, allowed edges only with one.
         for source_name, source in agents_dict.items():
             for target_name, target in agents_dict.items():
-                if source_name != target_name:
+                if source_name != target_name and (
+                    self._handoffs is None or target_name in self._handoffs[source_name]
+                ):
                     check_contract_edge(source_name, source, target_name, target, check_keys=False)
 
     def _transfer_tools_for(self, current_name: str) -> list[AgentTool]:
+        allowed = None if self._handoffs is None else self._handoffs[current_name]
         return [
             AgentTool(
                 name=f"{self.TRANSFER_PREFIX}{name}",
@@ -1507,7 +1538,7 @@ class HandoffAgent(BaseAgent):
                 },
             )
             for name, sub in self._agents.items()
-            if name != current_name
+            if name != current_name and (allowed is None or name in allowed)
         ]
 
     def get_tool_routers(self) -> list[APIRouter]:
