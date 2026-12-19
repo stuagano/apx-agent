@@ -16001,6 +16001,76 @@ def list_tools_cmd(catalog: str, schema: str, fmt: str, profile: str | None) -> 
 
 
 # ---------------------------------------------------------------------------
+# tools — discovery across every governed tool kind (#1431)
+# ---------------------------------------------------------------------------
+
+
+@main.group(cls=_ApxGroup)
+def tools() -> None:
+    """Discover governed tools: UC functions, UC MCP services and Genie spaces."""
+
+
+@tools.command("list")
+@click.option("--catalog", default=None,
+              help="Only UC tools in this catalog (Genie spaces are workspace-level and always listed).")
+@click.option("--schema", "schema_name", default=None,
+              help="Only UC tools in this schema; requires --catalog.")
+@click.option("--kind", "kinds",
+              type=click.Choice(["function", "mcp_service", "genie_space"]),
+              multiple=True,
+              help="Restrict to these kinds (repeatable; default: all).")
+@click.option(
+    "--format", "fmt", type=click.Choice(["text", "json"]),
+    default="text", help="Output format.",
+)
+@click.option("--profile", default=None, envvar="DATABRICKS_CONFIG_PROFILE",
+              help="Databricks CLI profile (~/.databrickscfg).")
+def tools_list_cmd(
+    catalog: str | None,
+    schema_name: str | None,
+    kinds: tuple[str, ...],
+    fmt: str,
+    profile: str | None,
+) -> None:
+    """List governed tools with the caller's grants.
+
+    Extends ``uc tools`` (UC functions only) to every kind the Tool Registry
+    governs through Unity Gateway (#1431): Unity Catalog functions, Unity
+    Catalog MCP services and Genie spaces. Read-only; a kind that refuses or
+    is unavailable is reported with a distinct status while the other kinds
+    still list.
+    """
+    if schema_name is not None and catalog is None:
+        raise click.ClickException("--schema requires --catalog.")
+    from dataclasses import asdict  # noqa: PLC0415
+
+    from ._tools_list import ALL_KINDS, list_tools  # noqa: PLC0415
+
+    ws = _require_sdk(profile)
+    listing = list_tools(ws, catalog=catalog, schema=schema_name, kinds=kinds or ALL_KINDS)
+
+    if fmt == "json":
+        payload = {
+            "tools": [asdict(e) for e in listing.tools],
+            "statuses": [asdict(s) for s in listing.statuses],
+        }
+        click.echo(json.dumps(payload, indent=2))
+        return
+
+    if not listing.tools:
+        click.echo("No governed tools found.")
+    else:
+        click.echo(f"{'KIND':<14}  {'NAME':<60}  {'GRANTS':<24}  DESCRIPTION")
+        for entry in listing.tools:
+            name = entry.name if entry.space_id is None else f"{entry.name} ({entry.space_id})"
+            grants = ",".join(entry.grants) or "-"
+            click.echo(f"{entry.kind:<14}  {name:<60}  {grants:<24}  {entry.description or ''}")
+    for status in listing.statuses:
+        if status.status != "ok":
+            click.echo(f"{status.status}: {status.kind} — {status.detail}")
+
+
+# ---------------------------------------------------------------------------
 # uc validate — check UC grants needed before deploy
 # ---------------------------------------------------------------------------
 

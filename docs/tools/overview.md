@@ -568,6 +568,33 @@ The declared resources become the App's resources and OAuth scopes at deploy, so
 
 ---
 
+## Discovering governed tools — `apx-agent tools list`
+
+Unity Catalog objects reached through Unity Gateway are the Tool Registry's source of truth. `apx-agent tools list` is the one place to discover which governed tools exist and what *you* may use — it answers "is the tool missing, or just not granted?" without trying to call it.
+
+```bash
+apx-agent tools list                              # every visible catalog, plus Genie spaces
+apx-agent tools list --catalog main --schema tools
+apx-agent tools list --kind genie_space           # repeatable; default: all kinds
+apx-agent tools list --format json                # machine-readable (also --json)
+```
+
+It lists three kinds:
+
+| Kind | What it is | `name` |
+|------|-----------|--------|
+| `function` | Unity Catalog function | full three-part name |
+| `mcp_service` | Unity Catalog MCP service (Unity Gateway) | full three-part name |
+| `genie_space` | Genie space | space title (`space_id` carries the identifier) |
+
+Every row shows `name`, `kind`, `description`, `tags` and `grants` — the privileges the *caller* holds (effective UC grants for functions and MCP services, the workspace object ACL for Genie spaces). `tags` is empty where the API does not expose tags; `grants` is empty when the grant read is not permitted. `--catalog`/`--schema` scope the UC-backed kinds; Genie spaces are workspace-level and always listed.
+
+The command is read-only. A kind whose listing is refused (a grants problem) or unavailable (not inspectable) is reported with a distinct status — `refused: function — ...` — while the other kinds still list, and the exit code stays zero. JSON output has two keys: `tools` (rows with the fields above) and `statuses` (one `{kind, status, detail}` per requested kind, `status` one of `ok`, `refused`, `unavailable`).
+
+`apx-agent uc tools CATALOG SCHEMA` still lists UC functions in one schema, unchanged.
+
+---
+
 ## Python-native tool layout
 
 Declare tools with the existing Python factories in an ordinary `tools/` package,
