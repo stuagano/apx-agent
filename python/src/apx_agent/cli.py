@@ -19462,7 +19462,44 @@ def sandbox_forward(spec: str | None, local_port: int, profile: str | None) -> N
 
 @main.group(cls=_ApxGroup)
 def migrate() -> None:
-    """Move deprecated Agent Bricks Supervisor Agents and Knowledge Assistants to apx-agent projects (#1513)."""
+    """Migrate Agent Bricks Supervisor Agents and Knowledge Assistants to apx-agent projects."""
+
+
+@migrate.command("export-ka")
+@click.option("--ka", "ka_ref", default=None,
+              help="Knowledge Assistant id, resource name (knowledge-assistants/<id>), or display name.")
+@click.option("--supervisor", "supervisor_ref", default=None,
+              help="Supervisor Agent id, resource name, or display name: export the Knowledge Assistant tool attached to it.")
+@click.option("--tool", "tool_id", default=None,
+              help="With --supervisor: the supervisor tool id, when several Knowledge Assistant tools exist.")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Write the JSON export to this path (default: stdout).")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
+def migrate_export_ka(ka_ref: str | None, supervisor_ref: str | None, tool_id: str | None,
+                      output: Path | None, profile: str | None) -> None:
+    """Export a Knowledge Assistant's definition as normalized JSON (read-only).
+
+    Captures the description, instructions, examples and knowledge sources of a
+    standalone Knowledge Assistant (--ka) or of one attached to a Supervisor
+    Agent (--supervisor, optionally --tool). Every knowledge source is
+    classified as files (a UC volume), index, or file_table. Only GET calls are
+    made; the source agent is never modified.
+    """
+    if (ka_ref is None) == (supervisor_ref is None):
+        raise click.UsageError("pass exactly one of --ka or --supervisor")
+    from .migrate import export_knowledge_assistant
+
+    ws = _require_sdk(profile)
+    try:
+        export = export_knowledge_assistant(ws, ka=ka_ref, supervisor=supervisor_ref, tool_id=tool_id)
+    except (ValueError, LookupError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    payload = json.dumps(export, indent=2) + "\n"
+    if output is None:
+        click.echo(payload, nl=False)
+        return
+    output.write_text(payload)
+    click.echo(f"Wrote {output}")
 
 
 @migrate.command("preflight")

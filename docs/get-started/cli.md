@@ -67,6 +67,8 @@ apx-agent memory recall --principal-id user:alice --query "notification preferen
 apx-agent memory remember --principal-id user:alice --content "..." --importance 0.8
 apx-agent examples find --agent-id triage --query "why is my bill high?" -k 5
 apx-agent examples save --agent-id triage --input "..." --output "..." --score 0.9
+apx-agent migrate export-ka --ka <ka-id> --output ka.json   # read-only export of a Knowledge Assistant: description, instructions, examples, knowledge sources (each classified as files/index/file_table)
+apx-agent migrate export-ka --supervisor <supervisor-id> --output ka.json   # export the Knowledge Assistant tool attached to a Supervisor Agent
 ```
 
 ## Native App release snapshots
