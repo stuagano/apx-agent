@@ -62,6 +62,13 @@ from ._conversation import (
     synthesize_conversation_title,
 )
 from ._mlflow_tracing import safe_span, set_span_outputs
+from ._stream import (
+    is_completion_echo,
+    is_control_flow_message,
+    note_namespace,
+    streams_live,
+    update_event,
+)
 
 if TYPE_CHECKING:
     from mlflow.types.agent import (
@@ -1194,7 +1201,8 @@ def chat_agent_for(
                     )
 
                     lc_input = with_input_data_parts(_to_langchain_messages(effective_messages), custom_inputs)
-                    emitted = 0
+                    emitted = 0  # deltas yielded to the client
+                    seq = 0  # monotonic id-fallback across every processed message
                     new_messages: list[ChatAgentMessage] = []
                     turn_lc_messages: list[Any] = []
 
@@ -1213,21 +1221,35 @@ def chat_agent_for(
                     stream_input = graph_input_with_app_state(self._agent, stream_input)
 
                     # stream_mode="updates" yields {node_name: {"messages": [...new...]}}
-                    # per node completion — same pattern Rand's shortage_intel uses.
-                    for chunk in graph.stream(
-                        stream_input, stream_mode="updates",
+                    # per node completion. subgraphs=True (#1450): nested members
+                    # stream live under their own namespace; the outer graph's
+                    # per-member completion update replays those messages, so
+                    # echo updates are bookkeeping-only and control-flow messages
+                    # never reach the client. Persistence and budget accounting
+                    # keep the outer-updates view, unchanged.
+                    subgraphs = streams_live(self._agent)
+                    echoes: list[tuple[str, ...]] = []
+                    for item in graph.stream(
+                        stream_input, stream_mode="updates", subgraphs=subgraphs,
                         **({"config": lg_config} if lg_config else {}),
                     ):
+                        namespace, chunk = update_event(item, subgraphs)
                         if not isinstance(chunk, dict):
                             continue
-                        for _node_name, node_output in chunk.items():
+                        note_namespace(echoes, namespace)
+                        for node_name, node_output in chunk.items():
                             if not isinstance(node_output, dict):
                                 continue
+                            echo = is_completion_echo(echoes, namespace, node_name)
                             for msg in node_output.get("messages", []) or []:
-                                turn_lc_messages.append(msg)
-                                delta = _from_langchain_message(msg, emitted)
+                                delta = _from_langchain_message(msg, seq)
+                                seq += 1
+                                if not namespace:
+                                    turn_lc_messages.append(msg)
+                                    new_messages.append(delta)
+                                if echo or is_control_flow_message(msg):
+                                    continue
                                 emitted += 1
-                                new_messages.append(delta)
                                 yield ChatAgentChunk(delta=delta)
                 finally:
                     _end_steering(conv_id)

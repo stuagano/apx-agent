@@ -163,12 +163,12 @@ gaps:
   closed when the service is missing or not granted.
 - **`steps[i].agent`** names an agent registered in the Agent Registry
   (`<catalog>.apx.agent_registry`; `docs/running/agent-registry.md`). A
-  runtime resolver would read the registry row for that name, pick the
-  endpoint for the row's stage, and hand the step to that agent with per-hop
-  identity (`docs/design/a2a-trust-model.md`). Name resolution belongs to the
-  Agent Registry track and is out of scope here — the spec only declares the
-  reference so specs stay portable and governance can see which agents a
-  workflow uses.
+  runtime binder resolves the name through `resolve_agent_endpoint` in
+  `apx_agent._publish` (#1439) — the name-plus-stage lookup behind
+  `remote_agent_tool(agent=...)` — and hands the step to that endpoint with
+  per-hop identity (`docs/design/a2a-trust-model.md`). Wiring the binder is
+  out of scope here — the spec only declares the reference so specs stay
+  portable and governance can see which agents a workflow uses.
 
 ## Round-trip
 

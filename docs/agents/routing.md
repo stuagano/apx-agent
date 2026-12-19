@@ -86,6 +86,10 @@ triage = HandoffAgent(
 
 Each agent's `description` becomes the transfer tool's description visible to the LLM — same rule as `RouterAgent`: write it like documentation. This holds on both paths: in-process `run()` and the compiled LangGraph used when the agent is served (#634). Agents with no `description` fall back to `Hand off to the <name> agent.`
 
+### Transfers end the member's turn
+
+By default (`transfer_ends_turn=True`) a member that calls `transfer_to_<name>` stops immediately: the compiled transfer tool returns directly, so the member makes no further model or tool calls and control passes to the named peer. Without this the transfer is an ordinary tool call — the member can keep calling its own tools or writing text afterwards, and a later tool call hides the transfer from routing, so the turn can end without the handoff happening. Pass `transfer_ends_turn=False` to keep that legacy behavior.
+
 ### Contracts between members
 
 Members of a `HandoffAgent` may declare the same typed contracts as

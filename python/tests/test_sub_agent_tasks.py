@@ -406,6 +406,77 @@ async def test_spawn_unknown_sub_agent_returns_a_clear_error(tmp_path):
     assert "known" in result
 
 
+# ---------------------------------------------------------------------------
+# Registry fallback: spawn accepts a registered agent name (#1439)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_spawn_resolves_a_registered_agent_name(tmp_path, monkeypatch):
+    """An undeclared name resolves through the agent registry and spawns."""
+    resolved: list[str] = []
+
+    def _fake_resolve(name, *, stage="prod", registry_table=None):
+        resolved.append(name)
+        return "http://peer.internal"
+
+    class _FakeRemote:
+        def __init__(self, card_url):
+            self.card_url = card_url
+
+        async def _run_with_incoming_headers(self, messages, forwarded):
+            return "remote done"
+
+    monkeypatch.setenv("APX_REGISTRY_TABLE", "c.apx.agent_registry")
+    monkeypatch.setattr("apx_agent._publish.resolve_agent_endpoint", _fake_resolve)
+    monkeypatch.setattr("apx_agent._remote.RemoteDatabricksAgent", _FakeRemote)
+
+    manager = SubAgentManager(store=SubAgentTaskStore(tmp_path))
+    tools = _tools_by_name(manager)
+    identity = _identity()
+    payload = json.loads(await tools["spawn_sub_agent"]("billing", "job", headers=_headers()))
+    assert payload["status"] == "running"
+    assert resolved == ["billing"]
+    assert "billing" in manager.targets
+    done = _await_status(manager, identity, payload["task_id"], "completed")
+    assert done["result"] == "remote done"
+
+
+@pytest.mark.asyncio
+async def test_spawn_registry_resolution_failure_names_the_agent(tmp_path, monkeypatch):
+    def _boom(name, *, stage="prod", registry_table=None):
+        raise KeyError(f"no agent named {name!r} in registry c.apx.agent_registry")
+
+    monkeypatch.setenv("APX_REGISTRY_TABLE", "c.apx.agent_registry")
+    monkeypatch.setattr("apx_agent._publish.resolve_agent_endpoint", _boom)
+
+    manager = SubAgentManager(store=SubAgentTaskStore(tmp_path))
+    manager.register_target("known", lambda m, i, t: "ok")
+    tools = _tools_by_name(manager)
+    result = await tools["spawn_sub_agent"]("ghost", "x", headers=_headers())
+    assert "cannot spawn sub-agent" in result
+    assert "ghost" in result
+    assert "known" in result  # the declared-targets hint survives
+    assert "no agent named 'ghost'" in result
+
+
+@pytest.mark.asyncio
+async def test_spawn_without_a_registry_keeps_the_declared_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("APX_REGISTRY_TABLE", raising=False)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("no registry configured — resolution must not run")
+
+    monkeypatch.setattr("apx_agent._publish.resolve_agent_endpoint", _boom)
+    manager = SubAgentManager(store=SubAgentTaskStore(tmp_path))
+    manager.register_target("known", lambda m, i, t: "ok")
+    tools = _tools_by_name(manager)
+    result = await tools["spawn_sub_agent"]("nope", "x", headers=_headers())
+    assert "cannot spawn sub-agent" in result
+    assert "nope" in result
+    assert "known" in result
+
+
 @pytest.mark.asyncio
 async def test_concurrent_spawn_limit_is_enforced(tmp_path):
     manager = SubAgentManager(store=SubAgentTaskStore(tmp_path), max_concurrent=1)

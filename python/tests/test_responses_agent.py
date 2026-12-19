@@ -154,17 +154,18 @@ def _make_fake_graph(final_text: str = "done") -> MagicMock:
     def _invoke(state: dict[str, Any]) -> dict[str, Any]:
         return {"messages": [*state["messages"], AIMessage(content=final_text)]}
 
-    def _stream(state: dict[str, Any], stream_mode: Any = "updates"):
+    def _stream(state: dict[str, Any], stream_mode: Any = "updates", subgraphs: bool = False):
         # Combined stream-mode (#287): "messages" yields LLM token chunks (sharing
         # one message id with the final assembled message), then "updates" yields
-        # the completed step. Mirrors langgraph's (mode, data) tuple contract.
+        # the completed step. With subgraphs=True (#1450) langgraph yields
+        # (namespace, mode, data) — mirrored here with the outer namespace ().
         from langchain_core.messages import AIMessageChunk
 
         words = final_text.split(" ")
         for i, word in enumerate(words):
             piece = word if i == 0 else " " + word
-            yield ("messages", (AIMessageChunk(content=piece, id="ai-1"), {"langgraph_node": "agent"}))
-        yield ("updates", {"agent": {"messages": [AIMessage(content=final_text, id="ai-1")]}})
+            yield ((), "messages", (AIMessageChunk(content=piece, id="ai-1"), {"langgraph_node": "agent"}))
+        yield ((), "updates", {"agent": {"messages": [AIMessage(content=final_text, id="ai-1")]}})
 
     graph.invoke.side_effect = _invoke
     graph.stream.side_effect = _stream
@@ -381,14 +382,16 @@ class TestStream:
         probes: list[Any] = []
         graph = MagicMock(name="graph")
 
-        def graph_events(state: dict[str, Any], stream_mode: Any = "updates"):
+        def graph_events(state: dict[str, Any], stream_mode: Any = "updates", subgraphs: bool = False):
             yield (
+                (),
                 "messages",
                 (AIMessageChunk(content="one", id="ai-1"), {}),
             )
             with mlflow.start_span("stream-body") as probe:
                 probes.append(probe)
                 yield (
+                    (),
                     "updates",
                     {"agent": {"messages": [AIMessage(content="two", id="ai-1")]}},
                 )
@@ -470,10 +473,10 @@ class TestStream:
         agent = LlmAgent(tools=[_trivial_tool])
         _, streaming = compile_to_responses_agent(agent, model="any")
 
-        def _stream(state: dict[str, Any], stream_mode: Any = "updates"):
+        def _stream(state: dict[str, Any], stream_mode: Any = "updates", subgraphs: bool = False):
             # empty-content chunk (e.g. tool-call arg delta) → no text delta
-            yield ("messages", (AIMessageChunk(content="", id="ai-9"), {}))
-            yield ("updates", {"agent": {"messages": [AIMessage(content="final", id="ai-9")]}})
+            yield ((), "messages", (AIMessageChunk(content="", id="ai-9"), {}))
+            yield ((), "updates", {"agent": {"messages": [AIMessage(content="final", id="ai-9")]}})
 
         graph = MagicMock(name="graph")
         graph.stream.side_effect = _stream
@@ -498,10 +501,10 @@ class TestStream:
         agent = LlmAgent(tools=[_trivial_tool])
         _, streaming = compile_to_responses_agent(agent, model="any")
 
-        def _stream(state: dict[str, Any], stream_mode: Any = "updates"):
+        def _stream(state: dict[str, Any], stream_mode: Any = "updates", subgraphs: bool = False):
             # token chunk with no id → delta must fall back to the index, not ""
-            yield ("messages", (AIMessageChunk(content="hi", id=None), {}))
-            yield ("updates", {"agent": {"messages": [AIMessage(content="hi", id=None)]}})
+            yield ((), "messages", (AIMessageChunk(content="hi", id=None), {}))
+            yield ((), "updates", {"agent": {"messages": [AIMessage(content="hi", id=None)]}})
 
         graph = MagicMock(name="graph")
         graph.stream.side_effect = _stream
@@ -532,11 +535,11 @@ class TestStream:
         agent = LlmAgent(tools=[_trivial_tool])
         _, streaming = compile_to_responses_agent(agent, model="any")
 
-        def _stream_with_human(state: dict[str, Any], stream_mode: Any = "updates"):
+        def _stream_with_human(state: dict[str, Any], stream_mode: Any = "updates", subgraphs: bool = False):
             # router re-states the query to the sub-agent (role=user) ...
-            yield ("updates", {"router": {"messages": [HumanMessage(content="routed query")]}})
+            yield ((), "updates", {"router": {"messages": [HumanMessage(content="routed query")]}})
             # ... then the sub-agent answers (role=assistant)
-            yield ("updates", {"sub": {"messages": [AIMessage(content="the answer")]}})
+            yield ((), "updates", {"sub": {"messages": [AIMessage(content="the answer")]}})
 
         graph = MagicMock(name="router_graph")
         graph.stream.side_effect = _stream_with_human
