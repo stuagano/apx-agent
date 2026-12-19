@@ -6,6 +6,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **HandoffAgent transfers end the member's turn (#1449).** New
+  `transfer_ends_turn=True` (the default) builds the compiled
+  `transfer_to_<name>` tools with `return_direct`, so a member's tool loop
+  stops as soon as it calls a transfer — no further model or tool calls, and
+  a later self-tool call can no longer hide the transfer from routing, losing
+  the handoff. `transfer_ends_turn=False` keeps the previous behavior.
+  `LoopAgent`'s `finish_loop` sentinel is unchanged.
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external

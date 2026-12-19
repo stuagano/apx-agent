@@ -1450,6 +1450,7 @@ class HandoffAgent(BaseAgent):
         agents: dict[str, LlmAgent] | list[LlmAgent],
         start: str | None = None,
         max_handoffs: int = 5,
+        transfer_ends_turn: bool = True,
         **settings: Unpack[CompositeSettings],
     ) -> None:
         self._set_settings(settings)
@@ -1461,6 +1462,10 @@ class HandoffAgent(BaseAgent):
         self._agents = agents_dict
         self._start = start
         self._max_handoffs = max_handoffs
+        # transfer_ends_turn=True builds the compiled transfer_to_* tools with
+        # return_direct so a member's loop stops right after it transfers
+        # (#1449); False keeps the legacy plain-tool-call behavior.
+        self._transfer_ends_turn = transfer_ends_turn
 
     def _transfer_tools_for(self, current_name: str) -> list[AgentTool]:
         return [
