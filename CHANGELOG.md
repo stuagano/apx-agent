@@ -1550,6 +1550,13 @@ handoff graph) describes the current graph and how wrappers should adapt.
   unchanged. The `examples/request-context` README curl now shows the real
   native envelope (`id`, `input.messages`, `request_context` inside `input`).
 
+- **The request-context README curl mints a real invocation id (#1495).**
+  That curl sent the literal placeholder `<uuid>` as the envelope `id`, so a
+  reader who copied it unchanged sent the text `<uuid>` and the SDK's UUID
+  envelope validation refused the request. The curl now generates the id with
+  `$(uuidgen)` — the envelope model requires a UUID, and a fresh one per
+  invocation, since resubmitting the same id is treated as a retry. Docs only.
+
 ## [0.7.3] — 2026-11-08
 
 Headline: declared agent memory does real work (context-window trim,
