@@ -1508,18 +1508,15 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
-<<<<<<< HEAD
 - **The dev UI's `.env` helpers are defined once (#1496).** `_find_env_path`,
   `_read_env_file` and `_write_env_file` were verbatim copies in
   `_ui_edit.py` and `_ui_setup.py`; `_ui_setup` now imports them from
   `_ui_edit`, beside the `_find_deploy_root` they build on. No behavior
   change.
-=======
 - **One `_coerce_int` helper (#1497).** The identical integer-coercion helper
   copied into `_eval_chain.py`, `_topology.py` and `_trace_export.py` now lives
   once in a private `_coerce.py` that all three import. No behavior or public
   API change.
->>>>>>> origin/main
 
 ### Added
 
