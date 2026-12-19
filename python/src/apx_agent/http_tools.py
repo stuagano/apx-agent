@@ -40,6 +40,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ._tool_slug import _slug
+
 logger = logging.getLogger(__name__)
 
 _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH"})
@@ -181,14 +183,6 @@ def http_tool(
 _HTTP_METHOD_KEYS = ("get", "post", "put", "delete", "patch")
 
 
-def _slug(text: str) -> str:
-    """Slugify ``text`` into a safe tool name: lowercase, non-alphanumerics → ``_``."""
-    import re
-
-    s = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower()
-    return s or "http_request"
-
-
 def _load_openapi_spec(spec: str) -> dict[str, Any]:
     """Fetch/read ``spec`` and parse it as JSON, falling back to YAML."""
     if spec.startswith("http://") or spec.startswith("https://"):
@@ -287,7 +281,7 @@ def openapi_tool(
                 continue
 
             op_id = operation.get("operationId")
-            name = op_id if op_id else _slug(f"{method_key}_{path}")
+            name = op_id if op_id else _slug(f"{method_key}_{path}", "http_request")
 
             if include is not None:
                 haystacks = [str(op_id or ""), str(path)]
