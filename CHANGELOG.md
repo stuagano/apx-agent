@@ -19,6 +19,7 @@ All notable changes to apx-agent. Format loosely follows
   interrupts, budget accounting, final state, and `values` handling.
   Contract-protected agents (typed output, step policy) keep the previous
   streaming shape: their outer validating node rewrites the final message, so
+  raw unvalidated text must never stream.
 - **Input/output contracts between composed agents (#1451).** Agents in a
   `SequentialAgent` or `HandoffAgent` — handoff members included — can declare
   an input contract (`input_schema`/`input_key`) and an output contract
@@ -46,8 +47,8 @@ All notable changes to apx-agent. Format loosely follows
   "is the tool missing or just not granted?" has one answer. Filters by
   `--catalog`, `--schema` (UC-backed kinds; Genie spaces are workspace-level)
   and `--kind`; `--format json` (or `--json`) emits stable `tools`/`statuses`
+  fields. A kind whose listing is refused or unavailable is reported with a
   distinct status while the other kinds still list. `uc tools` is unchanged.
->>>>>>> origin/main
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external
