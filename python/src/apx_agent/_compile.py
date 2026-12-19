@@ -29,6 +29,7 @@ import inspect
 import json
 import logging
 import re
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -883,7 +884,9 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
     def _step_start_event(i: int, name: str) -> Any:
         """A node that emits one ``step_started`` custom stream event (#1468)
         just before step ``name`` runs — including wrapped (``output_schema``)
-        steps, whose first output would otherwise surface only at completion."""
+        steps, whose first output would otherwise surface only at completion.
+        It also records the step's start clock (#1480) for the completed
+        marker's ``duration_s``."""
         payload: dict[str, Any] = {
             "type": "step_started",
             "sequence": agent._name or "sequence",
@@ -891,16 +894,54 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
             "index": i,
             "path": [*path, name],
         }
+        t0_key = "/".join((*path, name))
 
         async def _emit(state: dict[str, Any]) -> dict[str, Any]:
             from langgraph.config import get_stream_writer
 
             get_stream_writer()(payload)
+            return {"_apx_step_t0": {**(state.get("_apx_step_t0") or {}), t0_key: time.monotonic()}}
+
+        return RunnableLambda(lambda state: _invoke_node_sync(_emit, state), afunc=_emit)
+
+    def _step_completed_event(i: int, name: str, halted: Callable[[dict[str, Any]], bool] | None) -> Any:
+        """A node that emits one ``step_completed`` custom stream event (#1480)
+        just after step ``name`` finishes: the ``step_started`` identity fields
+        plus ``status`` (completed / halted / escalated) and wall-clock
+        ``duration_s`` since the step's start marker (omitted when unknown,
+        e.g. a turn resumed from a checkpoint written before this event)."""
+        t0_key = "/".join((*path, name))
+
+        def _payload(state: dict[str, Any]) -> dict[str, Any]:
+            t0 = (state.get("_apx_step_t0") or {}).get(t0_key)
+            if protected and state.get("_apx_escalation") is not None:
+                status = "escalated"
+            elif halted is not None and halted(state):
+                status = "halted"
+            else:
+                status = "completed"
+            payload: dict[str, Any] = {
+                "type": "step_completed",
+                "sequence": agent._name or "sequence",
+                "step": name,
+                "index": i,
+                "path": [*path, name],
+                "status": status,
+            }
+            if t0 is not None:
+                payload["duration_s"] = round(time.monotonic() - t0, 3)
+            return payload
+
+        async def _emit(state: dict[str, Any]) -> dict[str, Any]:
+            from langgraph.config import get_stream_writer
+
+            get_stream_writer()(_payload(state))
             return {}
 
         return RunnableLambda(lambda state: _invoke_node_sync(_emit, state), afunc=_emit)
 
     start_names: list[str] = []
+    done_names: list[str] = []
     for i, sub in enumerate(agent._agents):
         name = getattr(sub, "_name", None) or f"step_{i}"
         if name in node_names or name in start_names:
@@ -920,7 +961,7 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
         init_name = "_apx_sequence_start"
         while init_name in node_names:
             init_name += "_"
-        graph.add_node(init_name, lambda state: {"_apx_escalation": None, "_apx_step_evidence": []})
+        graph.add_node(init_name, lambda state: {"_apx_escalation": None, "_apx_step_evidence": [], "_apx_step_t0": {}})
         graph.add_edge(START, init_name)
         entry_from = init_name
     else:
@@ -997,11 +1038,19 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
             raise ValueError(f"output_message_path on step {node_names[i]!r} is never shown: "
                              "it neither halts the sequence (output_status_path + halt_statuses) nor is its last step")
     for i, (src, dst) in enumerate(zip(node_names, node_names[1:])):
+        # A completed marker runs after each step (#1480), before the routing
+        # decision — the marker changes no state, so routing is unchanged.
+        halted = _halted(agent._agents[i], agent._halt_statuses)
+        done = f"_apx_step_done_{i}"
+        while done in node_names or done in start_names or done in done_names:
+            done += "_"
+        done_names.append(done)
+        graph.add_node(done, _step_completed_event(i, node_names[i], halted))
+        graph.add_edge(src, done)
         # Insert a continuation node so dst never receives a conversation that
         # ends with src's assistant message (see _sequential_continuation).
         cont = f"_continue_{i}"
         graph.add_node(cont, _sequential_continuation)  # type: ignore[arg-type]  # langgraph StateNode generic can't infer state->dict nodes
-        halted = _halted(agent._agents[i], agent._halt_statuses)
         if protected or halted is not None:
             def route(state: dict[str, Any], halted: Callable[[dict[str, Any]], bool] | None = halted) -> str:
                 if protected and state.get("_apx_escalation") is not None:
@@ -1011,20 +1060,25 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
             if emit is not None:
                 graph.add_node(f"_halt_{i}", emit)  # type: ignore[arg-type]  # langgraph StateNode generic can't infer state->dict nodes
                 graph.add_edge(f"_halt_{i}", END)
-            graph.add_conditional_edges(src, route, {"stop": END, "next": cont, "halt": f"_halt_{i}" if emit else END})
+            graph.add_conditional_edges(done, route, {"stop": END, "next": cont, "halt": f"_halt_{i}" if emit else END})
         else:
-            graph.add_edge(src, cont)
+            graph.add_edge(done, cont)
         graph.add_edge(cont, start_names[i + 1])
         graph.add_edge(start_names[i + 1], dst)
     # The last step's declared message is the answer, whether it halted or finished the sequence.
     last = len(node_names) - 1
+    done = f"_apx_step_done_{last}"
+    while done in node_names or done in start_names or done in done_names:
+        done += "_"
+    graph.add_node(done, _step_completed_event(last, node_names[last], _halted(agent._agents[last], agent._halt_statuses)))
+    graph.add_edge(node_names[-1], done)
     last_emit = _halt_message(agent._agents[last])
     if last_emit is not None:
         graph.add_node(f"_halt_{last}", last_emit)  # type: ignore[arg-type]  # langgraph StateNode generic can't infer state->dict nodes
-        graph.add_edge(node_names[-1], f"_halt_{last}")
+        graph.add_edge(done, f"_halt_{last}")
         graph.add_edge(f"_halt_{last}", END)
     else:
-        graph.add_edge(node_names[-1], END)
+        graph.add_edge(done, END)
 
     return graph.compile()
 
@@ -1911,6 +1965,9 @@ def state_schema() -> Any:
             state: Annotated[dict[str, Any], _merge_state]
             _apx_escalation: dict[str, Any] | None
             _apx_step_evidence: list[dict[str, Any]]
+            # Per-step start timestamps (#1480), keyed by step path, written by
+            # each step's start marker and read by its completed marker.
+            _apx_step_t0: dict[str, float]
 
         _APX_STATE_CLS = ApxState
     return _APX_STATE_CLS

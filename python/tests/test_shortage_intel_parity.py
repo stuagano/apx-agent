@@ -124,12 +124,14 @@ class TestTopologyParity:
         # either directly, or through synthetic framework nodes (the
         # SequentialAgent inserts a ``_continue_*`` node between steps so the
         # next LLM step never receives a conversation ending in an assistant
-        # message, see _compile._sequential_continuation, and a
+        # message, see _compile._sequential_continuation, a
         # ``_apx_step_start_*`` node before each step that emits the step-start
-        # stream event, #1468). Linear order is preserved either way: dst is
-        # reachable from src through framework nodes only.
+        # stream event, #1468, and a ``_apx_step_done_*`` node after each step
+        # that emits the step-completed stream event, #1480). Linear order is
+        # preserved either way: dst is reachable from src through framework
+        # nodes only.
         def _framework(name: str) -> bool:
-            return name.startswith(("_continue_", "_apx_step_start_"))
+            return name.startswith(("_continue_", "_apx_step_start_", "_apx_step_done_"))
 
         def _reachable(src: str, dst: str) -> bool:
             frontier = [src]

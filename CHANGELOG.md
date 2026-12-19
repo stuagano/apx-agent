@@ -61,6 +61,22 @@ handoff graph) describes the current graph and how wrappers should adapt.
   `docs/agents/composition.md` documents the shape and the paths that carry
   it.
 
+- **Per-step completed events in a `SequentialAgent` stream (#1480).** Each
+  step now also announces when it ends — `{"type": "step_completed",
+  "sequence", "step", "index", "path", "status", "duration_s"}` — just after
+  it finishes, so a client can mark a step done and show how long it took.
+  `status` is `completed`, `halted` (the step's declared status is one of the
+  sequence's `halt_statuses`) or `escalated` (the step failed in an
+  escalating sequence); `duration_s` is wall-clock seconds from the step's
+  start event, omitted when unknown (a turn resumed from an older
+  checkpoint). The event surfaces on the same paths as `step_started`:
+  `response.apx_step_completed` on the Responses streaming path, an
+  empty-delta chunk with `custom_outputs["step_completed"]` on the ChatAgent
+  path, the `emit_event` callback on `run_graph_turn`, and LangGraph's
+  `"custom"` stream mode on the compiled graph. Text, ordering, start events,
+  approvals and budget accounting are unchanged — clients that ignore the
+  event see exactly what they saw before. Framework nodes announce nothing.
+
 - **Composition registry follow-ups: prebuilt leaves, per-use leaf
   configuration, shared ids, handoff options (#1473).**
   `build_from_registry` takes `agents={id: agent}` to supply prebuilt
