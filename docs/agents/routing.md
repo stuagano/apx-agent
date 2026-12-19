@@ -130,8 +130,13 @@ triage = HandoffAgent(
   The input still ends with a plain user message, and none of the synthetic
   handoff text leaks into the final output.
 - **Nesting.** A `HandoffAgent` used as a `SequentialAgent` step receives the
-  sequence's keyed state, so a receiving member also sees the typed outputs
-  earlier sequence steps published to their `output_key`s.
+  conversation the handoff stage started with, so a receiving member also sees
+  the earlier sequence steps' outputs — including the typed outputs published
+  to their `output_key`s as keyed state. A consumed transfer never re-runs the
+  receiving member, and the next sequence step gets the handoff's final answer
+  once. The reverse nesting (a `SequentialAgent` as a member) is rejected with
+  a clear `ValueError` at compile. See
+  [a HandoffAgent stage in a fixed pipeline](composition.md#a-handoffagent-stage-in-a-fixed-pipeline).
 
 ## KeywordRouter — keyword-based routing
 

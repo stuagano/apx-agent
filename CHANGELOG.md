@@ -6,6 +6,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **A `HandoffAgent` step inside a `SequentialAgent` is reliable (#1453).**
+  Fixed pipelines can mix fixed and model-routed stages — `SequentialAgent`
+  owns the order and a nested `HandoffAgent` routes between its members. A
+  member that receives a transfer now also receives the earlier sequence
+  steps' outputs (the conversation the handoff stage started with, previously
+  dropped to just the original user query), a consumed transfer no longer
+  re-runs the receiving member up to `max_handoffs` (routing reads the hop the
+  member that just ran recorded, not the stale transfer in the message
+  history), and the next sequence step receives the handoff's final answer
+  once instead of repeated member outputs. The reverse nesting — a
+  `SequentialAgent` as a `HandoffAgent` member — now fails at compile with a
+  clear `ValueError` naming the member instead of an `AttributeError` deep in
+  the compiler. `docs/agents/composition.md` documents the pattern and when to
+  prefer it over a top-level `HandoffAgent`.
 - **Workflow specs declare UC MCP services and registered agents (#1435).**
   The declarative workflow spec v1 gains a `mcp_service` tool kind — a
   three-part Unity Catalog MCP service name plus an optional `tools`
