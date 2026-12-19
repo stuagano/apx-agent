@@ -30,11 +30,12 @@ _SQLALCHEMY_MISSING = (
 )
 
 
-def _require_sqlalchemy() -> Any:
+def _import_sqlalchemy_or_raise(missing_message: str) -> Any:
+    """Import and return sqlalchemy, raising ``ImportError(missing_message)`` if absent."""
     try:
-        import sqlalchemy
-    except ImportError as e:
-        raise ImportError(_SQLALCHEMY_MISSING) from e
+        import sqlalchemy  # noqa: PLC0415
+    except ImportError as e:  # pragma: no cover — exercised only without extra
+        raise ImportError(missing_message) from e
     return sqlalchemy
 
 
@@ -57,7 +58,7 @@ def build_lakebase_engine(
 
     Raises ``ImportError`` if sqlalchemy is not installed.
     """
-    _require_sqlalchemy()
+    _import_sqlalchemy_or_raise(_SQLALCHEMY_MISSING)
     from sqlalchemy import URL, create_engine, event as sa_event  # noqa: PLC0415
 
     # The Postgres role IS the authenticated Databricks principal (the token is

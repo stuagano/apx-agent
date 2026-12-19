@@ -44,6 +44,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from ._lakebase_engine import _import_sqlalchemy_or_raise
 from ._memory import (
     EmbeddingFn,
     Memory,
@@ -72,11 +73,7 @@ _SQLALCHEMY_MISSING = (
 
 
 def _require_sqlalchemy() -> Any:
-    try:
-        import sqlalchemy
-    except ImportError as e:  # pragma: no cover — exercised only without extra
-        raise ImportError(_SQLALCHEMY_MISSING) from e
-    return sqlalchemy
+    return _import_sqlalchemy_or_raise(_SQLALCHEMY_MISSING)
 
 
 # ---------------------------------------------------------------------------
