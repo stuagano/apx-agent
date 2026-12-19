@@ -19502,6 +19502,36 @@ def migrate_export_ka(ka_ref: str | None, supervisor_ref: str | None, tool_id: s
     click.echo(f"Wrote {output}")
 
 
+@migrate.command("preflight")
+@click.argument("supervisor")
+@click.option("--model", default="databricks-claude-sonnet-4-6", show_default=True,
+              help="Chat model the migrated agent will declare; preflight checks its Unity Gateway service.")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Prompt path (default: migrate-preflight-prompt.md in the current directory).")
+def migrate_preflight(supervisor: str, model: str, output: Path | None) -> None:
+    """Read-only preflight for migrating a Supervisor Agent (#1522).
+
+    SUPERVISOR is the supervisor's bare id or its full supervisor-agents/{id}
+    name. Checks auth, access to the supervisor and each of its tools, and the
+    Apps, warehouse and model prerequisites; each check prints its status and,
+    on a failure, how to fix it. When everything passes, a filled-in
+    coding-agent prompt is written. Nothing in the workspace is modified.
+    """
+    from .migrate.preflight import PROMPT_FILENAME, run_preflight
+
+    try:
+        report = run_preflight(supervisor, model=model, output=output or Path(PROMPT_FILENAME))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    for check in report.checks:
+        click.echo(f"{check.status.value:<5}{check.name}: {check.detail}")
+        if check.fix:
+            click.echo(f"      fix: {check.fix}")
+    if not report.ok:
+        sys.exit(1)
+    click.echo(f"\nwrote {report.prompt_path}")
+
+
 # Names the navigation tests import. ``main`` is the real Click root.
 cli = main
 _w = _require_sdk
