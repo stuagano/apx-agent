@@ -57,12 +57,12 @@ def _pipeline() -> SequentialAgent:
 
 
 def _replies() -> list[AIMessage]:
-    # The analyst's second reply is its continuation after the transfer tool's
-    # marker result; the reviewer and writer answer without transferring.
+    # The transfer is return_direct (transfer_ends_turn=True), so the analyst's
+    # turn ends at the transfer — there is no post-transfer continuation reply.
+    # The reviewer and writer answer without transferring.
     return [
         AIMessage(content="intake summary"),
         AIMessage(content="analysis done", tool_calls=[_transfer("reviewer", "ready", "t1")]),
-        AIMessage(content=""),
         AIMessage(content="review done"),
         AIMessage(content="final report"),
     ]
@@ -84,7 +84,7 @@ async def test_compiled_pipeline_runs_handoff_step(monkeypatch: pytest.MonkeyPat
     assert result["messages"][-1].content == "final report"
     # Every scripted reply was consumed exactly once: the reviewer was not
     # re-run by the consumed transfer, and nothing stopped early.
-    assert len(model.seen) == 5
+    assert len(model.seen) == 4
 
     reviewer_prompts = _reviewer_prompts(model)
     assert len(reviewer_prompts) == 1
@@ -108,7 +108,7 @@ async def test_inprocess_pipeline_runs_handoff_step(monkeypatch: pytest.MonkeyPa
     final = await _pipeline().run([Message(role="user", content="open case 7")], request)
 
     assert final == "final report"
-    assert len(model.seen) == 5
+    assert len(model.seen) == 4
     reviewer_prompts = _reviewer_prompts(model)
     assert len(reviewer_prompts) == 1
     assert any(m.content == "intake summary" for m in reviewer_prompts[0])
@@ -116,9 +116,10 @@ async def test_inprocess_pipeline_runs_handoff_step(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.asyncio
 async def test_standalone_handoff_does_not_rerun_receiver(monkeypatch: pytest.MonkeyPatch) -> None:
+    # return_direct ends the analyst's turn at the transfer, so the script is
+    # just the transfer and the receiver's single reply.
     model = _model(monkeypatch, [
         AIMessage(content="analysis done", tool_calls=[_transfer("reviewer", "ready", "t1")]),
-        AIMessage(content=""),
         AIMessage(content="review done"),
     ])
     handoff = HandoffAgent(
@@ -131,7 +132,7 @@ async def test_standalone_handoff_does_not_rerun_receiver(monkeypatch: pytest.Mo
     assert result["messages"][-1].content == "review done"
     # The old routing re-found the consumed transfer in the message history and
     # re-ran the reviewer until max_handoffs; the reviewer runs exactly once.
-    assert len(model.seen) == 3
+    assert len(model.seen) == 2
 
 
 def test_sequential_member_rejected_with_clear_error() -> None:
