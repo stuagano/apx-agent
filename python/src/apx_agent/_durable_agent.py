@@ -25,6 +25,11 @@ from ._platform_tools import ClientFor, platform_tool_leaves
 
 logger = logging.getLogger(__name__)
 
+# Graph custom stream events get this stream's agent.* event names on the
+# durable SSE stream (#1488); an event already named agent.* (agent.handoff)
+# passes through as emitted.
+_SSE_EVENT_TYPES = {"step_started": "agent.step.started", "step_completed": "agent.step.finished"}
+
 if TYPE_CHECKING:
     from ._apps_authorization import AuthorizationPlan
     from ._models import AgentConfig
@@ -359,6 +364,7 @@ def compile_durable_handlers(
         return {"messages": [m.model_dump(mode="json") for m in messages]}
 
     def execute(value: Any, context: Any, auth: Any, emit_message: Callable[[Any], None] | None,
+                emit_event: Callable[[Any], None] | None,
                 platform: dict[str, list[Any]]) -> dict[str, Any]:
         recovering = bool(getattr(context, "is_recovery", False))
         user_ws = auth.client_for("user") if auth is not None else None
@@ -441,6 +447,7 @@ def compile_durable_handlers(
             graph, agent, input_messages,
             config=config, resume=resume, read_interrupt=_pending,
             emit_message=emit_message,
+            emit_event=emit_event,
             invocation_id=context.invocation_id if recovery else None,
             recovery=recovering,
             domain_input=domain_input,
@@ -472,6 +479,14 @@ def compile_durable_handlers(
             event = {"type": "agent.message.delta", "message": message.model_dump(mode="json")}
             asyncio.run_coroutine_threadsafe(context.emit(event), loop).result()
 
+        def emit_event(event: Any) -> None:
+            # Graph stream events ride the same SSE stream as typed agent.*
+            # events (#1488); clients that ignore unknown event types see
+            # unchanged output.
+            if isinstance(event, dict) and event.get("type") in _SSE_EVENT_TYPES:
+                event = {**event, "type": _SSE_EVENT_TYPES[event["type"]]}
+            asyncio.run_coroutine_threadsafe(context.emit(event), loop).result()
+
         # Sync graph/checkpoint tools run outside the server's event loop.
         can_emit = callable(getattr(context, "emit", None))
         auth = request_auth(context)
@@ -498,6 +513,7 @@ def compile_durable_handlers(
             result = await asyncio.to_thread(
                 execute, value, context, auth,
                 emit_message if can_emit and not report.streaming_buffered else None,
+                emit_event if can_emit else None,
                 platform,
             )
         finally:

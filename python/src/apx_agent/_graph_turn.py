@@ -150,13 +150,15 @@ def run_graph_turn(
             result = graph.invoke(graph_input, **({"config": config} if config else {}), **_graph_context(agent))
         else:
             result = None
-            from ._stream import is_control_flow_message, streams_live, turn_event
+            from ._stream import handoff_target, is_control_flow_message, streams_live, turn_event
 
             # subgraphs=True (#1450): nested composite members stream their
             # tokens and tool events live, namespaced, instead of bursting when
             # the member finishes. Only the outer graph's (empty-namespace)
             # values close the turn — subgraphs echo their own values channels.
             subgraphs = streams_live(agent)
+            handoff_path: list[str] = []  # the members this turn's transfers visited
+            hop_index = 0
             for item in graph.stream(
                 graph_input, stream_mode=["messages", "values", "custom"], subgraphs=subgraphs,
                 **({"config": config} if config else {}), **_graph_context(agent),
@@ -164,7 +166,23 @@ def run_graph_turn(
                 namespace, mode, value = turn_event(item, subgraphs)
                 if mode == "messages":
                     message = value[0]
-                    if not is_control_flow_message(message):
+                    if is_control_flow_message(message):
+                        # Routing messages stay hidden as text (#1488): a
+                        # transfer still announces itself as one typed
+                        # agent.handoff event, from the member whose subgraph
+                        # streamed the sentinel to the member it names.
+                        target = handoff_target(message)
+                        if emit_event is not None and target is not None and namespace:
+                            source = namespace[-1].split(":", 1)[0]
+                            if not handoff_path or handoff_path[-1] != source:
+                                handoff_path.append(source)
+                            handoff_path.append(target)
+                            emit_event({
+                                "type": "agent.handoff", "from": source, "to": target,
+                                "index": hop_index, "path": list(handoff_path),
+                            })
+                            hop_index += 1
+                    else:
                         emit_message(message)
                 elif mode == "custom":
                     # Per-step agent-start events (#1468); dropped when the

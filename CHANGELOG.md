@@ -86,6 +86,21 @@ handoff graph) describes the current graph and how wrappers should adapt.
   approvals and budget accounting are unchanged — clients that ignore the
   event see exactly what they saw before. Framework nodes announce nothing.
 
+- **Handoff transfers surface on the stream as `agent.handoff` events
+  (#1488).** A `HandoffAgent`'s routing was invisible to streaming clients:
+  the control-flow filter that keeps `transfer_to_*` calls and `HANDOFF:`
+  sentinels out of client text also hid every transfer. Now the executed
+  transfer's sentinel emits one typed event — `{"type": "agent.handoff",
+  "from", "to", "index", "path"}` (`from` the member that handed off, `to`
+  the member named, 0-based `index` within the turn, `path` the members the
+  transfers visited) — between the two members' text. The event surfaces
+  through the `emit_event` callback on `run_graph_turn` and, on the durable
+  host, on the SSE stream as `agent.handoff`, where the #1468/#1480 step
+  markers ride along as `agent.step.started` / `agent.step.finished`. The
+  transfer call, the sentinel and `finish_loop` bookkeeping still never
+  appear as text, and clients that ignore the new event types see exactly
+  what they saw before. `docs/agents/routing.md` documents the event.
+
 - **Composition registry follow-ups: prebuilt leaves, per-use leaf
   configuration, shared ids, handoff options (#1473).**
   `build_from_registry` takes `agents={id: agent}` to supply prebuilt
