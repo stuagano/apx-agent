@@ -6,6 +6,25 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Composition registry follow-ups: prebuilt leaves, per-use leaf
+  configuration, shared ids, handoff options (#1473).**
+  `build_from_registry` takes `agents={id: agent}` to supply prebuilt
+  `LlmAgent` leaves — an instance with its own tools, callbacks or `model`
+  replaces the declared leaf everywhere its id is referenced, and the entry
+  may declare only `prompt`/`prompt_file`. A sequence step may be an object
+  `{"id": ..., "output"/"output_key"/"input"/"input_key": ...}` declaring
+  per-use contracts, so one leaf can be an untyped handoff member and a
+  typed sequence step without a second id (identical overrides share one
+  instance; plain references are unchanged). Composition entries may live in
+  a top-level `compositions` map whose ids may repeat an agent entry's id —
+  a sequence named like one of its steps; references resolve to the
+  `agents` entry first and a shared-id composition builds under
+  `<id>#composition`, so callers find both. Handoff entries declare
+  `max_handoffs`, `transfer_ends_turn`, the per-member `handoffs`
+  allowlist (#1452) and the `model`/`description` settings, validated at
+  parse time with the entry and field named. Registries using none of the
+  new options build exactly as before; the JSON Schema artifact is
+  regenerated in step.
 - **Agent contract gaps closed: refs, tolerant parsing, own findings,
   grounding (#1466).** `output_schema` / `input_schema` accept contract refs:
   `agent:<id>` resolves to a sibling step's published output contract and

@@ -33,7 +33,12 @@
       "sequence": ["classify", "draft"]
     },
     "support_team": {
-      "handoff": {"start": "classify", "members": ["classify", "draft"]}
+      "handoff": {
+        "start": "classify",
+        "members": ["classify", "draft"],
+        "max_handoffs": 4,
+        "description": "Hands a classified ticket between triage and drafting."
+      }
     }
   }
 }
