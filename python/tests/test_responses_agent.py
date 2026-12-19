@@ -575,7 +575,7 @@ class TestUserScopeAuth:
         captured: dict[str, Any] = {}
 
         def _spy_compile(  # noqa: ANN001
-            agent_arg, *, ws, service_ws, model, headers=None
+            agent_arg, *, ws, service_ws, model, headers=None, request=None
         ):
             captured["ws"] = ws
             captured["service_ws"] = service_ws

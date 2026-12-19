@@ -455,7 +455,12 @@ def _apply_remote_leaf_bindings(
             children = [(child, "handoff") for child in agent._agents.values()]
             all_names = list(agent._agents.keys())
             for name in all_names:
-                handoff_siblings[name] = frozenset(n for n in all_names if n != name)
+                # The member's own allowlist narrows its transferable siblings
+                # (#1452); without one, every other member.
+                if agent._handoffs is None:
+                    handoff_siblings[name] = frozenset(n for n in all_names if n != name)
+                else:
+                    handoff_siblings[name] = agent._handoffs[name]
         else:
             logical_name = getattr(agent, "_name", None)
             if isinstance(logical_name, str) and logical_name:

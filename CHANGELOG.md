@@ -6,6 +6,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`HandoffAgent` per-member handoff allowlists and a direct-routing hook
+  (#1452).** `handoffs={"analyst": ["reviewer"], "reviewer": ["writer"],
+  "writer": []}` restricts which peers each member may transfer to: a member
+  is offered `transfer_to_<name>` tools only for its allowed targets, on the
+  in-process path and the compiled runtime alike, and a transfer naming a
+  member that is not allowed does not route there. Keys and targets are
+  validated at construction, member contracts are checked only along allowed
+  edges, and a remote-bound member's transferable siblings follow the same
+  allowlist. `route=...` picks the first member of a turn without a model
+  call — returning a member name starts the turn there (the `start` member's
+  model call never happens), `None` or an unknown name starts at `start` as
+  before; the hook receives the turn's messages and request and also applies
+  inside a `SequentialAgent` step. With neither option set, behavior is
+  unchanged. `docs/agents/routing.md` documents both options.
 - **A `HandoffAgent` step inside a `SequentialAgent` is reliable (#1453).**
   Fixed pipelines can mix fixed and model-routed stages — `SequentialAgent`
   owns the order and a nested `HandoffAgent` routes between its members. A
