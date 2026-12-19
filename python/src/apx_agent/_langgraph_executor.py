@@ -198,6 +198,7 @@ class LangGraphExecutor:
         *,
         user_ws: "WorkspaceClient | None" = None,
         service_ws: "WorkspaceClient | None" = None,
+        request: Any | None = None,
     ) -> None:
         """Initialise a LangGraphExecutor without compiling the graph yet.
 
@@ -213,6 +214,11 @@ class LangGraphExecutor:
         :param user_ws: Per-request OBO client, or ``None`` when no forwarded
             identity is available.
         :param service_ws: App service client, or ``None`` when unavailable.
+        :param request: The request this executor serves, compiled into the
+            graph for a ``HandoffAgent``'s ``route`` hook (#1452). Executors
+            are per request on the paths that pass one, so the compiled
+            closure never crosses requests; a long-lived executor that omits
+            it compiles with ``None``.
         """
         if ws is not None and user_ws is not None:
             raise ValueError("ws and user_ws cannot both be provided")
@@ -221,6 +227,7 @@ class LangGraphExecutor:
         self._service_ws = service_ws
         self._model = model
         self._checkpointer = checkpointer
+        self._request = request
         self._compiled_cache: dict[tuple[str, int], Any] = {}
 
     def handles_tools_internally(self) -> bool:
@@ -264,6 +271,7 @@ class LangGraphExecutor:
                 service_ws=self._service_ws,
                 model=model,
                 checkpointer=self._checkpointer,
+                request=self._request,
             )
         return self._compiled_cache[cache_key]
 

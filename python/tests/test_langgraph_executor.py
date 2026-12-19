@@ -107,6 +107,7 @@ class TestHandlesToolsInternally:
             service_ws=None,
             model="legacy-model",
             checkpointer=checkpointer,
+            request=None,
         )
 
     def test_legacy_ws_compiles_as_user_only_identity(self) -> None:
@@ -128,6 +129,7 @@ class TestHandlesToolsInternally:
             service_ws=None,
             model="any-model",
             checkpointer=None,
+            request=None,
         )
 
     def test_conflicting_legacy_and_explicit_user_clients_are_rejected(self) -> None:
@@ -161,6 +163,7 @@ class TestHandlesToolsInternally:
             service_ws=service_ws,
             model="any-model",
             checkpointer=None,
+            request=None,
         )
 
     def test_handles_tools_internally(self) -> None:

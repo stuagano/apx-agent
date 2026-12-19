@@ -90,6 +90,49 @@ Each agent's `description` becomes the transfer tool's description visible to th
 
 By default (`transfer_ends_turn=True`) a member that calls `transfer_to_<name>` stops immediately: the compiled transfer tool returns directly, so the member makes no further model or tool calls and control passes to the named peer. Without this the transfer is an ordinary tool call — the member can keep calling its own tools or writing text afterwards, and a later tool call hides the transfer from routing, so the turn can end without the handoff happening. Pass `transfer_ends_turn=False` to keep that legacy behavior.
 
+### Per-member handoff allowlist
+
+By default every member can transfer to every other member. Pass `handoffs` to restrict, per member, which peers it may transfer to — for example a fixed flow where the analyst hands to the reviewer and the reviewer to the writer, with no jumping ahead and no handing back:
+
+```python
+flow = HandoffAgent(
+    agents={"analyst": analyst, "reviewer": reviewer, "writer": writer},
+    start="analyst",
+    handoffs={
+        "analyst": ["reviewer"],
+        "reviewer": ["writer"],
+        "writer": [],  # the writer never hands off
+    },
+)
+```
+
+- A member is offered `transfer_to_<name>` tools only for its allowed targets, on the in-process `run()` path and the compiled runtime used when the agent is served.
+- A transfer to a member that is not allowed does not route there: the model never sees the tool, and a transfer call naming a disallowed member is ignored rather than followed.
+- Names are validated at construction: a key or a target that is not a member raises `ValueError`, and a member cannot allow a transfer to itself. A member missing from the dict gets no transfer tools.
+- Member contracts (below) are checked only along the allowed edges — construction no longer rejects a pair that could never transfer.
+- The `route` hook (next section) is the caller's explicit choice of first member and is not limited by the allowlist.
+
+### Direct-routing hook
+
+Pass `route` to choose the first member of each turn without a model call — for example when the caller already knows which member should handle the request from a UI selection or a request field:
+
+```python
+def route(messages, request):
+    # messages: the conversation so far (LangChain messages)
+    # request: the request this turn runs under
+    return "reviewer"  # or None to start at `start`
+
+flow = HandoffAgent(
+    agents={"analyst": analyst, "reviewer": reviewer, "writer": writer},
+    start="analyst",
+    route=route,
+)
+```
+
+- The hook runs before any member. Returning a member name starts the turn there — the configured `start` member's model call never happens. Returning `None` (or a name that is not a member) starts at `start` as before.
+- `request` is the request the turn runs under: the caller's request on the direct `run()`/`stream()` path, the served request payload on the Responses endpoint, and `None` when the graph is compiled without one.
+- Works the same when the `HandoffAgent` is a `SequentialAgent` step.
+
 ### Contracts between members
 
 Members of a `HandoffAgent` may declare the same typed contracts as
