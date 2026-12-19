@@ -250,9 +250,9 @@ def test_run_graph_turn_emits_step_start_events(monkeypatch: pytest.MonkeyPatch)
         emit_message=messages.append, emit_event=events.append,
     )
 
-    assert [e["step"] for e in events] == ["s1", "s2", "s3"]
-    assert [e["index"] for e in events] == [0, 1, 2]
-    assert all(e["type"] == "step_started" and e["sequence"] == "pipeline" for e in events)
+    assert [e["step"] for e in events if e["type"] == "step_started"] == ["s1", "s2", "s3"]
+    assert [e["index"] for e in events if e["type"] == "step_started"] == [0, 1, 2]
+    assert all(e["sequence"] == "pipeline" for e in events if e["type"] == "step_started")
     # Text and final state are unchanged by the new events.
     assert [m.content for m in turn.messages if isinstance(m.content, str)] == [
         "one", SEQUENTIAL_CONTINUATION, "two", SEQUENTIAL_CONTINUATION, "three",

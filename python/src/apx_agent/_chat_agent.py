@@ -643,6 +643,24 @@ def _step_started_chunk(payload: dict[str, Any]) -> Any:
     )
 
 
+def _step_completed_chunk(payload: dict[str, Any]) -> Any:
+    """A ChatAgentChunk announcing that a sequential step finished (#1480).
+
+    Empty delta — no client-visible text — with the event under
+    ``custom_outputs["step_completed"]``, mirroring ``_step_started_chunk``.
+    """
+    from mlflow.types.agent import ChatAgentChunk, ChatAgentMessage
+
+    return ChatAgentChunk(
+        delta=ChatAgentMessage(
+            role="assistant",
+            content="",
+            id=f"step-{uuid.uuid4().hex[:8]}",
+        ),
+        custom_outputs={"step_completed": payload},
+    )
+
+
 # ---------------------------------------------------------------------------
 # ApxChatAgent — the MLflow-compatible wrapper
 # ---------------------------------------------------------------------------
@@ -1263,10 +1281,14 @@ def chat_agent_for(
                     ):
                         namespace, mode, chunk = turn_event(item, subgraphs)
                         if mode == "custom":
-                            # Per-step agent-start events (#1468): an empty
-                            # delta carrying the event in custom_outputs.
+                            # Per-step agent start/completed events (#1468,
+                            # #1480): an empty delta carrying the event in
+                            # custom_outputs.
                             if isinstance(chunk, dict):
-                                yield _step_started_chunk(chunk)
+                                if chunk.get("type") == "step_completed":
+                                    yield _step_completed_chunk(chunk)
+                                else:
+                                    yield _step_started_chunk(chunk)
                             continue
                         if not isinstance(chunk, dict):
                             continue
