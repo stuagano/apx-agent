@@ -6,6 +6,46 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Workflow specs declare UC MCP services and registered agents (#1435).**
+  The declarative workflow spec v1 gains a `mcp_service` tool kind — a
+  three-part Unity Catalog MCP service name plus an optional `tools`
+  allowlist of the service's tools — and a per-step `agent` field that
+  references a registered agent by name instead of a URL or an inline
+  definition. Validation rejects malformed service names and unknown kinds
+  with errors that name the field and the offending value; existing v1 specs
+  validate unchanged. Resolution stays declarative: the compiler reports both
+  as platform gaps, and `docs/design/workflow-spec.md` documents how the Tool
+  Registry (Unity Catalog through Unity Gateway) and the Agent Registry would
+  resolve them at runtime. The expense-approval example declares one of each.
+- **Input/output contracts between composed agents (#1451).** Agents in a
+  `SequentialAgent` or `HandoffAgent` — handoff members included — can declare
+  an input contract (`input_schema`/`input_key`) and an output contract
+  (`output_schema`/`output_key`). Construction checks that each step's output
+  contract satisfies the next step's input contract (adjacent pairs in a
+  sequence, every transfer edge in a handoff) and fails with an error naming
+  both ends. A handoff member's output is validated against its output
+  contract before the transfer completes — an invalid output is never
+  delivered — and a receiving member now sees the real sending member's name
+  (the generic "upstream agent" label is gone), the transfer's `context`
+  argument, the visited member path, and the validated outputs of earlier hops
+  in order, including typed outputs published by earlier sequence steps when
+  the handoff is nested as a sequence step. A sequence step may also be a
+  `{ContractType: agent}` mapping that resolves at construction against the
+  previous step's output contract, so routing can select the next agent by
+  output contract type. Agents that declare no contracts behave exactly as
+  before.
+- **`apx-agent tools list` discovers governed tools in one place (#1431).**
+  The read-only command extends `uc tools` (Unity Catalog functions only) to
+  every kind the Tool Registry governs through Unity Gateway: Unity Catalog
+  functions, Unity Catalog MCP services and Genie spaces. Each row shows the
+  full three-part name (space identifier and title for Genie spaces), kind,
+  description, tags and the *caller's* grants — effective UC privileges for
+  functions and MCP services, the workspace object ACL for Genie spaces — so
+  "is the tool missing or just not granted?" has one answer. Filters by
+  `--catalog`, `--schema` (UC-backed kinds; Genie spaces are workspace-level)
+  and `--kind`; `--format json` (or `--json`) emits stable `tools`/`statuses`
+  fields. A kind whose listing is refused or unavailable is reported with a
+  distinct status while the other kinds still list. `uc tools` is unchanged.
 - **Builder deploys record the app URL in the agent registry (#1456).**
   `promote_agent_to_prod` gains `endpoint_url`, written to the promoted
   `prod` row so name-based resolution (#1439) has a URL to route to. On a

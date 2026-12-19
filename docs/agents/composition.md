@@ -145,8 +145,47 @@ shared-state runtime. Nested sequence instructions remain scoped to their own
 children. Typed answers are buffered until accepted; typed sequences emit
 compiled step outputs instead of the untyped direct runner's Markdown step
 headers. These sequences require compiler-supported agent types. Parallel
-branches, loop bodies, and handoff members currently reject typed declarations.
+branches and loop bodies reject typed declarations; `HandoffAgent` members
+may declare them — see [Routing](routing.md#contracts-between-members).
 See [LlmAgent typed output](llm-agent.md#typed-output) for errors and schema options.
+
+### Contract checks at construction
+
+When two adjacent steps both declare contracts and the producer publishes the
+slot the consumer reads (`output_key` equals `input_key`), the sequence checks
+at construction that the producer's output contract satisfies the consumer's
+input contract: every required input field must exist in the output schema
+with a compatible type. A mismatch raises at construction naming both steps:
+
+```python
+SequentialAgent([
+    Agent(name="extract", output_schema=Finding, output_key="finding"),
+    Agent(name="review", input_schema=ReviewInput, input_key="finding"),
+])
+# ValueError: Contract mismatch: 'extract' output does not satisfy 'review'
+# input: missing required field 'verdict'
+```
+
+A step that declares no contract is unchecked, so existing untyped chains
+behave exactly as before. When the slots differ, the consumer's typed input
+arrives from the caller's data part or an earlier step, so no direct contract
+is checked either.
+
+A step may instead be a `{ContractType: agent}` mapping, which routes by
+output contract type instead of agent name: the mapping resolves at
+construction against the previous step's declared `output_schema` (base
+classes included), so the selected branch is fixed before any run and its own
+input contract is checked like any other step. A mapping with no matching
+route, or one whose previous step declares no `output_schema`, raises at
+construction:
+
+```python
+pipeline = SequentialAgent([
+    Agent(name="extract", output_schema=Finding, output_key="finding"),
+    {Finding: Agent(name="review", input_schema=Finding, input_key="finding"),
+     Report: Agent(name="summarize")},
+])
+```
 
 The same contract can be declared on a named remote leaf: an attached data part
 is validated directly before `output_key` is written. See

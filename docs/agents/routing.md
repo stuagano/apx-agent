@@ -86,6 +86,53 @@ triage = HandoffAgent(
 
 Each agent's `description` becomes the transfer tool's description visible to the LLM — same rule as `RouterAgent`: write it like documentation. This holds on both paths: in-process `run()` and the compiled LangGraph used when the agent is served (#634). Agents with no `description` fall back to `Hand off to the <name> agent.`
 
+### Contracts between members
+
+Members of a `HandoffAgent` may declare the same typed contracts as
+`SequentialAgent` steps: `output_schema` for what a member produces and
+`input_schema`/`input_key` for what it accepts.
+
+```python
+from pydantic import BaseModel, ConfigDict
+from apx_agent import Agent, HandoffAgent
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    record_id: int
+    evidence: list[str]
+
+
+triage = HandoffAgent(
+    agents={
+        "analyst": Agent(name="analyst", output_schema=Finding),
+        "reviewer": Agent(name="reviewer", input_schema=Finding, input_key="finding"),
+    },
+    start="analyst",
+)
+```
+
+- **Construction check.** Every member can transfer to every other member, so
+  construction checks each transfer edge: the source's output contract must
+  satisfy the target's input contract. A mismatch raises a `ValueError` naming
+  both members. Members that declare no contracts are unchecked and keep the
+  previous behavior.
+- **Validation before handoff.** A member's output — its last content-bearing
+  answer — is validated against its `output_schema` before control moves on.
+  An invalid output raises `OutputValidationError` and is never delivered.
+  When the target declares an `input_schema`, the sender's validated output is
+  validated against it as well.
+- **What the receiving member sees.** The transfer input names the real
+  sending member (never the generic "upstream agent" label) and, once any
+  member declares a contract, also carries the transfer's `context` argument,
+  the visited member path, and the validated outputs of earlier hops in order.
+  The input still ends with a plain user message, and none of the synthetic
+  handoff text leaks into the final output.
+- **Nesting.** A `HandoffAgent` used as a `SequentialAgent` step receives the
+  sequence's keyed state, so a receiving member also sees the typed outputs
+  earlier sequence steps published to their `output_key`s.
+
 ## KeywordRouter — keyword-based routing
 
 Routes without an LLM call. Use when the routing rule is a keyword match and you want deterministic, zero-latency routing.
