@@ -6,7 +6,6 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
-<<<<<<< HEAD
 - **`HandoffAgent` per-member handoff allowlists and a direct-routing hook
   (#1452).** `handoffs={"analyst": ["reviewer"], "reviewer": ["writer"],
   "writer": []}` restricts which peers each member may transfer to: a member
@@ -21,7 +20,6 @@ All notable changes to apx-agent. Format loosely follows
   before; the hook receives the turn's messages and request and also applies
   inside a `SequentialAgent` step. With neither option set, behavior is
   unchanged. `docs/agents/routing.md` documents both options.
-=======
 - **Declarative composition registry: build `LlmAgent`, `SequentialAgent` and
   `HandoffAgent` from JSON or YAML (#1465).** A registry names agents and
   composes them by id — agent entries (`prompt` or `prompt_file`, `tools`,
@@ -44,7 +42,6 @@ All notable changes to apx-agent. Format loosely follows
   `docs/agents/composition.md` and a runnable
   `python/examples/composition-registry/` app whose only Python is the
   loader call.
->>>>>>> origin/main
 - **A `HandoffAgent` step inside a `SequentialAgent` is reliable (#1453).**
   Fixed pipelines can mix fixed and model-routed stages — `SequentialAgent`
   owns the order and a nested `HandoffAgent` routes between its members. A
