@@ -149,6 +149,44 @@ branches and loop bodies reject typed declarations; `HandoffAgent` members
 may declare them — see [Routing](routing.md#contracts-between-members).
 See [LlmAgent typed output](llm-agent.md#typed-output) for errors and schema options.
 
+A step with `output_schema` must return bare JSON: the producer's final
+answer is parsed and validated strictly before it is written to `output_key`.
+Two wrapping mistakes are recovered instead of rejected — a valid JSON object
+followed by one stray trailing `}`, and an answer wrapped in a Markdown code
+fence — the single JSON object is extracted and validated as usual. Every
+other malformed answer (trailing commas, prose around the object, two
+objects) still raises `OutputValidationError`. There is no retry or
+re-prompt; escalation is the explicit policy described below.
+
+### Contract refs
+
+A declaration can name another step's contract instead of repeating the
+class. `agent:<id>` resolves to the sibling step's declared `output_schema`,
+and `tool:<id>` resolves to the input schema of a Python tool declared on a
+sibling step:
+
+```python
+pipeline = SequentialAgent([
+    Agent(name="extract", output_schema=Finding, output_key="finding"),
+    Agent(name="review", input_schema="agent:extract", input_key="finding"),
+])
+```
+
+Refs resolve at construction against the sibling steps of the declaring
+`SequentialAgent` or `HandoffAgent`, before the contract checks run, so a
+resolved ref is checked like a direct declaration. A ref that names no
+sibling agent or tool, or a chain of refs that loops, raises at construction
+naming the ref:
+
+```python
+SequentialAgent([Agent(name="extract", output_schema="agent:ghost")])
+# ValueError: unknown contract ref 'agent:ghost': ...
+```
+
+Refs are scoped to the composition that declares them. A leaf compiled on its
+own — or under `ParallelAgent` / `RouterAgent`, which do not resolve refs —
+fails at compile with an error naming the unresolved ref.
+
 ### Contract checks at construction
 
 When two adjacent steps both declare contracts and the producer publishes the
@@ -169,7 +207,11 @@ SequentialAgent([
 A step that declares no contract is unchecked, so existing untyped chains
 behave exactly as before. When the slots differ, the consumer's typed input
 arrives from the caller's data part or an earlier step, so no direct contract
-is checked either.
+is checked either. That is deliberate, not a gap: adjacent typed steps with
+different keys exchange no data across that edge, so comparing their schemas
+would flag compositions where the consumer legitimately reads an earlier
+step's slot or the caller's data part. The checked edges are the ones that
+carry data.
 
 A step may instead be a `{ContractType: agent}` mapping, which routes by
 output contract type instead of agent name: the mapping resolves at
@@ -191,6 +233,29 @@ The same contract can be declared on a named remote leaf: an attached data part
 is validated directly before `output_key` is written. See
 [structured step payloads](../multi-agent/a2a.md#structured-step-payloads) for
 the A2A and Responses transport formats.
+
+### Own findings only
+
+A step's output carries only its own findings. The framework forwards earlier
+outputs — sequential steps see them in the shared conversation and keyed
+state, and handoff receivers get earlier hop outputs explicitly — so a step
+that copies an upstream output into its own duplicates data that can drift
+from the source. `apx_agent._contracts.nested_upstream_outputs(output,
+keyed_state)` returns the keyed slots whose output the step's output nests a
+copy of, at any depth; call it from an output guardrail or a callback to flag
+the copy.
+
+### Grounded figures
+
+Set `grounded=True` on a leaf to append one instruction to its system
+message: quote only figures present in its input, and never invent or
+estimate a figure. It is off by default and pairs well with typed contracts —
+a producer that must forward the numbers it was given, unembellished.
+Grounding text reaches leaves that run through the compiled runtime — an
+`output_schema`, a `{key}` template, or a step policy (`timeout_s`,
+escalation) routes a leaf there, and every member of a compiled composite
+(typed sequences, `HandoffAgent`) is compiled. Leaves that declare no
+contracts and run directly are unchanged.
 
 ### Timeouts and opt-in escalation
 

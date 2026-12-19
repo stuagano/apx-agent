@@ -671,6 +671,16 @@ def _compile_llm_agent(
 
     from ._callbacks import build_callback_handler
 
+    unresolved = agent._output_schema_ref if agent._output_schema_ref is not None else agent._input_schema_ref
+    if unresolved is not None:
+        # Composite constructors resolve refs against sibling steps; one left
+        # here was declared outside any composition that can resolve it.
+        raise ValueError(
+            f"unresolved contract ref {unresolved!r} on {agent._name!r}: declare the "
+            "referenced agent or tool as a sibling step of the same SequentialAgent "
+            "or HandoffAgent"
+        )
+
     author_fns = list(agent._tool_fns)
     tools = [
         ctx.fixture_replay.tool(fn, ctx.step_path) if ctx.fixture_replay is not None
@@ -739,7 +749,7 @@ def _compile_llm_agent(
     create_kwargs: dict[str, Any] = {
         "model": llm,
         "tools": tools,
-        "system_prompt": (agent._instructions or None) if bake_prompt else None,
+        "system_prompt": (_instructions_with_grounding(agent) or None) if bake_prompt else None,
         "middleware": middleware,
     }
     # The keyed ``state`` channel is needed by state tools, session_budget
@@ -1025,7 +1035,7 @@ def _branch_leaf_instructions(sub: BaseAgent) -> str:
     here would duplicate them).
     """
     if isinstance(sub, LlmAgent) and not _has_template(sub) and sub._output_schema is None:
-        return sub._instructions
+        return _instructions_with_grounding(sub)
     return ""
 
 
@@ -1259,6 +1269,25 @@ def _transfer_context_arg(messages: list[Any], target_name: str) -> str:
     return ""
 
 
+def _recover_stray_json(text: str) -> str | None:
+    """The single JSON value in ``text`` when strict parsing fails only on a
+    Markdown code fence or one stray trailing brace (#1466); None otherwise.
+    Everything else is returned unrepaired so strict validation still fails."""
+    body = text.strip()
+    if body.startswith("```"):
+        newline = body.find("\n")
+        if newline == -1 or not body.endswith("```"):
+            return None
+        body = body[newline + 1:-3].strip()
+    try:
+        _, end = json.JSONDecoder().raw_decode(body)
+    except ValueError:
+        return None
+    if body[end:].strip() not in ("", "}"):
+        return None
+    return body[:end]
+
+
 def _validated_member_output(agent: LlmAgent, new_messages: list[Any]) -> Any:
     """Validate a handoff member's output against its output contract (#1451).
 
@@ -1276,8 +1305,10 @@ def _validated_member_output(agent: LlmAgent, new_messages: list[Any]) -> Any:
     )
     if last_content is None:
         raise OutputValidationError(agent._name, agent._output_key, [{"loc": (), "type": "missing_final_answer"}])
+    raw = _ai_message_text(last_content)
+    text = _recover_stray_json(raw) or raw
     try:
-        validated = agent._output_schema.model_validate_json(_ai_message_text(last_content), strict=True)
+        validated = agent._output_schema.model_validate_json(text, strict=True)
     except ValidationError as exc:
         raise OutputValidationError(
             agent._name, agent._output_key,
@@ -1863,6 +1894,16 @@ def _render_template(template: str, keyed: dict[str, Any]) -> str:
     )
 
 
+_GROUNDED_INSTRUCTION = "Quote only figures present in your input; never invent or estimate a figure."
+
+
+def _instructions_with_grounding(agent: LlmAgent) -> str:
+    """``grounded=True`` appends the quote-only-input-figures rule (#1466)."""
+    if not agent._grounded:
+        return agent._instructions
+    return f"{agent._instructions}\n{_GROUNDED_INSTRUCTION}".strip()
+
+
 def _agent_has_state_tool(agent: LlmAgent) -> bool:
     """True if any tool fn declares a Dependencies.State parameter."""
     return any(_state_param_name(fn) is not None for fn in agent._tool_fns)
@@ -1929,7 +1970,7 @@ def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalat
         # render the instructions from state and inject them as a SystemMessage
         # (internal to this call — not added to the conversation).
         if templated or agent._output_schema is not None:
-            rendered = _render_template(agent._instructions, keyed)
+            rendered = _render_template(_instructions_with_grounding(agent), keyed)
             if agent._output_schema is not None:
                 rendered += (
                     "\nReturn your final answer as JSON matching this schema. "
@@ -2024,7 +2065,10 @@ def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalat
                         json.dumps(parts[0]["data"], ensure_ascii=False, allow_nan=False), strict=True,
                     )
                 else:
-                    validated = await agent._call_hook(agent._output_schema.model_validate_json, text, strict=True)
+                    validated = await agent._call_hook(
+                        agent._output_schema.model_validate_json,
+                        _recover_stray_json(text) or text, strict=True,
+                    )
                 if native and agent._output_schema.model_json_schema().get("type") == "object":
                     payload = parts[0]["data"] if parts else json.loads(text)
                     supplied = parts[0] if parts else None
