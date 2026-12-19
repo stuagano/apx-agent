@@ -442,6 +442,7 @@ def test_promote_writes_a_prod_app_row(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_sql(monkeypatch, calls)
     agent_id = promote_agent_to_prod(
         name="mcp-demo", description="x", version="0.7.7", run_as="sp-1",
+        endpoint_url="https://app.example.com",
         ws=_ws_as("alice@example.com"), registry_table=_TABLE, now=1000.0,
     )
     alter_i = next(i for i, s in enumerate(calls) if s.startswith("ALTER TABLE"))
@@ -453,13 +454,19 @@ def test_promote_writes_a_prod_app_row(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "'alice@example.com' AS owner" in merge
     assert "'0.7.7' AS version" in merge
     assert "'sp-1' AS run_as" in merge
+    # The promoted prod row carries the deployed app's URL (#1456).
+    assert "'https://app.example.com' AS endpoint_url" in merge
+    assert "description, endpoint_url," in merge  # INSERT column list
     # Promotion flips an existing preview row under this key to prod, unlike
     # the publish writer's COALESCE(target.stage, src.stage).
     assert "stage = src.stage" in merge
-    # A re-promote never clobbers the first owner, and fills run_as/version gaps only.
+    # A re-promote never clobbers the first owner, and fills run_as/version gaps
+    # only; the same for endpoint_url — a promote that could not read the app
+    # URL never erases one an earlier deploy recorded.
     assert "owner = COALESCE(target.owner, src.owner)" in merge
     assert "run_as = COALESCE(src.run_as, target.run_as)" in merge
     assert "version = COALESCE(src.version, target.version)" in merge
+    assert "endpoint_url = COALESCE(src.endpoint_url, target.endpoint_url)" in merge
     assert agent_id
 
 
