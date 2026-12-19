@@ -14959,6 +14959,31 @@ def _discover_local_agents(start: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _registry_list_rows(
+    ws: "WorkspaceClient", *, fmt: str, include_stale: bool
+) -> list[dict[str, Any]]:
+    """Best-effort read of the agent-registry routing ledger for ``agents list`` (#1439).
+
+    Returns [] when the registry can't be resolved or read — the UC/Apps
+    listing must never break because the ledger is missing or unreachable.
+    The warning goes to stderr, and only in text mode: json mode keeps stdout
+    parseable.
+    """
+    try:
+        cfg = _read_apx_agent_config()
+        table = _cli_registry_tables(ws, cfg, None, None).agents
+        from ._publish import list_registry_agents
+
+        return list_registry_agents(registry_table=table, ws=ws, include_stale=include_stale)
+    except Exception as exc:
+        if fmt != "json":
+            click.echo(
+                f"warning: agent registry unreadable ({exc}); listing without it",
+                err=True,
+            )
+        return []
+
+
 @agents.command("list")
 @click.option("--local", "local_only", is_flag=True,
               help="List agents DECLARED in the current project (offline — no Databricks calls).")
@@ -14972,11 +14997,13 @@ def _discover_local_agents(start: Path) -> list[dict[str, Any]]:
 )
 @click.option("--apps-only", is_flag=True,
               help="Only agents deployed as Databricks Apps (skip the UC-registered scan).")
+@click.option("--include-stale", is_flag=True,
+              help="Also show expired and retired agent-registry rows (hidden by default).")
 @click.option("--profile", default=None, envvar="DATABRICKS_CONFIG_PROFILE",
               help="Databricks config profile (~/.databrickscfg).")
 def list_agents_cmd(
     local_only: bool, catalog: str | None, schema: str | None, fmt: str,
-    apps_only: bool, profile: str | None,
+    apps_only: bool, profile: str | None, include_stale: bool,
 ) -> None:
     """Discover apx-agents — locally declared or deployed to the workspace.
 
@@ -14986,12 +15013,16 @@ def list_agents_cmd(
     two sources merged into one table with a SERVING column: UC-registered
     models tagged ``apx.agent.name`` and agents running as Databricks Apps
     (probed via their A2A card). ``--apps-only`` skips the UC scan.
+
+    Agents present only in the agent-registry routing ledger (e.g. registered
+    by a builder deploy) join the table as ``registry:<target>/<stage>`` rows;
+    expired and retired rows stay hidden unless ``--include-stale``.
     """
     if local_only:
-        if catalog or schema or apps_only:
+        if catalog or schema or apps_only or include_stale:
             raise click.UsageError(
                 "--local reads project source; it can't combine with "
-                "--catalog/--schema/--apps-only (those scope the workspace scan)."
+                "--catalog/--schema/--apps-only/--include-stale (those scope the workspace scan)."
             )
         local_rows = _discover_local_agents(Path.cwd())
         if fmt == "json":
@@ -15068,6 +15099,32 @@ def list_agents_cmd(
             "resource_count": 0,
         })
 
+    # Routing-ledger rows (#1439): agents present only in the agent registry
+    # (e.g. registered by a builder deploy) join the listing. Expired and
+    # retired rows stay hidden unless --include-stale. Advisory: a registry
+    # that can't be read never breaks the listing.
+    known = {r["agent_name"] for r in rows}
+    for row in _registry_list_rows(ws, fmt=fmt, include_stale=include_stale):
+        if row.get("name") in known:
+            continue
+        target = row.get("runtime_target")
+        stage = row.get("stage")
+        serving = "registry"
+        if target:
+            serving += f":{target}"
+        if stage:
+            serving += f"/{stage}"
+        rows.append({
+            "agent_name": row.get("name"),
+            "serving": serving,
+            "model_endpoint": None,
+            "uc_name": None,
+            "url": row.get("endpoint_url"),
+            "tool_count": None,
+            "resource_count": 0,
+            "stage": stage,
+        })
+
     rows.sort(key=lambda r: (r["serving"], (r["agent_name"] or "")))
 
     if fmt == "json":
@@ -15086,9 +15143,10 @@ def list_agents_cmd(
     # right-aligned TOOLS column around.
     show_uc = any(r["uc_name"] for r in rows)
     name_w = max(len("AGENT"), *(len(r["agent_name"] or "-") for r in rows))
+    srv_w = max(len("SERVING"), *(len(r["serving"]) for r in rows))
     uc_w = max(len("UC NAME"), *(len(r["uc_name"] or "-") for r in rows)) if show_uc else 0
 
-    header = f"{'AGENT':<{name_w}}  {'SERVING':<13}  "
+    header = f"{'AGENT':<{name_w}}  {'SERVING':<{srv_w}}  "
     if show_uc:
         header += f"{'UC NAME':<{uc_w}}  "
     header += f"{'TOOLS':>5}  ENDPOINT"
@@ -15096,7 +15154,7 @@ def list_agents_cmd(
 
     for r in rows:
         endpoint = r["model_endpoint"] or r["url"] or "-"
-        line = f"{(r['agent_name'] or '-'):<{name_w}}  {r['serving']:<13}  "
+        line = f"{(r['agent_name'] or '-'):<{name_w}}  {r['serving']:<{srv_w}}  "
         if show_uc:
             line += f"{(r['uc_name'] or '-'):<{uc_w}}  "
         line += f"{(r['tool_count'] or '-'):>5}  {endpoint}"
@@ -15107,6 +15165,60 @@ def list_agents_cmd(
         "\n↳ inspect one:  apx-agent agents describe --app   (pick from a list)",
         fg="bright_black",
     )
+
+
+@agents.command("cleanup")
+@click.option("--apply", "apply", is_flag=True,
+              help="Actually mark the expired rows retired. Default: dry-run.")
+@click.option("--registry-table", default=None,
+              help="UC Delta agent registry table. Defaults to registry_table in "
+                   "[tool.apx.deploy] or <workspace default catalog>.apx.agent_registry.")
+@click.option("--warehouse-id", default=None,
+              help="SQL warehouse to use; auto-discovered when omitted.")
+@click.option("--profile", default=None, envvar="DATABRICKS_CONFIG_PROFILE",
+              help="Databricks config profile (~/.databrickscfg).")
+@click.option("--json", "as_json", is_flag=True,
+              help="Emit a single JSON result object on stdout instead of text.")
+def cleanup_registry_cmd(
+    apply: bool,
+    registry_table: str | None,
+    warehouse_id: str | None,
+    profile: str | None,
+    as_json: bool,
+) -> None:
+    """Mark expired agent-registry rows ``retired`` — dry-run by default (#1439).
+
+    Expired rows are previews whose host outlived its TTL; readers already
+    report them as retired, so this only persists that state. The command
+    never deletes rows and never touches a row that has not expired. Run with
+    --apply to write; without it, prints the rows it would retire.
+    """
+    ws, _cfg = _connect_workspace(profile)
+    cfg = _read_apx_agent_config()
+    table = _cli_registry_tables(ws, cfg, registry_table, None).agents
+    from ._publish import retire_expired_registry_rows
+
+    try:
+        rows = retire_expired_registry_rows(
+            registry_table=table, ws=ws, warehouse_id=warehouse_id, apply=apply,
+        )
+    except Exception as exc:
+        raise click.ClickException(f"registry cleanup failed: {exc}") from exc
+    verb = "retired" if apply else "would retire"
+    if as_json:
+        click.echo(json.dumps(
+            {"dry_run": not apply, "registry_table": table, "rows": rows},
+            indent=2, default=str,
+        ))
+        return
+    if not rows:
+        click.echo(f"No expired rows in {table}.")
+        return
+    click.echo(f"{verb} {len(rows)} expired row(s) in {table}:")
+    for row in rows:
+        click.echo(f"  {row.get('name')}  (agent_id={row.get('agent_id')}, stage={row.get('stage')})")
+    if not apply:
+        click.echo("Dry-run — re-run with --apply to write.")
 
 
 # ---------------------------------------------------------------------------

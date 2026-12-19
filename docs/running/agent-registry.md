@@ -60,8 +60,11 @@ run-as / version where known. Unlike the publish writer, its MERGE forces
 caller's same-named `preview` rows — the preview the deploy replaced, e.g. its
 sandbox preview — without touching the promoted row or other principals' rows.
 `apx-builder`'s `deploy_agent` tool calls it after a successful
-`ws.apps.deploy`; a registry failure is reported in the tool result without
-hiding the deploy, and a failed deploy writes no `prod` row.
+`ws.apps.deploy`, passing the deployed app's URL as `endpoint_url` so the
+`prod` row is routable by name (#1456); a URL that can't be read is recorded
+as NULL and never erases a URL an earlier deploy recorded. A registry failure
+is reported in the tool result without hiding the deploy, and a failed deploy
+writes no `prod` row.
 
 Promotion rides the deploy, not `apx preview promote`: that command promotes
 Genie space definitions and pinned instructions, and preview apps are never
@@ -76,7 +79,48 @@ past its `expires_at` is reported by `list_registry_agents` with
 dead host, so readers stop routing to it instead of waiting on a cleanup
 sweep. The stored row is not rewritten on read — retiring it in the table is
 the lifecycle commands' job (`apx sandbox down`) or, for rows whose host
-vanished silently, name-based cleanup (#1439).
+vanished silently, `apx agents cleanup` (#1439, below).
+
+## Stale rows: hidden by default, cleaned on demand
+
+`list_registry_agents` hides rows whose effective stage is `retired` — stored,
+or expired on read — unless called with `include_stale=True`. The surfaces
+built on it follow the same contract: `apx agents list` shows registry rows
+for agents its UC/Apps scan doesn't surface (as `registry:<target>/<stage>`
+rows) and hides expired and retired rows unless `--include-stale` is passed.
+
+`apx agents cleanup` retires the rows past `expires_at`. It is a dry-run by
+default (prints the rows it would retire), writes only with `--apply`, and
+never deletes rows — the only write is `stage='retired'` on expired rows.
+Because readers already treat expired rows as retired, the write cannot
+change routing; it persists what readers already see so table audits and
+`--include-stale` views stop disagreeing with the ledger.
+
+## Name resolution: routing by name, not URL
+
+`resolve_agent_endpoint(name, stage='prod', registry_table=…)` in
+`apx_agent._publish` is the reusable name-plus-stage lookup: it reads the
+registry fresh and returns the row's `endpoint_url` — the current `prod` row
+by default, `stage='preview'` for the preview row. Expired and retired rows
+never resolve. Unknown names, a missing stage, and rows with no routable
+`endpoint_url` raise errors that name the agent. When several workspaces
+publish the same name, the row from the calling workspace wins, then the
+freshest.
+
+Two call paths use it:
+
+- `remote_agent_tool(agent='name', stage=…)` (instead of `url=…`) resolves the
+  endpoint on every call, so the tool follows the agent across redeploys and
+  sandbox-to-app moves. An unreachable or unresolvable agent returns a clear
+  error string naming the agent instead of raising.
+- `spawn_sub_agent` accepts a registered agent name when it isn't a declared
+  sub-agent: the name resolves the same way and the endpoint becomes a
+  spawnable remote target.
+
+Resolution needs the registry table: explicit `registry_table=`, or the
+`APX_REGISTRY_TABLE` env var, which deploy records in the app environment.
+The workflow spec's `steps[i].agent` reference is designed to bind through
+this same lookup at runtime (see `docs/design/workflow-spec.md`).
 
 ## Card storage: `card_json`, not a hash
 

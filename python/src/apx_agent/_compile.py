@@ -1106,12 +1106,18 @@ def _isolated_branch_node(compiled: Any, static_system: str) -> Any:
     return _node
 
 
-def _build_synthetic_tool(name: str, description: str, marker: str) -> Any:
+def _build_synthetic_tool(
+    name: str, description: str, marker: str, *, return_direct: bool = False
+) -> Any:
     """Build a langchain StructuredTool that just records 'I was called'.
 
     Used for control-flow sentinels (``finish_loop``, ``transfer_to_*``). The
     tool itself is a no-op returning a marker string; routing logic inspects
     the most recent AIMessage's tool_calls to detect that the LLM called it.
+
+    ``return_direct=True`` ends the calling agent's tool loop as soon as this
+    sentinel returns (HandoffAgent's ``transfer_ends_turn``). The default
+    keeps LoopAgent's ``finish_loop`` an ordinary tool call.
     """
     from langchain_core.tools import StructuredTool
     from pydantic import BaseModel, Field
@@ -1127,6 +1133,7 @@ def _build_synthetic_tool(name: str, description: str, marker: str) -> Any:
         name=name,
         description=description,
         args_schema=_SyntheticInput,
+        return_direct=return_direct,
     )
 
 
@@ -1548,6 +1555,10 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                 # the specialist's own description when it has one (#634).
                 description=handoff_transfer_description(agents[other], other),
                 marker=f"HANDOFF:{other}",
+                # return_direct ends the member's ReAct loop right after the
+                # transfer call (#1449), so a later self-tool call can't bury
+                # the transfer before ``_route`` reads it.
+                return_direct=agent._transfer_ends_turn,
             )
             for other in names
             if other != current_name

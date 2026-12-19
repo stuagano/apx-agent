@@ -21,6 +21,19 @@ All notable changes to apx-agent. Format loosely follows
   `ValueError` before the turn runs. Direct `/tools/<name>` routes and turns
   that send no context resolve an empty mapping. Documented in
   `docs/tools/custom-tools.md` with a runnable `examples/request-context/`.
+- **Name-based agent resolution and stale-row cleanup for the agent registry
+  (#1439).** `remote_agent_tool(agent="name")` and `spawn_sub_agent` resolve a
+  registered agent name to its current endpoint from the `agent_registry`
+  routing ledger — the live `prod` row by default, `stage="preview"` to target
+  the preview — re-resolving on every call so callers follow the agent across
+  redeploys and sandbox-to-app moves; an unreachable or unknown agent returns
+  a clear error naming it, and existing URL-based calls are unchanged. The
+  reusable lookup (`resolve_agent_endpoint`) is the one a runtime binder for
+  workflow `steps[i].agent` can call. Expired and retired rows are now hidden
+  from `apx agents list` (and `list_registry_agents`) by default and shown
+  with `--include-stale`, and the new `apx agents cleanup` retires expired
+  rows — dry-run by default, writing `stage='retired'` only with `--apply`,
+  never deleting rows.
 - **Workflow specs declare UC MCP services and registered agents (#1435).**
   The declarative workflow spec v1 gains a `mcp_service` tool kind — a
   three-part Unity Catalog MCP service name plus an optional `tools`
@@ -32,6 +45,20 @@ All notable changes to apx-agent. Format loosely follows
   as platform gaps, and `docs/design/workflow-spec.md` documents how the Tool
   Registry (Unity Catalog through Unity Gateway) and the Agent Registry would
   resolve them at runtime. The expense-approval example declares one of each.
+- **Composite agents stream member tokens and tool events live (#1450).**
+  All four streaming paths — `run_graph_turn`, the ResponsesAgent handler, the
+  ChatAgent handler, and `LangGraphExecutor` — now stream with
+  `subgraphs=True`, so a `HandoffAgent` (or any nested composite) delivers
+  each member's tokens and tool events while the member is still running
+  instead of buffering them until the member finishes. Framework control-flow
+  messages (`transfer_to_*` / `finish_loop` calls and their `HANDOFF:` /
+  `LOOP_FINISHED` sentinel results) never surface as client-visible text, and
+  the outer graph's per-member completion replay is emitted once, not twice.
+  A single non-composite agent's streamed output is unchanged, as are approval
+  interrupts, budget accounting, final state, and `values` handling.
+  Contract-protected agents (typed output, step policy) keep the previous
+  streaming shape: their outer validating node rewrites the final message, so
+  raw unvalidated text must never stream.
 - **Input/output contracts between composed agents (#1451).** Agents in a
   `SequentialAgent` or `HandoffAgent` — handoff members included — can declare
   an input contract (`input_schema`/`input_key`) and an output contract
@@ -49,6 +76,13 @@ All notable changes to apx-agent. Format loosely follows
   previous step's output contract, so routing can select the next agent by
   output contract type. Agents that declare no contracts behave exactly as
   before.
+- **HandoffAgent transfers end the member's turn (#1449).** New
+  `transfer_ends_turn=True` (the default) builds the compiled
+  `transfer_to_<name>` tools with `return_direct`, so a member's tool loop
+  stops as soon as it calls a transfer — no further model or tool calls, and
+  a later self-tool call can no longer hide the transfer from routing, losing
+  the handoff. `transfer_ends_turn=False` keeps the previous behavior.
+  `LoopAgent`'s `finish_loop` sentinel is unchanged.
 - **`apx-agent tools list` discovers governed tools in one place (#1431).**
   The read-only command extends `uc tools` (Unity Catalog functions only) to
   every kind the Tool Registry governs through Unity Gateway: Unity Catalog
@@ -61,6 +95,17 @@ All notable changes to apx-agent. Format loosely follows
   and `--kind`; `--format json` (or `--json`) emits stable `tools`/`statuses`
   fields. A kind whose listing is refused or unavailable is reported with a
   distinct status while the other kinds still list. `uc tools` is unchanged.
+- **Builder deploys record the app URL in the agent registry (#1456).**
+  `promote_agent_to_prod` gains `endpoint_url`, written to the promoted
+  `prod` row so name-based resolution (#1439) has a URL to route to. On a
+  re-promote it fills gaps only (COALESCE), so a deploy that could not read
+  the URL never erases a recorded one. `apx-builder`'s `deploy_agent` reads
+  the URL from `ws.apps.get(app_name)` after a successful deploy; a failed
+  read still promotes the row (without the URL) and never fails the deploy.
+  The apx-builder test suite is repaired with it: the dead `mcp_loader`
+  module (claude-agent-sdk, unused since the scripted-discovery prototype
+  was replaced) is removed, and the endpoint test exercises the mounted
+  `/invocations` route.
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external

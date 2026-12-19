@@ -250,3 +250,94 @@ async def test_structured_invocation_transmits_json_args(monkeypatch):
     assert message["role"] == "user"
     # The content IS the JSON args object — the peer's LLM sees named fields.
     assert json.loads(message["content"]) == {"table": "main.sales.orders"}
+
+
+# ---------------------------------------------------------------------------
+# remote_agent_tool — name resolution through the agent registry (#1439)
+# ---------------------------------------------------------------------------
+
+
+def _routed_client(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) -> None:
+    real = httpx.AsyncClient
+
+    class _Routed(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *args, **kwargs) -> None:
+            kwargs.setdefault("transport", transport)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Routed)
+
+
+def test_agent_mode_requires_exactly_one_of_url_or_agent():
+    with pytest.raises(ValueError, match="exactly one of url or agent"):
+        remote_agent_tool(name="x", description="d")
+    with pytest.raises(ValueError, match="exactly one of url or agent"):
+        remote_agent_tool("http://peer.internal", name="x", description="d", agent="billing")
+
+
+@pytest.mark.asyncio
+async def test_agent_mode_resolves_the_registry_row_and_invokes_it(monkeypatch):
+    resolved: list[tuple[str, str, str | None]] = []
+
+    def _fake_resolve(name, *, stage="prod", registry_table=None):
+        resolved.append((name, stage, registry_table))
+        return "http://peer.internal"
+
+    monkeypatch.setattr("apx_agent._publish.resolve_agent_endpoint", _fake_resolve)
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/agent.json":
+            return httpx.Response(200, json={"name": "peer", "description": "d", "skills": []})
+        return httpx.Response(
+            200,
+            json={
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "7 rows"}],
+                    }
+                ]
+            },
+        )
+
+    _routed_client(monkeypatch, httpx.MockTransport(_handler))
+    fn = remote_agent_tool(
+        agent="billing", stage="preview", registry_table="c.apx.agent_registry",
+        name="billing", description="d",
+    )
+    result = await fn(message="hi", headers=None)
+
+    assert result == "7 rows"
+    assert resolved == [("billing", "preview", "c.apx.agent_registry")]
+
+
+@pytest.mark.asyncio
+async def test_agent_mode_resolution_failure_names_the_agent(monkeypatch):
+    def _boom(name, *, stage="prod", registry_table=None):
+        raise KeyError(f"no agent named {name!r} in registry c.apx.agent_registry")
+
+    monkeypatch.setattr("apx_agent._publish.resolve_agent_endpoint", _boom)
+    fn = remote_agent_tool(agent="ghost", name="ghost", description="d")
+    result = await fn(message="hi", headers=None)
+    assert "ghost" in result
+    assert "could not be resolved" in result
+    assert "no agent named 'ghost'" in result
+
+
+@pytest.mark.asyncio
+async def test_agent_mode_unreachable_agent_names_the_agent(monkeypatch):
+    monkeypatch.setattr(
+        "apx_agent._publish.resolve_agent_endpoint",
+        lambda name, *, stage="prod", registry_table=None: "http://dead.internal",
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    _routed_client(monkeypatch, httpx.MockTransport(_handler))
+    fn = remote_agent_tool(agent="billing", name="billing", description="d")
+    result = await fn(message="hi", headers=None)
+    assert "billing" in result
+    assert "unreachable" in result
+    assert "http://dead.internal" in result
