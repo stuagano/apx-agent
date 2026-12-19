@@ -1547,6 +1547,16 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Added
 
+- **`apx-agent migrate export-supervisor` (#1514).** The first step of the
+  Agent Bricks migration (epic #1513): capture a Supervisor Agent — its
+  instructions, every tool with its type and verbatim spec (including volume
+  types and serving-endpoint tasks), its routing examples, and the knowledge
+  sources of any Knowledge Assistant it uses — as one normalized, versioned
+  JSON export that later `migrate` steps consume offline. The command is
+  read-only (GET calls only, proven in tests by a fake client that fails on
+  any other method). Library logic lives in the new `apx_agent.migrate`
+  package; the export format is documented in
+  `docs/design/migrate-export-format.md`.
 - **Unity Gateway-first tracing, linked to MLflow span trees (#1483).**
   Every gateway model call now sends the active turn's W3C `traceparent` —
   the chat client from `get_llm` (sync, async and streaming) and

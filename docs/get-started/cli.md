@@ -67,6 +67,7 @@ apx-agent memory recall --principal-id user:alice --query "notification preferen
 apx-agent memory remember --principal-id user:alice --content "..." --importance 0.8
 apx-agent examples find --agent-id triage --query "why is my bill high?" -k 5
 apx-agent examples save --agent-id triage --input "..." --output "..." --score 0.9
+apx-agent migrate export-supervisor <supervisor-agent-id> --profile <profile>  # read-only, GET-only capture of a Supervisor Agent (#1514); see docs/design/migrate-export-format.md
 ```
 
 ## Native App release snapshots
