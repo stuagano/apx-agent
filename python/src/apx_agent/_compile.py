@@ -1156,6 +1156,7 @@ def _build_subagent_input_messages(
     hop_outputs: list[tuple[str, Any]] | None = None,
     visited_path: list[str] | None = None,
     keyed: dict[str, Any] | None = None,
+    inbox: list[Any] | None = None,
 ) -> list[Any]:
     """Build a clean message tail for a sub-agent receiving a handoff.
 
@@ -1188,24 +1189,20 @@ def _build_subagent_input_messages(
         keyed: The keyed ``state`` channel; domain slots published by earlier
             steps (e.g. a typed ``SequentialAgent`` step wrapping this
             ``HandoffAgent``) are forwarded when contracts are declared.
+        inbox: The conversation the handoff's start member saw (#1453). When
+            given, it replaces ``[original_query]`` as the prefix so a member
+            nested in a ``SequentialAgent`` also receives the earlier sequence
+            steps' outputs, not just the original user query.
 
     Returns:
-        A short list ``[original_query, handoff_context]`` — no ``AIMessage``
-        on the tail, no orphan tool messages. Falls back to the raw messages
-        list if no ``HumanMessage`` is found (defensive — shouldn't happen
-        in a normal invocation since the user query is always present).
+        A short list ``[original_query, handoff_context]`` (or
+        ``[*inbox, handoff_context]`` when ``inbox`` is given) — no
+        ``AIMessage`` on the tail, no orphan tool messages. Falls back to the
+        raw messages list if no ``HumanMessage`` is found (defensive —
+        shouldn't happen in a normal invocation since the user query is
+        always present).
     """
     from langchain_core.messages import HumanMessage
-
-    original_query = next(
-        (m for m in messages if isinstance(m, HumanMessage)),
-        None,
-    )
-    if original_query is None:
-        # Defensive: no user query in state — fall back to the raw list.
-        # This shouldn't happen in practice (every graph.invoke starts with
-        # a HumanMessage), but we don't want to silently break callers.
-        return list(messages)
 
     lines = [f"[Routed from {prior_agent_name} to {target_name}] Please help with the request above."]
     if transfer_context:
@@ -1231,7 +1228,19 @@ def _build_subagent_input_messages(
                 f"- {key}: {json.dumps(value, ensure_ascii=False, allow_nan=False)}"
                 for key, value in domain.items()
             )
-    return [original_query, HumanMessage(content="\n".join(lines))]
+    note = HumanMessage(content="\n".join(lines))
+    if inbox is not None:
+        return [*inbox, note]
+    original_query = next(
+        (m for m in messages if isinstance(m, HumanMessage)),
+        None,
+    )
+    if original_query is None:
+        # Defensive: no user query in state — fall back to the raw list.
+        # This shouldn't happen in practice (every graph.invoke starts with
+        # a HumanMessage), but we don't want to silently break callers.
+        return list(messages)
+    return [original_query, note]
 
 
 def _transfer_context_arg(messages: list[Any], target_name: str) -> str:
@@ -1500,6 +1509,15 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
     from langgraph.graph import END, START, StateGraph
 
     agents = dict(agent._agents)  # {name: LlmAgent}
+    for member_name, member in agents.items():
+        if not isinstance(member, LlmAgent):
+            # Rejected here rather than at construction: remote-leaf binding
+            # resolution legitimately builds such trees before compile (#1453).
+            raise ValueError(
+                f"HandoffAgent member {member_name!r} must be an LlmAgent, got "
+                f"{type(member).__name__}. To run steps in a fixed order, put the "
+                "HandoffAgent inside a SequentialAgent instead."
+            )
     names = list(agents.keys())
     max_handoffs = agent._max_handoffs
     start_name = agent._start
@@ -1509,6 +1527,19 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
         messages: Annotated[list, add_messages]
         state: Annotated[dict[str, Any], _merge_state]
         handoffs: int
+        next_hop: str
+        inbox_len: int
+
+    def _hop_target(last_call: str | None) -> str:
+        """The member a fresh transfer call names, or "" when the member that
+        just ran did not transfer (#1453). Computed from that member's own new
+        messages only, so an earlier, already-consumed transfer cannot re-route
+        the receiver."""
+        if last_call and last_call.startswith(prefix):
+            target = last_call[len(prefix):]
+            if target in names:
+                return target
+        return ""
 
     # Contracts (#1451): the enriched handoff input (transfer context, visited
     # path, validated outputs, keyed state) applies only when at least one
@@ -1539,13 +1570,18 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
 
             def _remote_node(state: dict) -> dict[str, Any]:
                 update = remote.invoke(state)
-                return {
-                    "messages": update.get("messages", []),
+                out_messages = update.get("messages", [])
+                result: dict[str, Any] = {
+                    "messages": out_messages,
+                    "next_hop": _hop_target(_last_ai_tool_call_name(out_messages)),
                     "state": {
                         **(update.get("state") or {}),
                         HANDOFF_PATH_KEY: _hop_path(state, current_name, {"agent": current_name}),
                     },
                 }
+                if current_name == start_name:
+                    result["inbox_len"] = len(state["messages"])
+                return result
 
             return _remote_node
         transfer_tools = [
@@ -1593,6 +1629,11 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                     and records[-1].get("output") is not None
                 ):
                     _validate_received_input(inner, records[-1]["output"])
+                # The start member recorded how long the conversation was when
+                # this handoff began; that prefix carries earlier sequence
+                # steps' outputs to a transferred-to member (#1453).
+                inbox_len = state.get("inbox_len") or 0
+                inbox = list(state["messages"])[:inbox_len] if inbox_len else None
                 scrubbed = _build_subagent_input_messages(
                     state["messages"],
                     prior_agent_name=sender,
@@ -1601,6 +1642,7 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                     hop_outputs=[(r["agent"], r["output"]) for r in records if "output" in r] if contracted else None,
                     visited_path=[r["agent"] for r in records] if contracted else None,
                     keyed=keyed if contracted else None,
+                    inbox=inbox,
                 )
             # The start member always saw the keyed state channel (it was the
             # raw react runnable); contracted members get it too so their tools
@@ -1626,7 +1668,16 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                 else {}
             )
             merged[HANDOFF_PATH_KEY] = _hop_path(state, current_name, record)
-            return {"messages": new_only, "state": merged}
+            update: dict[str, Any] = {
+                "messages": new_only,
+                "state": merged,
+                "next_hop": _hop_target(_last_ai_tool_call_name(new_only)),
+            }
+            if current_name == start_name:
+                # The conversation this handoff started with; later members
+                # replay it so earlier sequence steps' outputs survive (#1453).
+                update["inbox_len"] = len(state["messages"])
+            return update
 
         return _member_node
 
@@ -1636,12 +1687,10 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
     def _route(state: dict) -> str:
         if state.get("handoffs", 0) >= max_handoffs + 1:
             return END
-        last_call = _last_ai_tool_call_name(state["messages"]) or ""
-        if last_call.startswith(prefix):
-            target = last_call[len(prefix) :]
-            if target in names:
-                return target
-        return END
+        # The member that just ran recorded its own routing decision (#1453);
+        # scanning state["messages"] here would re-find the earlier, already
+        # consumed transfer and re-run the receiver until max_handoffs.
+        return state.get("next_hop") or END
 
     graph = StateGraph(HandoffState)
     graph.add_node("__check__", _check_handoff)  # type: ignore[arg-type]  # langgraph StateNode generic can't infer state->dict nodes
