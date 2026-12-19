@@ -6,10 +6,12 @@ Catalog functions, Unity Catalog MCP services and Genie spaces. Each row
 carries the object's name, kind, description, tags and the *caller's* grants,
 so "is the tool missing or just not granted?" has one answer.
 
-Every call is a read: list APIs, ``grants.get_effective`` and the workspace
-object Permissions API. A kind whose listing is refused (a grants problem) or
-unavailable (anything else) is reported with a distinct status while the
-other kinds still list.
+Every call is a read: list APIs, ``grants.get_effective``, the workspace
+object Permissions API and the UC entity tag-assignment API (one read per
+function — the functions list/get responses carry no ``tags`` field). A kind
+whose listing is refused (a grants problem) or unavailable (anything else) is
+reported with a distinct status while the other kinds still list, and so is a
+function tag read that is refused or fails.
 """
 
 from __future__ import annotations
@@ -25,6 +27,10 @@ KIND_MCP_SERVICE = "mcp_service"
 KIND_GENIE_SPACE = "genie_space"
 ALL_KINDS = (KIND_FUNCTION, KIND_MCP_SERVICE, KIND_GENIE_SPACE)
 
+# Status kind for function tag reads (#1484) — a sub-outcome of the function
+# listing, present in ``statuses`` only when a read was refused or failed.
+KIND_FUNCTION_TAGS = "function_tags"
+
 _UC_KINDS = (KIND_FUNCTION, KIND_MCP_SERVICE)
 
 _SKIP_CATALOGS = frozenset({"system", "__databricks_internal"})
@@ -37,13 +43,15 @@ _MCP_NAME_PREFIX = "mcp-services/"
 @dataclass(frozen=True)
 class ToolEntry:
     """One governed tool. ``space_id`` is set only for Genie spaces; ``tags``
-    is empty where the API does not expose tags; ``grants`` is empty when the
-    caller holds nothing or the grant read is not permitted."""
+    is empty where the API does not expose tags, and ``None`` for a function
+    whose tag read was refused or failed — distinct from ``[]``, no tags;
+    ``grants`` is empty when the caller holds nothing or the grant read is
+    not permitted."""
 
     name: str
     kind: str
     description: str | None
-    tags: list[str]
+    tags: list[str] | None
     grants: list[str]
     space_id: str | None = None
 
@@ -76,6 +84,7 @@ class _Failure:
 class _Acc:
     entries: list[ToolEntry] = field(default_factory=list)
     failures: dict[str, list[_Failure]] = field(default_factory=dict)
+    tag_failures: list[_Failure] = field(default_factory=list)
 
 
 def _attr(obj: Any, name: str) -> Any:
@@ -204,6 +213,21 @@ def _mcp_services_in(ws: Any, catalog: str, schema: str) -> list[Any]:
         query["page_token"] = str(token)
 
 
+def _function_tags(ws: Any, name: str, failures: list[_Failure]) -> list[str] | None:
+    """UC tags on one function, read from the entity tag-assignment API (the
+    functions list/get responses carry no ``tags`` field). Entity type
+    ``functions`` — accepted per the API's plural entity-type convention, not
+    documented for functions; a refused or failed read appends a failure and
+    returns ``None``, never an empty list."""
+    try:
+        raw = list(ws.entity_tag_assignments.list("functions", name))
+    except Exception as exc:  # noqa: BLE001 — an unreadable tag list must not hide the tool
+        failures.append(_Failure(_is_denied(exc), f"{name}: {str(exc)[:160]}"))
+        return None
+    rendered = [_render_tag(assignment) for assignment in raw]
+    return [tag for tag in rendered if tag is not None]
+
+
 def _collect_functions(
     ws: Any, scopes: list[tuple[str, str]], principal: str | None, acc: _Acc
 ) -> None:
@@ -223,7 +247,7 @@ def _collect_functions(
                     name=name,
                     kind=KIND_FUNCTION,
                     description=_str_attr(fn, "comment"),
-                    tags=_tags_of(fn),
+                    tags=_function_tags(ws, name, acc.tag_failures),
                     grants=_uc_grants(ws, "FUNCTION", name, principal),
                 )
             )
@@ -301,8 +325,10 @@ def list_tools(
     ``catalog``/``schema`` scope the UC-backed kinds (functions and MCP
     services); Genie spaces are workspace-level and always listed. With no
     filters every visible catalog and schema is scanned. A kind that refuses
-    or is unavailable does not fail the others — its ``KindStatus`` says so.
-    Read-only: list APIs, effective-grant reads and ACL reads only.
+    or is unavailable does not fail the others — its ``KindStatus`` says so,
+    and so does a refused or failed function tag read (``function_tags``).
+    Read-only: list APIs, effective-grant reads, ACL reads and entity tag
+    reads only.
     """
     principal = _checking_principal(ws)
     requested = [kind for kind in ALL_KINDS if kind in kinds]
@@ -331,4 +357,6 @@ def list_tools(
 
     entries = sorted(acc.entries, key=lambda e: (e.kind, e.name))
     statuses = [_status_of(kind, acc.failures[kind]) for kind in requested]
+    if acc.tag_failures:
+        statuses.append(_status_of(KIND_FUNCTION_TAGS, acc.tag_failures))
     return ToolListing(tools=entries, statuses=statuses)
