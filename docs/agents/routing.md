@@ -185,6 +185,27 @@ triage = HandoffAgent(
   a clear `ValueError` at compile. See
   [a HandoffAgent stage in a fixed pipeline](composition.md#a-handoffagent-stage-in-a-fixed-pipeline).
 
+### The compiled handoff graph
+
+When a `HandoffAgent` is served, it compiles to a LangGraph whose shape is worth knowing before you wrap any of its parts. Without `route=`, the graph runs `START → start member → check → (next member | END)`; with `route=` set, a `__entry__` node runs first and sends the turn to the member the hook picked, falling back to `start` — so the `start` member no longer always opens a turn. Every member, the start member included, is the same kind of node: a wrapper that invokes the member's compiled ReAct runnable with a cleaned-up input and returns only that member's new messages plus routing and hop bookkeeping. After each member, the check node routes to the peer named in that member's own recorded decision, or ends the turn.
+
+The moving parts:
+
+- **Transfer tools end the turn by default.** `transfer_to_<name>` tools are synthetic: calling one records the transfer and, with the default `transfer_ends_turn=True`, is built with `return_direct`, so the member's loop stops right there — no further model or tool calls. Pass `transfer_ends_turn=False` for the legacy behavior where the member keeps running after the transfer.
+- **Routing reads a per-member decision, not the history.** Each member records which peer its own fresh transfer call names (`next_hop`; empty when it did not transfer, and a transfer naming a peer the `handoffs` allowlist does not permit does not route). The check node reads that decision. A transfer is consumed exactly once — scanning the conversation history for old transfer calls, as earlier versions did, no longer matches what routing reads.
+- **A receiving member gets the turn's opening conversation.** The first member of the turn records how long the conversation was (`inbox_len`); a member that receives a transfer is rebuilt from that prefix plus a short handoff note, so earlier `SequentialAgent` steps' outputs reach it. The private input builder takes that prefix as an `inbox` keyword.
+- **Members must be `LlmAgent`s.** Compiling a `HandoffAgent` with a member that is not an `LlmAgent` raises a `ValueError` naming the member. Put a `HandoffAgent` inside a `SequentialAgent` when you need fixed steps around it — see [a HandoffAgent stage in a fixed pipeline](composition.md#a-handoffagent-stage-in-a-fixed-pipeline).
+
+#### Wrapping transfer tools or member nodes
+
+Prefer the declared options — `transfer_ends_turn`, `handoffs`, `route`, and agent callbacks — over patching the compiler. The helpers and state keys the compiler uses (`_compile_handoff_agent`, `_member_node`, `_route`, `_first`, `_build_subagent_input_messages`, `next_hop`, `inbox_len`, `entry`) are private and can change in any release. If you wrap:
+
+- **A member node** — it is not the ReAct runnable (since #1460 every member's node, the start member's included, is the wrapper described above). Observe or steer a member with callbacks or middleware on the member agent instead of replacing or type-checking the graph node.
+- **A transfer tool** — with `transfer_ends_turn=True` (the default since #1459) the member's turn ends at the transfer call, so a wrapper that scripted a reply afterwards no longer sees one. Restore with `transfer_ends_turn=False`.
+- **The receiving-member input builder** — accept and forward the `inbox` keyword (since #1469), or the receiving member loses the earlier sequence steps' outputs.
+- **Routing** — do not re-derive it from the message history (since #1469 routing reads the member-recorded `next_hop`); a wrapper that scans the history for the last transfer call can disagree with the graph.
+- **The turn's first member** — with `route=` set, the `__entry__` node picks it per turn (since #1471); the hook's pick, else `start`, drives the first-member mechanics (no input scrub, the recorded conversation prefix, the hop-path reset).
+
 ## KeywordRouter — keyword-based routing
 
 Routes without an LLM call. Use when the routing rule is a keyword match and you want deterministic, zero-latency routing.

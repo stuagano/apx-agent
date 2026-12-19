@@ -448,8 +448,9 @@ class TestPredictSeamPrincipalThreading:
             return {"messages": [*state["messages"], AIMessage(content="ok")]}
 
         def _stream(state, stream_mode="updates", subgraphs=False):
-            # With subgraphs=True (#1450) the real graph yields (namespace, chunk).
-            yield ((), {"node": {"messages": [AIMessage(content="ok")]}})
+            # With subgraphs=True (#1450) and multi-mode streaming (#1468) the
+            # real graph yields (namespace, mode, chunk).
+            yield ((), "updates", {"node": {"messages": [AIMessage(content="ok")]}})
 
         graph.invoke.side_effect = _invoke
         graph.stream.side_effect = _stream
