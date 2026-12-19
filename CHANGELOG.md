@@ -1506,6 +1506,14 @@ handoff graph) describes the current graph and how wrappers should adapt.
   and keeps the truthiness filter that drops the empty-string chunks the
   streamed path emits. No source or behavior change.
 
+### Changed
+
+- **The dev UI's `.env` helpers are defined once (#1496).** `_find_env_path`,
+  `_read_env_file` and `_write_env_file` were verbatim copies in
+  `_ui_edit.py` and `_ui_setup.py`; `_ui_setup` now imports them from
+  `_ui_edit`, beside the `_find_deploy_root` they build on. No behavior
+  change.
+
 ### Added
 
 - **Unity Gateway-first tracing, linked to MLflow span trees (#1483).**
