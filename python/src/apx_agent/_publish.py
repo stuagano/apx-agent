@@ -1461,19 +1461,24 @@ def list_registry_agents(
     registry_table: str,
     ws: "WorkspaceClient | None" = None,
     warehouse_id: str | None = None,
+    include_stale: bool = False,
 ) -> list[dict[str, Any]]:
-    """List all agents in the UC agent registry table.
+    """List agents in the UC agent registry table.
 
-    Reads all rows from ``registry_table`` and returns them as dicts.
-    If the table doesn't exist (registry never created), returns an empty
-    list with a clear log message. A table not yet migrated to the
-    routing-ledger schema (#1436) is read with the pre-migration column set,
-    so readers keep working before and after the migration.
+    Reads rows from ``registry_table`` and returns them as dicts. Expired and
+    retired rows are hidden by default (#1439) — callers routing to an agent
+    must not see a dead host; ``include_stale=True`` returns them for audit
+    and cleanup views. If the table doesn't exist (registry never created),
+    returns an empty list with a clear log message. A table not yet migrated
+    to the routing-ledger schema (#1436) is read with the pre-migration column
+    set, so readers keep working before and after the migration.
 
     Args:
         registry_table: Fully-qualified UC table, e.g. ``<catalog>.apx.agent_registry``.
         ws: Optional ``WorkspaceClient``.
         warehouse_id: SQL warehouse to use; auto-discovered when omitted.
+        include_stale: Also return rows whose effective stage is ``retired``
+            (stored, or past ``expires_at``). Default hides them.
 
     Returns:
         List of agent row dicts with agent_id, name, display_name, description,
@@ -1518,7 +1523,10 @@ def list_registry_agents(
                 ),
                 warehouse_id=warehouse_id,
             )
-        return _retire_expired_rows(list(rows))
+        rows = _retire_expired_rows(list(rows))
+        if include_stale:
+            return rows
+        return [row for row in rows if row.get("stage") != "retired"]
     except Exception as e:
         # Table doesn't exist (registry never created) — return empty list with log.
         if "TABLE_OR_VIEW_NOT_FOUND" in str(e):
@@ -1527,3 +1535,171 @@ def list_registry_agents(
         # Other errors are real and should propagate — naming the table, since
         # "catalog not accessible" alone doesn't say which registry was read.
         raise RuntimeError(f"agent registry {registry_table}: {e}") from e
+
+
+# ---------------------------------------------------------------------------
+# Name resolution (#1439)
+# ---------------------------------------------------------------------------
+
+
+def resolve_agent_endpoint(
+    name: str,
+    *,
+    stage: str = "prod",
+    registry_table: str | None = None,
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+) -> str:
+    """Resolve a registered agent name to its current endpoint URL (#1439).
+
+    The reusable name-plus-stage lookup behind ``remote_agent_tool(agent=...)``
+    and the ``spawn_sub_agent`` registry fallback — and the lookup a runtime
+    binder for workflow ``steps[i].agent`` can call (docs/design/workflow-spec.md).
+    Reads the routing ledger fresh on every call, so callers follow the agent's
+    current location across redeploys and sandbox-to-app moves.
+
+    Args:
+        name: Registry ``name`` of the agent.
+        stage: Lifecycle stage to route to — the current ``prod`` row by
+            default; ``preview`` targets the sandbox preview row.
+        registry_table: Fully-qualified UC table. Defaults to the
+            ``APX_REGISTRY_TABLE`` env var (deploy records it in the app
+            environment).
+        ws: Optional ``WorkspaceClient``.
+        warehouse_id: SQL warehouse to use; auto-discovered when omitted.
+
+    Returns:
+        The row's ``endpoint_url``.
+
+    Raises:
+        RuntimeError: No registry table configured, or the read failed.
+        KeyError: No live row for this name at this stage (the message names
+            the agent and the stages it does have).
+        ValueError: The matching row records no routable ``endpoint_url``.
+    """
+    import os
+
+    from ._registry import REGISTRY_TABLE_ENV  # noqa: PLC0415 — lazy, avoids a cycle
+
+    table = registry_table or os.environ.get(REGISTRY_TABLE_ENV)
+    if not table:
+        raise RuntimeError(
+            f"cannot resolve agent {name!r}: no registry table — pass "
+            f"registry_table= or set {REGISTRY_TABLE_ENV} (deploy records it "
+            "in the app environment)"
+        )
+    validate_stage(stage)
+    ws = _ensure_ws(ws)
+    rows = list_registry_agents(
+        registry_table=table, ws=ws, warehouse_id=warehouse_id, include_stale=True
+    )
+    named = [row for row in rows if row.get("name") == name]
+    if not named:
+        raise KeyError(f"no agent named {name!r} in registry {table}")
+    live = [row for row in named if row.get("stage") != "retired"]
+    at_stage = [row for row in live if row.get("stage") == stage]
+    if not at_stage:
+        stages = sorted({str(row.get("stage")) for row in named})
+        raise KeyError(
+            f"agent {name!r} has no live {stage!r} row in registry {table} "
+            f"(stages: {', '.join(stages)})"
+        )
+    host = getattr(getattr(ws, "config", None), "host", None)
+
+    def _rank(row: dict[str, Any]) -> "tuple[bool, float]":
+        # This workspace's own row first, then the freshest — a name published
+        # from several workspaces routes to the local one.
+        try:
+            updated = float(row.get("updated_at") or 0)
+        except (TypeError, ValueError):
+            updated = 0.0
+        return (row.get("workspace_host") == host, updated)
+
+    url = max(at_stage, key=_rank).get("endpoint_url")
+    if not url:
+        raise ValueError(
+            f"agent {name!r} (stage={stage!r}) records no routable endpoint_url "
+            f"in registry {table}"
+        )
+    return str(url)
+
+
+# ---------------------------------------------------------------------------
+# Expired-row cleanup (#1439)
+# ---------------------------------------------------------------------------
+
+# Only rows past expires_at that are not already retired; only their stage is
+# ever rewritten — cleanup never deletes ledger rows.
+_EXPIRED_REGISTRY_ROWS_SELECT = """
+SELECT agent_id, name, stage, expires_at FROM {table}
+WHERE expires_at IS NOT NULL AND expires_at <= {now}
+  AND (stage IS NULL OR stage != 'retired')
+"""
+
+_RETIRE_EXPIRED_ROWS_UPDATE = """
+UPDATE {table} SET stage = 'retired'
+WHERE expires_at IS NOT NULL AND expires_at <= {now}
+  AND (stage IS NULL OR stage != 'retired')
+"""
+
+
+def retire_expired_registry_rows(
+    *,
+    registry_table: str,
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+    apply: bool = False,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Mark expired registry rows ``retired`` — dry-run unless ``apply`` (#1439).
+
+    Expired rows are previews whose host outlived its sandbox; readers already
+    report them as ``retired`` (``_retire_expired_rows``), so the UPDATE only
+    persists what readers already see — it cannot change routing. It never
+    deletes rows, and touches nothing but ``stage`` on expired rows in this
+    table.
+
+    Args:
+        registry_table: Fully-qualified UC table, e.g. ``<catalog>.apx.agent_registry``.
+        ws: Optional ``WorkspaceClient``.
+        warehouse_id: SQL warehouse to use; auto-discovered when omitted.
+        apply: Run the retiring UPDATE. Default (``False``) is a dry-run.
+        now: Epoch seconds to compare ``expires_at`` against; defaults to the
+            current time.
+
+    Returns:
+        The expired rows the dry-run would retire, or that ``apply`` retired.
+    """
+    import time
+
+    from ._sql import run_sql
+    from ._memory import validate_table_name as _validate_table_name
+
+    _validate_table_name(registry_table)
+    ws = _ensure_ws(ws)
+    now = time.time() if now is None else now
+    try:
+        rows = run_sql(
+            ws,
+            _EXPIRED_REGISTRY_ROWS_SELECT.format(table=registry_table, now=str(now)),
+            warehouse_id=warehouse_id,
+        )
+    except Exception as e:
+        # A pre-migration table has no expires_at column — and therefore no
+        # expirable rows (every writer migrates before writing one).
+        if "UNRESOLVED_COLUMN" in str(e):
+            logger.info(
+                "Registry table %s predates the routing-ledger columns; no expired rows",
+                registry_table,
+            )
+            return []
+        raise RuntimeError(f"agent registry {registry_table}: {e}") from e
+    expired = list(rows)
+    if expired and apply:
+        run_sql(
+            ws,
+            _RETIRE_EXPIRED_ROWS_UPDATE.format(table=registry_table, now=str(now)),
+            warehouse_id=warehouse_id,
+        )
+        logger.info("Retired %d expired rows in registry table %s", len(expired), registry_table)
+    return expired
