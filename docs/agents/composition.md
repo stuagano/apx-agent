@@ -369,6 +369,52 @@ plain `SequentialAgent` of `LlmAgent` steps when the whole path is fixed, a
 sequence with handoff stages when one stage routes between specialists, and a
 top-level `HandoffAgent` when the model owns the entire route.
 
+### Step start events in the stream
+
+Each step of a `SequentialAgent` announces itself when it begins, so a client
+can show every step as its own agent row — including steps after the first and
+steps with an `output_schema`, whose output is buffered until it finishes. The
+event is emitted just before the step runs; framework nodes (`_continue_<i>`
+and the internal start markers) announce nothing.
+
+The payload is the same dict on every path:
+
+```json
+{
+  "type": "step_started",
+  "sequence": "pipeline",
+  "step": "analyze",
+  "index": 1,
+  "path": ["pipeline", "analyze"]
+}
+```
+
+`sequence` is the name of the sequence the step belongs to, `index` its
+0-based position in that sequence, and `path` the step's path from that
+sequence's root (`["<sequence>", "<step>", …]` for nested sequences). On
+nested runs streamed with `subgraphs=True` (the default for sequences without
+step contracts), the stream namespace carries the outer ancestry on top of
+`path`.
+
+Where the event surfaces:
+
+- **Responses streaming**: a `response.apx_step_started` event with the
+  payload under `step_started`. Clients that ignore the unknown event type see
+  exactly the text, items and ordering they saw before.
+- **ChatAgent streaming** (`predict_stream`): a chunk with an empty delta and
+  the payload under `custom_outputs["step_started"]` — the same convention as
+  `approval_required`.
+- **`run_graph_turn`**: pass `emit_event=<callback>` and the payload arrives
+  as a dict; without it the events are dropped.
+- **The compiled graph directly**: stream with `stream_mode` including
+  `"custom"` and read the payload from the `"custom"` items.
+
+Paths that do not carry it: the non-streaming `invoke`/`predict` paths (no
+stream), the `LangGraphExecutor` (text-only surface), and runs whose root
+agent is contract-protected with `subgraphs=False` streaming — there, only the
+root sequence's own steps announce (nested sequences' internals do not stream,
+as before #1450).
+
 ### Step output events (event sink)
 
 A downstream multi-agent app often wants each validated step output as data it
@@ -544,10 +590,19 @@ Each entry is one of three shapes:
   `input_key` come as a pair; `output_key` also works alone (a plain-text
   output published to that state slot).
 - a **sequence**: `{"sequence": [ids]}` — a `SequentialAgent` over the ids.
+  A step may be an object `{"id": ..., "input"/"input_key"/"output"/
+  "output_key": ...}` when that one use needs different contracts
+  ([per-use leaf configuration](#per-use-leaf-configuration)).
 - a **handoff**: `{"handoff": {"start": id, "members": [ids]}}` — a
   `HandoffAgent` whose members are agent entries (`HandoffAgent` takes
   `LlmAgent` members; sequences may nest other compositions, including a
-  handoff, the way the Python classes allow).
+  handoff, the way the Python classes allow). The handoff may also declare
+  the `HandoffAgent` options
+  ([handoff options](#handoff-options)).
+
+Compositions may instead live in a top-level `compositions` map whose ids
+may repeat an agent entry's id — a sequence named like one of its steps
+([sharing an id](#sharing-an-id-between-a-composition-and-its-steps)).
 
 Contracts are inline JSON Schema (`type`/`properties`/`required`/`items`/
 `enum`/`description`) compiled to Pydantic models, so `input`/`output` reach
@@ -559,11 +614,122 @@ checked. Two entries declaring the same schema share one generated model.
 Validation fails closed and every error names the entry and field: unknown
 fields, unknown ids, duplicate ids (also at JSON/YAML parse), duplicate
 members, cycles, a handoff `start` outside its members, a composition as a
-handoff member, and ids that don't match the workflow spec's step-id
-pattern. A checked-in JSON Schema for the format lives at
-`python/src/apx_agent/schemas/composition_registry_v1.schema.json`; the
-one-of-three entry shape and the cross-entry checks are enforced by
+handoff member, a composition id repeated across `agents` and
+`compositions`, an invalid handoff option, and ids that don't match the
+workflow spec's step-id pattern. A checked-in JSON Schema for the format
+lives at `python/src/apx_agent/schemas/composition_registry_v1.schema.json`;
+the one-of-three entry shape and the cross-entry checks are enforced by
 `parse_composition_registry`, which the schema alone cannot express.
+
+### Supplying prebuilt agents
+
+An agent a declaration cannot express — its own callbacks, `model`, or a
+prompt assembled in Python — is supplied to the builder instead:
+
+```python
+writer = Agent(
+    name="writer",
+    instructions="You draft replies.",
+    before_model=log_draft_requests,
+)
+
+agents = build_from_registry("registry.json", agents={"writer": writer})
+```
+
+The supplied instance replaces the declared leaf for that id everywhere it
+is referenced — as a handoff member and as a sequence step alike. The
+entry's declaration still identifies the id in the graph; it may carry only
+`prompt` or `prompt_file` (a placeholder — the supplied agent's instructions
+are the ones that run), and declaring `description`, `tools` or contracts on
+it fails with an error naming the id, because the supplied agent owns them.
+An id that is not a declared agent entry, a composition id, or a value that
+is not an `LlmAgent` also fails naming the id.
+
+### Per-use leaf configuration
+
+One leaf can serve several roles with different contracts without a second
+id: a sequence step may be an object carrying `input`/`input_key`/
+`output`/`output_key` overrides for that use. The same `writer` stays a
+plain (untyped) handoff member while the sequence step gets a typed output:
+
+```json
+{
+  "writer": {"prompt": "You draft replies."},
+  "pipeline": {"sequence": [
+    {"id": "writer", "output": {"type": "object", "properties": {"verdict": {"type": "string"}}, "required": ["verdict"]}, "output_key": "verdict"},
+    "reviewer"
+  ]},
+  "support_team": {"handoff": {"start": "writer", "members": ["writer", "reviewer"]}}
+}
+```
+
+A step with overrides builds a separate `LlmAgent` for that step, merged
+over the leaf declaration (an override field replaces the leaf's value;
+undeclared fields inherit it). Steps with identical overrides share one
+instance, and a step object without any overrides is a plain reference to
+the shared instance — nothing changes unless a contract is declared.
+Overrides apply to agent entries only (a composition step refuses them), and
+a step cannot override a [supplied agent](#supplying-prebuilt-agents),
+whose instance is already built.
+
+### Sharing an id between a composition and its steps
+
+A composition can carry the same id as one of its steps or members — a
+sequence `writer` whose first step is the leaf `writer`, the way
+`SequentialAgent(name="writer", agents=[..., writer])` composes in Python.
+Declare the composition in a top-level `compositions` map:
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "writer": {"prompt": "You draft replies."},
+    "reviewer": {"prompt": "You review drafts."}
+  },
+  "compositions": {
+    "writer": {"sequence": ["writer", "reviewer"]}
+  }
+}
+```
+
+References resolve to the `agents` entry first, so a composition whose id
+matches a leaf composes that leaf, and the cycle check never confuses the
+two. The built result keeps both findable: the agent entry owns the plain
+id, and a composition sharing it builds under `id#composition`
+(`built["writer"]` is the leaf, `built["writer#composition"]` the
+sequence). A composition id that no agent entry uses is keyed plainly, and
+registries that mix compositions into `agents` build exactly as before.
+Composition ids must still be unique across the two maps, and a composition
+entry may not be a leaf.
+
+### Handoff options
+
+A handoff entry declares the `HandoffAgent` options next to `start` and
+`members`:
+
+```json
+{
+  "support_team": {
+    "handoff": {
+      "start": "classify",
+      "members": ["classify", "draft", "escalate"],
+      "max_handoffs": 3,
+      "transfer_ends_turn": false,
+      "handoffs": {"classify": ["draft", "escalate"], "draft": ["escalate"]},
+      "model": "databricks-claude-sonnet-4-5",
+      "description": "Routes a ticket to drafting or escalation."
+    }
+  }
+}
+```
+
+`max_handoffs` bounds transfers per conversation (at least 1),
+`transfer_ends_turn` chooses whether a transfer ends the member's turn,
+`handoffs` is the per-member allowlist (#1452), and `model`/`description`
+reach the composite's settings. All are optional; undeclared options use the
+`HandoffAgent` defaults. Values are validated at parse time with the entry
+and field named — an unknown `handoffs` key or target, a member allowlisting
+itself, or a `max_handoffs` below 1 all fail before anything is built.
 
 ### Tools in a registry
 

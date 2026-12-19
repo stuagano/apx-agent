@@ -9,9 +9,19 @@ is one of:
   ``tools`` (ids resolved from the registry's ``tools`` map or the caller's
   mapping), and optional ``input``/``output`` contracts declared as inline
   JSON Schema (with the matching ``input_key``/``output_key`` state slots);
-- a sequence: ``{"sequence": [ids]}`` — a ``SequentialAgent`` over the ids;
+- a sequence: ``{"sequence": [ids]}`` — a ``SequentialAgent`` over the ids. A
+  step may be an object ``{"id": ..., "input"/"input_key"/"output"/
+  "output_key": ...}`` when that one use needs different contracts; the leaf
+  is rebuilt with them for that step only;
 - a handoff: ``{"handoff": {"start": id, "members": [ids]}}`` — a
-  ``HandoffAgent`` whose members are agent entries.
+  ``HandoffAgent`` whose members are agent entries, optionally declaring
+  ``max_handoffs``, ``model``, ``description``, ``transfer_ends_turn`` and
+  the per-member ``handoffs`` allowlist.
+
+Composition entries may live in a separate top-level ``compositions`` map,
+whose ids may repeat an agent entry's id (a sequence named like one of its
+steps); references resolve to the ``agents`` entry first, and a shared-id
+composition is built under ``<id>#composition``.
 
 ``parse_composition_registry`` validates a decoded registry (unknown fields,
 unknown ids, duplicate members, cycles, a handoff start outside its members —
@@ -20,7 +30,9 @@ reads one from a JSON or YAML file (rejecting duplicate ids), and
 ``build_from_registry`` turns a valid registry into ``LlmAgent`` /
 ``SequentialAgent`` / ``HandoffAgent`` instances by calling the existing
 constructors, so declared contracts reach ``input_schema``/``output_schema``
-and the construction-time contract checks (#1451) apply unchanged.
+and the construction-time contract checks (#1451) apply unchanged. Its
+``agents`` argument supplies prebuilt ``LlmAgent`` leaves by id, replacing
+the declared leaf wherever that id is referenced.
 
 Tool declarations share the workflow spec's vocabulary
 (:class:`~apx_agent._workflow_spec.ToolSpec`): ``python`` (an importable
@@ -78,12 +90,22 @@ class CompositionRegistryError(ValueError):
 
 class HandoffSpec(BaseModel):
     """A handoff composition: members that may transfer control to each other,
-    and the member every conversation starts with."""
+    and the member every conversation starts with.
+
+    The optional fields pass straight to ``HandoffAgent``: ``max_handoffs``,
+    ``transfer_ends_turn``, the per-member ``handoffs`` allowlist (#1452),
+    and the ``model`` / ``description`` settings.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     start: str = Field(min_length=1)
     members: list[str] = Field(min_length=1)
+    max_handoffs: int | None = Field(default=None, ge=1)
+    transfer_ends_turn: bool | None = None
+    handoffs: dict[str, list[str]] | None = None
+    model: str | None = Field(default=None, min_length=1)
+    description: str | None = None
 
     @model_validator(mode="after")
     def _start_is_a_member(self) -> "HandoffSpec":
@@ -93,6 +115,57 @@ class HandoffSpec(BaseModel):
             raise ValueError("members: lists a member twice")
         return self
 
+    @model_validator(mode="after")
+    def _handoffs_reference_members(self) -> "HandoffSpec":
+        """The allowlist names members only, mirroring the errors
+        ``HandoffAgent`` raises at construction."""
+        if self.handoffs is None:
+            return self
+        problems: list[str] = []
+        for source, targets in self.handoffs.items():
+            if source not in self.members:
+                problems.append(f"handoffs.{source}: is not a member; members: {', '.join(self.members)}")
+            for target in targets:
+                if target == source:
+                    problems.append(f"handoffs.{source}: cannot include the member itself")
+                elif target not in self.members:
+                    problems.append(f"handoffs.{source}: target {target!r} is not a member")
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+
+class SequenceStep(BaseModel):
+    """One sequence step: an entry id, optionally with per-use contract
+    overrides.
+
+    Declared as the id string, or as ``{"id": ..., "input"/"input_key"/
+    "output"/"output_key": ...}`` when this one use needs different contracts
+    than the leaf declaration (e.g. a typed ``output`` for the sequence step
+    while the same leaf stays untyped as a handoff member). The leaf is
+    rebuilt with the overrides for that step; every other reference keeps the
+    shared instance.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    input: JsonSchemaNode | None = None
+    input_key: str | None = None
+    output: JsonSchemaNode | None = None
+    output_key: str | None = None
+
+    @model_validator(mode="after")
+    def _contract_pairs(self) -> "SequenceStep":
+        if (self.input is None) != (self.input_key is None):
+            raise ValueError("'input' and 'input_key' must be declared together")
+        for field, schema in (("input", self.input), ("output", self.output)):
+            if schema is not None and schema.type != "object":
+                raise ValueError(
+                    f"{field}.type: must be 'object' (a contract has named fields), got {schema.type!r}"
+                )
+        return self
+
 
 class RegistryEntry(BaseModel):
     """One registry entry: an agent leaf, a sequence, or a handoff.
@@ -100,7 +173,8 @@ class RegistryEntry(BaseModel):
     A leaf declares ``prompt`` or ``prompt_file`` (never both) plus optional
     ``description``, ``tools``, ``input``/``input_key`` and
     ``output``/``output_key``. A composition declares exactly one of
-    ``sequence`` or ``handoff`` and no leaf fields.
+    ``sequence`` or ``handoff`` and no leaf fields; a sequence step is an
+    entry id, or an object carrying that step's contract overrides.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -115,7 +189,7 @@ class RegistryEntry(BaseModel):
     output: JsonSchemaNode | None = None
     output_key: str | None = None
     # compositions
-    sequence: list[str] | None = Field(default=None, min_length=1)
+    sequence: list["str | SequenceStep"] | None = Field(default=None, min_length=1)
     handoff: HandoffSpec | None = None
 
     @model_validator(mode="after")
@@ -143,8 +217,10 @@ class RegistryEntry(BaseModel):
                     "a composition entry takes only 'sequence' or 'handoff'; "
                     f"remove: {', '.join(leaf_fields)}"
                 )
-            if self.sequence is not None and len(set(self.sequence)) != len(self.sequence):
-                raise ValueError("sequence: lists a member twice")
+            if self.sequence is not None:
+                step_ids = [step.id if isinstance(step, SequenceStep) else step for step in self.sequence]
+                if len(set(step_ids)) != len(step_ids):
+                    raise ValueError("sequence: lists a member twice")
             return self
         if self.prompt is not None and self.prompt_file is not None:
             raise ValueError("declare only one of 'prompt' or 'prompt_file'")
@@ -164,13 +240,20 @@ class RegistryEntry(BaseModel):
 
 
 class CompositionRegistry(BaseModel):
-    """A declarative composition registry (v1)."""
+    """A declarative composition registry (v1).
+
+    ``agents`` declares the entries. ``compositions`` optionally declares
+    compositions whose ids may repeat an agent entry's id — a sequence named
+    like one of its steps. References resolve to the ``agents`` entry first,
+    and a shared-id composition builds under ``<id>#composition``.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     version: int
     tools: dict[str, ToolSpec] = Field(default_factory=dict)
     agents: dict[str, RegistryEntry] = Field(min_length=1)
+    compositions: dict[str, RegistryEntry] = Field(default_factory=dict)
 
     @field_validator("version")
     @classmethod
@@ -179,32 +262,57 @@ class CompositionRegistry(BaseModel):
             raise ValueError(f"version must be {REGISTRY_VERSION}, got {value}")
         return value
 
+    def _declares(self, ref_id: str) -> bool:
+        return ref_id in self.agents or ref_id in self.compositions
+
+    def _resolves_to_composition(self, ref_id: str) -> bool:
+        """Whether a reference to ``ref_id`` resolves to a composition (the
+        ``agents`` entry wins when both maps declare the id)."""
+        if ref_id in self.agents:
+            return not self.agents[ref_id]._is_leaf()
+        return ref_id in self.compositions
+
     @model_validator(mode="after")
     def _cross_field(self) -> "CompositionRegistry":
         errors: list[str] = []
-        for entry_id in self.agents:
-            if re.fullmatch(STEP_ID_PATTERN, entry_id) is None:
-                errors.append(f"agents.{entry_id}: id must match {STEP_ID_PATTERN}")
-        for entry_id, entry in self.agents.items():
+        for namespace, entries in (("agents", self.agents), ("compositions", self.compositions)):
+            for entry_id in entries:
+                if re.fullmatch(STEP_ID_PATTERN, entry_id) is None:
+                    errors.append(f"{namespace}.{entry_id}: id must match {STEP_ID_PATTERN}")
+        for composition_id, entry in self.compositions.items():
+            if entry._is_leaf():
+                errors.append(
+                    f"compositions.{composition_id}: entries must declare 'sequence' or 'handoff'; "
+                    "agent entries belong in 'agents'"
+                )
+            elif composition_id in self.agents and not self.agents[composition_id]._is_leaf():
+                errors.append(f"compositions.{composition_id}: id already declares a composition in 'agents'")
+        for prefix, entry in (
+            *((f"agents.{entry_id}", entry) for entry_id, entry in self.agents.items()),
+            *((f"compositions.{entry_id}", entry) for entry_id, entry in self.compositions.items()),
+        ):
             if entry.sequence is not None:
-                missing = [ref for ref in entry.sequence if ref not in self.agents]
+                step_ids = [step.id if isinstance(step, SequenceStep) else step for step in entry.sequence]
+                missing = [ref for ref in step_ids if not self._declares(ref)]
                 if missing:
-                    errors.append(f"agents.{entry_id}.sequence: unknown id(s): {', '.join(missing)}")
+                    errors.append(f"{prefix}.sequence: unknown id(s): {', '.join(missing)}")
+                for step in entry.sequence:
+                    if isinstance(step, SequenceStep) and self._resolves_to_composition(step.id):
+                        errors.append(
+                            f"{prefix}.sequence: per-use overrides apply only to agent entries; "
+                            f"step {step.id!r} is a composition"
+                        )
             if entry.handoff is not None:
-                missing = [ref for ref in entry.handoff.members if ref not in self.agents]
+                missing = [ref for ref in entry.handoff.members if not self._declares(ref)]
                 if missing:
-                    errors.append(f"agents.{entry_id}.handoff.members: unknown id(s): {', '.join(missing)}")
-                compositions = [
-                    ref
-                    for ref in entry.handoff.members
-                    if ref in self.agents and not self.agents[ref]._is_leaf()
-                ]
+                    errors.append(f"{prefix}.handoff.members: unknown id(s): {', '.join(missing)}")
+                compositions = [ref for ref in entry.handoff.members if self._resolves_to_composition(ref)]
                 if compositions:
                     errors.append(
-                        f"agents.{entry_id}.handoff.members: handoff members must be agent entries, "
+                        f"{prefix}.handoff.members: handoff members must be agent entries, "
                         f"not compositions: {', '.join(compositions)}"
                     )
-        cycle = _composition_cycle(self.agents)
+        cycle = _composition_cycle(self.agents, self.compositions)
         if cycle:
             errors.append(f"agents: compositions form a cycle: {' -> '.join(cycle)}")
         if errors:
@@ -212,29 +320,43 @@ class CompositionRegistry(BaseModel):
         return self
 
 
-def _composition_cycle(agents: dict[str, RegistryEntry]) -> list[str]:
-    """One cycle among composition entries, e.g. ``[a, b, a]``; empty when acyclic."""
+def _composition_cycle(
+    agents: dict[str, RegistryEntry], compositions: dict[str, RegistryEntry]
+) -> list[str]:
+    """One cycle among composition entries, e.g. ``[a, b, a]``; empty when acyclic.
+
+    A reference resolves to the ``agents`` entry first, so a leaf ends the
+    walk and only a composition continues it. Composition ids are unique
+    across both maps, so the walk is keyed by id.
+    """
     visiting: list[str] = []
     active: set[str] = set()
     done: set[str] = set()
 
+    def composition_at(ref_id: str) -> RegistryEntry | None:
+        if ref_id in agents:
+            entry = agents[ref_id]
+            return None if entry._is_leaf() else entry
+        return compositions.get(ref_id)
+
     def refs(entry: RegistryEntry) -> list[str]:
         if entry.sequence is not None:
-            return entry.sequence
+            return [step.id if isinstance(step, SequenceStep) else step for step in entry.sequence]
         if entry.handoff is not None:
-            return entry.handoff.members
+            return list(entry.handoff.members)
         return []
 
-    def visit(entry_id: str) -> list[str]:
+    def visit(entry_id: str, entry: RegistryEntry) -> list[str]:
         if entry_id in done:
             return []
         if entry_id in active:
             return visiting[visiting.index(entry_id):] + [entry_id]
         active.add(entry_id)
         visiting.append(entry_id)
-        for ref in refs(agents[entry_id]):
-            if ref in agents:
-                cycle = visit(ref)
+        for ref in refs(entry):
+            target = composition_at(ref)
+            if target is not None:
+                cycle = visit(ref, target)
                 if cycle:
                     return cycle
         active.discard(entry_id)
@@ -242,10 +364,11 @@ def _composition_cycle(agents: dict[str, RegistryEntry]) -> list[str]:
         done.add(entry_id)
         return []
 
-    for entry_id in agents:
-        cycle = visit(entry_id)
-        if cycle:
-            return cycle
+    for entry_id, entry in {**agents, **compositions}.items():
+        if entry.sequence is not None or entry.handoff is not None:
+            cycle = visit(entry_id, entry)
+            if cycle:
+                return cycle
     return []
 
 
@@ -388,6 +511,7 @@ def build_from_registry(
     registry: "CompositionRegistry | Mapping[str, Any] | str | Path",
     *,
     tools: "Mapping[str, Callable[..., Any]] | None" = None,
+    agents: "Mapping[str, LlmAgent] | None" = None,
     base_dir: Path | None = None,
 ) -> dict[str, BaseAgent]:
     """Build every registry entry into an agent, keyed by entry id.
@@ -406,6 +530,20 @@ def build_from_registry(
     declared ``tools`` allowlist, and discovering the service's tools with one
     live call when the allowlist is omitted.
 
+    ``agents`` maps an agent entry's id to a prebuilt :class:`LlmAgent` — one
+    with its own tools, callbacks or ``model`` that a declaration cannot
+    express. The supplied instance replaces the declared leaf for that id,
+    everywhere it is referenced (handoff member, sequence step), so its entry
+    may declare only ``prompt``/``prompt_file``; an unknown id, a composition
+    id, a non-``LlmAgent`` instance, or an entry that also declares tools or
+    contracts fails with an error naming the id.
+
+    A composition entry may share its id with an agent entry (declared in the
+    top-level ``compositions`` map): the agent keeps the plain id and the
+    composition builds under ``<id>#composition``. A sequence step object
+    (``{"id": ..., "output": ...}``) builds a separate leaf instance for that
+    step with the declared contract overrides.
+
     Compositions may reference other compositions within the nesting the
     Python classes support (a ``HandoffAgent`` can be a sequence step; handoff
     members are agent entries). Construction-time contract checks apply to
@@ -420,40 +558,162 @@ def build_from_registry(
         spec = parse_composition_registry(registry)
     else:
         spec = registry
-    built: dict[str, BaseAgent] = {}
+    supplied_agents = _validate_supplied_agents(spec, agents)
+    cache: dict[str, BaseAgent] = {}
     for entry_id in spec.agents:
-        _build_entry(entry_id, spec, tools, base_dir, built)
+        _build_entry(entry_id, False, spec, supplied_agents, tools, base_dir, cache)
+    for composition_id in spec.compositions:
+        _build_entry(composition_id, True, spec, supplied_agents, tools, base_dir, cache)
+    built: dict[str, BaseAgent] = {entry_id: cache[entry_id] for entry_id in spec.agents}
+    for composition_id in spec.compositions:
+        # The agent entry keeps the plain id; a composition sharing it is
+        # reachable under the suffix.
+        key = f"{composition_id}#composition" if composition_id in spec.agents else composition_id
+        built[key] = cache[f"compositions.{composition_id}"]
     return built
+
+
+def _validate_supplied_agents(
+    spec: CompositionRegistry,
+    supplied: "Mapping[str, LlmAgent] | None",
+) -> dict[str, LlmAgent]:
+    """Check caller-supplied leaves and return them keyed by id.
+
+    A supplied agent replaces the declared leaf for its id, so the entry
+    carries only ``prompt``/``prompt_file``; tools and contracts live on the
+    supplied agent.
+    """
+    if not supplied:
+        return {}
+    checked: dict[str, LlmAgent] = {}
+    for agent_id, agent in supplied.items():
+        entry = spec.agents.get(agent_id)
+        if entry is None or not entry._is_leaf():
+            detail = (
+                "names a composition id; only agent entries can be supplied"
+                if agent_id in spec.compositions or entry is not None
+                else "is not a declared agent id"
+            )
+            raise CompositionRegistryError(f"agents.{agent_id}: supplied agent {detail}")
+        if not isinstance(agent, LlmAgent):
+            raise CompositionRegistryError(
+                f"agents.{agent_id}: supplied agent must be an LlmAgent, got {type(agent).__name__}"
+            )
+        declared = [
+            name
+            for name, value in (
+                ("description", entry.description),
+                ("input", entry.input),
+                ("input_key", entry.input_key),
+                ("output", entry.output),
+                ("output_key", entry.output_key),
+            )
+            if value is not None
+        ]
+        if entry.tools:
+            declared.append("tools")
+        if declared:
+            raise CompositionRegistryError(
+                f"agents.{agent_id}: the supplied agent replaces the declared leaf; "
+                f"remove: {', '.join(declared)}"
+            )
+        checked[agent_id] = agent
+    return checked
 
 
 def _build_entry(
     entry_id: str,
+    from_compositions: bool,
     spec: CompositionRegistry,
+    supplied_agents: dict[str, LlmAgent],
     supplied_tools: "Mapping[str, Callable[..., Any]] | None",
     base_dir: Path | None,
-    built: dict[str, BaseAgent],
+    cache: dict[str, BaseAgent],
 ) -> BaseAgent:
-    cached = built.get(entry_id)
+    cache_key = f"compositions.{entry_id}" if from_compositions else entry_id
+    cached = cache.get(cache_key)
     if cached is not None:
         return cached
-    entry = spec.agents[entry_id]
+    entry = spec.compositions[entry_id] if from_compositions else spec.agents[entry_id]
     if entry.sequence is not None:
         agent: BaseAgent = SequentialAgent(
-            agents=[_build_entry(member, spec, supplied_tools, base_dir, built) for member in entry.sequence],
+            agents=[
+                _build_step(step, entry_id, spec, supplied_agents, supplied_tools, base_dir, cache)
+                for step in entry.sequence
+            ],
             name=entry_id,
         )
     elif entry.handoff is not None:
         members = {
             # Parse-time validation guarantees handoff members are leaf
             # entries, which always build LlmAgent.
-            member_id: cast(LlmAgent, _build_entry(member_id, spec, supplied_tools, base_dir, built))
+            member_id: cast(
+                LlmAgent,
+                _build_step(member_id, entry_id, spec, supplied_agents, supplied_tools, base_dir, cache),
+            )
             for member_id in entry.handoff.members
         }
-        agent = HandoffAgent(agents=members, start=entry.handoff.start)
+        agent = _build_handoff(entry_id, entry, members)
+    elif entry_id in supplied_agents:
+        agent = supplied_agents[entry_id]
     else:
         agent = _build_leaf(entry_id, entry, spec, supplied_tools, base_dir)
-    built[entry_id] = agent
+    cache[cache_key] = agent
     return agent
+
+
+def _build_step(
+    step: "str | SequenceStep",
+    owner_id: str,
+    spec: CompositionRegistry,
+    supplied_agents: dict[str, LlmAgent],
+    supplied_tools: "Mapping[str, Callable[..., Any]] | None",
+    base_dir: Path | None,
+    cache: dict[str, BaseAgent],
+) -> BaseAgent:
+    """Build one sequence step or handoff member reference."""
+    if isinstance(step, str):
+        return _build_ref(step, spec, supplied_agents, supplied_tools, base_dir, cache)
+    step_id = step.id
+    if step.input is None and step.input_key is None and step.output is None and step.output_key is None:
+        return _build_ref(step_id, spec, supplied_agents, supplied_tools, base_dir, cache)
+    # Parse-time validation limits overrides to agent entries; a supplied
+    # agent cannot be rebuilt with different contracts.
+    if step_id in supplied_agents:
+        raise CompositionRegistryError(
+            f"agents.{owner_id}.sequence: step {step_id!r} declares per-use overrides, "
+            "but it is a supplied agent"
+        )
+    overrides_key = f"{step_id}|{json.dumps(step.model_dump(mode='json', exclude_none=True), sort_keys=True)}"
+    if overrides_key not in cache:
+        cache[overrides_key] = _build_leaf(
+            step_id, spec.agents[step_id], spec, supplied_tools, base_dir, overrides=step
+        )
+    return cache[overrides_key]
+
+
+def _build_ref(
+    ref_id: str,
+    spec: CompositionRegistry,
+    supplied_agents: dict[str, LlmAgent],
+    supplied_tools: "Mapping[str, Callable[..., Any]] | None",
+    base_dir: Path | None,
+    cache: dict[str, BaseAgent],
+) -> BaseAgent:
+    """Build the entry a reference resolves to (the ``agents`` entry first)."""
+    if ref_id in spec.agents:
+        return _build_entry(ref_id, False, spec, supplied_agents, supplied_tools, base_dir, cache)
+    return _build_entry(ref_id, True, spec, supplied_agents, supplied_tools, base_dir, cache)
+
+
+def _build_handoff(entry_id: str, entry: RegistryEntry, members: dict[str, LlmAgent]) -> HandoffAgent:
+    handoff = cast(HandoffSpec, entry.handoff)  # shape validation guarantees it is set here
+    options: dict[str, Any] = {}
+    for field in ("max_handoffs", "transfer_ends_turn", "handoffs", "model", "description"):
+        value = getattr(handoff, field)
+        if value is not None:
+            options[field] = value
+    return HandoffAgent(agents=members, start=handoff.start, **options)
 
 
 def _build_leaf(
@@ -462,20 +722,25 @@ def _build_leaf(
     spec: CompositionRegistry,
     supplied_tools: "Mapping[str, Callable[..., Any]] | None",
     base_dir: Path | None,
+    overrides: SequenceStep | None = None,
 ) -> LlmAgent:
     prompt = _resolve_prompt(entry_id, entry, base_dir)
     agent_tools: list[Any] = []
     for tool_id in entry.tools:
         agent_tools.extend(_resolve_tool(entry_id, tool_id, spec, supplied_tools))
+    input_node = entry.input if overrides is None or overrides.input is None else overrides.input
+    input_key = entry.input_key if overrides is None or overrides.input_key is None else overrides.input_key
+    output_node = entry.output if overrides is None or overrides.output is None else overrides.output
+    output_key = entry.output_key if overrides is None or overrides.output_key is None else overrides.output_key
     return LlmAgent(
         name=entry_id,
         instructions=prompt,
         description=entry.description if entry.description is not None else "",
         tools=agent_tools,
-        input_schema=contract_model(entry.input, name_hint=f"{entry_id}_input") if entry.input is not None else None,
-        input_key=entry.input_key,
-        output_schema=contract_model(entry.output, name_hint=f"{entry_id}_output") if entry.output is not None else None,
-        output_key=entry.output_key,
+        input_schema=contract_model(input_node, name_hint=f"{entry_id}_input") if input_node is not None else None,
+        input_key=input_key,
+        output_schema=contract_model(output_node, name_hint=f"{entry_id}_output") if output_node is not None else None,
+        output_key=output_key,
     )
 
 

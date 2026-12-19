@@ -880,12 +880,39 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
 
         return RunnableLambda(lambda state: _invoke_node_sync(_node, state), afunc=_node)
 
+    def _step_start_event(i: int, name: str) -> Any:
+        """A node that emits one ``step_started`` custom stream event (#1468)
+        just before step ``name`` runs — including wrapped (``output_schema``)
+        steps, whose first output would otherwise surface only at completion."""
+        payload: dict[str, Any] = {
+            "type": "step_started",
+            "sequence": agent._name or "sequence",
+            "step": name,
+            "index": i,
+            "path": [*path, name],
+        }
+
+        async def _emit(state: dict[str, Any]) -> dict[str, Any]:
+            from langgraph.config import get_stream_writer
+
+            get_stream_writer()(payload)
+            return {}
+
+        return RunnableLambda(lambda state: _invoke_node_sync(_emit, state), afunc=_emit)
+
+    start_names: list[str] = []
     for i, sub in enumerate(agent._agents):
         name = getattr(sub, "_name", None) or f"step_{i}"
-        if name in node_names:
+        if name in node_names or name in start_names:
             name = f"{name}_{i}"  # disambiguate accidental collisions
         node_names.append(name)
+        start = f"_apx_step_start_{i}"
+        while start in node_names or start in start_names:
+            start += "_"
+        start_names.append(start)
+        graph.add_node(start, _step_start_event(i, name))
         graph.add_node(name, _step(sub, name, node_names[-2] if i else ctx.logical_predecessor))
+        graph.add_edge(start, name)
 
     if protected and not ctx.step_path:
         # Do not let caller-supplied or prior-turn failure/evidence state affect
@@ -902,14 +929,14 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
 
     entry = typed_entry_step(agent) if not ctx.step_path else None
     if entry is None:
-        graph.add_edge(entry_from, node_names[0])
+        graph.add_edge(entry_from, start_names[0])
     else:
         # A typed data part skips the untyped intake and starts at the first typed step.
-        typed_node = node_names[entry]
+        typed_start = start_names[entry]
         graph.add_conditional_edges(
             entry_from,
-            lambda state: typed_node if state.get("state", {}).get("_apx_typed_entry") == entry else node_names[0],
-            {typed_node: typed_node, node_names[0]: node_names[0]},
+            lambda state: typed_start if state.get("state", {}).get("_apx_typed_entry") == entry else start_names[0],
+            {typed_start: typed_start, start_names[0]: start_names[0]},
         )
     def _halted(sub: BaseAgent, statuses: frozenset[str]) -> Callable[[dict[str, Any]], bool] | None:
         """A step's halt check: its declared status (output_key at output_status_path) is a halt
@@ -987,7 +1014,8 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
             graph.add_conditional_edges(src, route, {"stop": END, "next": cont, "halt": f"_halt_{i}" if emit else END})
         else:
             graph.add_edge(src, cont)
-        graph.add_edge(cont, dst)
+        graph.add_edge(cont, start_names[i + 1])
+        graph.add_edge(start_names[i + 1], dst)
     # The last step's declared message is the answer, whether it halted or finished the sequence.
     last = len(node_names) - 1
     last_emit = _halt_message(agent._agents[last])

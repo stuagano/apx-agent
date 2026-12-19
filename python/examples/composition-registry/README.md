@@ -12,8 +12,8 @@ serves the built composition.
   that `classify`'s output satisfies `draft`'s input.
 - `pipeline` — a `{"sequence": ["classify", "draft"]}` entry, built as a
   `SequentialAgent`.
-- `support_team` — a `{"handoff": {"start": "classify", "members": [...]}}`
-  entry over the same two leaves, built as a `HandoffAgent`.
+- `support_team` — a handoff entry over the same two leaves, declaring
+  `max_handoffs` and a `description`, built as a `HandoffAgent` with options.
 
 Adding an agent is a new registry entry and a new prompt file: add
 `"escalate"` under `agents` with a `prompt_file`, then list it in `pipeline`

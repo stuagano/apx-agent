@@ -6,6 +6,81 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+### Migration / behavior changes
+
+Recent releases changed how a compiled `HandoffAgent` works, in ways that
+affect code that wraps handoff transfer tools or handoff member graph nodes.
+Each entry names the PR that made the change and, where one exists, the option
+that restores the earlier behavior. `docs/agents/routing.md` (The compiled
+handoff graph) describes the current graph and how wrappers should adapt.
+
+- **Every handoff member runs through a member-node wrapper (#1460).** In the
+  compiled graph, the start member's node used to be its compiled ReAct
+  runnable directly; now every member, the start member included, is a private
+  wrapper node that invokes that runnable and returns only the member's new
+  messages plus hop bookkeeping. Code that inspects or replaces the start
+  node, or relies on it being the raw runnable, sees a different node. No
+  option restores the old node shape — observe or steer a member with
+  callbacks or middleware instead of replacing the node.
+- **A transfer ends the member's turn by default (#1459).** The compiled
+  `transfer_to_<name>` tools are built with `return_direct=True`
+  (`transfer_ends_turn=True`, the new default), so a member stops right after
+  it transfers and makes no further model or tool calls. A wrapper around a
+  transfer tool that expected the member to continue after the transfer, or
+  that scripted a reply after it, no longer sees that continuation. Pass
+  `transfer_ends_turn=False` to restore the previous behavior.
+- **Handoff routing state changed (#1469).** The handoff state schema gained
+  `next_hop` — each member records its own routing decision, and the private
+  routing check reads it instead of scanning the message history for a
+  transfer call — and `inbox_len`, the length of the conversation the turn's
+  first member saw, which is replayed to a member that receives a transfer so
+  earlier sequence steps' outputs reach it. The private input builder for a
+  receiving member gained an `inbox` keyword; a wrapper of that builder must
+  accept or forward it. Compiling a `HandoffAgent` whose member is not an
+  `LlmAgent` now raises `ValueError` naming the member. No option restores
+  the old history scan — a wrapper that inferred routing from the message
+  history no longer matches what routing reads.
+- **The turn's first member is decided per turn (#1471).** With `route=` set,
+  a private `__entry__` node picks the first member from the hook each turn
+  (an unknown name or `None` falls back to `start`), so the `start` member no
+  longer always opens the turn and the hop-path reset and conversation prefix
+  follow that pick. Remove `route=` to restore `start`-first unconditionally.
+
+- **Per-step start events in a `SequentialAgent` stream (#1468).** Each step
+  now announces itself when it begins — `{"type": "step_started", "sequence",
+  "step", "index", "path"}` — so a client can show every step as its own agent
+  row, including steps after the first and steps with an `output_schema`,
+  whose output is otherwise buffered until completion. The event surfaces as a
+  `response.apx_step_started` event on the Responses streaming path, as an
+  empty-delta chunk with `custom_outputs["step_started"]` on the ChatAgent
+  path, and through the new `emit_event` callback on `run_graph_turn`; the
+  compiled graph also emits it on LangGraph's `"custom"` stream mode. Text,
+  ordering, approvals and budget accounting are unchanged — clients that
+  ignore the event see exactly what they saw before. Framework nodes
+  (`_continue_<i>`, the internal start markers) announce nothing.
+  `docs/agents/composition.md` documents the shape and the paths that carry
+  it.
+
+- **Composition registry follow-ups: prebuilt leaves, per-use leaf
+  configuration, shared ids, handoff options (#1473).**
+  `build_from_registry` takes `agents={id: agent}` to supply prebuilt
+  `LlmAgent` leaves — an instance with its own tools, callbacks or `model`
+  replaces the declared leaf everywhere its id is referenced, and the entry
+  may declare only `prompt`/`prompt_file`. A sequence step may be an object
+  `{"id": ..., "output"/"output_key"/"input"/"input_key": ...}` declaring
+  per-use contracts, so one leaf can be an untyped handoff member and a
+  typed sequence step without a second id (identical overrides share one
+  instance; plain references are unchanged). Composition entries may live in
+  a top-level `compositions` map whose ids may repeat an agent entry's id —
+  a sequence named like one of its steps; references resolve to the
+  `agents` entry first and a shared-id composition builds under
+  `<id>#composition`, so callers find both. Handoff entries declare
+  `max_handoffs`, `transfer_ends_turn`, the per-member `handoffs`
+  allowlist (#1452) and the `model`/`description` settings, validated at
+  parse time with the entry and field named. Registries using none of the
+  new options build exactly as before; the JSON Schema artifact is
+  regenerated in step.
+
 - **Event sink: each validated step output as a typed event (#1467).** A
   composed agent can declare `event_sink=` — an object with
   `emit(event)` — and after every `SequentialAgent` step's or

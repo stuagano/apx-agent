@@ -49,3 +49,10 @@ framework wheel into the App. Fix with `uv sync` + `uv run apx-agent`.
 
 Editable / local-path / PyPI-wheel installs skip the check (no commit SHA
 to compare).
+
+## After upgrading
+
+Read the migration / behavior-changes notes at the top of the
+[changelog](../CHANGELOG.md) — recent releases changed `HandoffAgent`'s
+compiled graph in ways that affect wrappers around handoff transfer tools and
+member nodes.

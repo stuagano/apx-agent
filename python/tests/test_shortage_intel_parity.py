@@ -121,20 +121,32 @@ class TestTopologyParity:
         edge_pairs = {(e.source, e.target) for e in edges}
 
         # Each adjacent pair in REFERENCE_NODE_NAMES must be linearly wired —
-        # either directly, or through a synthetic ``_continue_*`` node (the
-        # SequentialAgent inserts one between steps so the next LLM step never
-        # receives a conversation ending in an assistant message; see
-        # _compile._sequential_continuation). Linear order is preserved either way.
+        # either directly, or through synthetic framework nodes (the
+        # SequentialAgent inserts a ``_continue_*`` node between steps so the
+        # next LLM step never receives a conversation ending in an assistant
+        # message, see _compile._sequential_continuation, and a
+        # ``_apx_step_start_*`` node before each step that emits the step-start
+        # stream event, #1468). Linear order is preserved either way: dst is
+        # reachable from src through framework nodes only.
+        def _framework(name: str) -> bool:
+            return name.startswith(("_continue_", "_apx_step_start_"))
+
+        def _reachable(src: str, dst: str) -> bool:
+            frontier = [src]
+            seen: set[str] = set()
+            while frontier:
+                node = frontier.pop()
+                for s, t in edge_pairs:
+                    if s == node and t not in seen:
+                        if t == dst:
+                            return True
+                        if _framework(t):
+                            seen.add(t)
+                            frontier.append(t)
+            return False
+
         for src, dst in zip(REFERENCE_NODE_NAMES, REFERENCE_NODE_NAMES[1:]):
-            direct = (src, dst) in edge_pairs
-            via_continuation = any(
-                (src, mid) in edge_pairs and (mid, dst) in edge_pairs
-                for mid in (
-                    t for s, t in edge_pairs
-                    if s == src and t.startswith("_continue_")
-                )
-            )
-            assert direct or via_continuation, (
+            assert _reachable(src, dst), (
                 f"Missing linear edge {src} → {dst} in compiled apx-agent graph "
                 f"(got edges: {sorted(edge_pairs)})"
             )
