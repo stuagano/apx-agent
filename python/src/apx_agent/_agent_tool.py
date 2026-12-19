@@ -194,14 +194,17 @@ def agent_tool(
 
 
 def remote_agent_tool(
-    url: str,
+    url: str | None = None,
     *,
     name: str,
     description: str,
+    agent: str | None = None,
+    stage: str = "prod",
+    registry_table: str | None = None,
     input_schema: dict[str, Any] | None = None,
     on_card: "Callable[[AgentCard], None] | None" = None,
 ):
-    """Wrap a remote sub-agent URL as a callable tool (compile-safe).
+    """Wrap a remote sub-agent as a callable tool (compile-safe).
 
     The compile-path twin of ``agent_tool(RemoteDatabricksAgent(...))``: the
     wrapper declares ``Dependencies.Headers`` — which ``compile_to_langgraph``
@@ -210,6 +213,14 @@ def remote_agent_tool(
     makes a config-declared ``sub_agents`` URL actually callable from inside a
     compiled LangGraph (#436). The current user's OBO token/host, when
     present, are forwarded to the sub-agent.
+
+    Pass exactly one of ``url`` or ``agent``. ``url`` targets a fixed endpoint.
+    ``agent`` names an agent registered in the ``agent_registry`` routing
+    ledger (#1439): every call resolves the name fresh — the current ``prod``
+    row by default, ``stage="preview"`` to target the preview — so the tool
+    follows the agent across redeploys and sandbox-to-app moves. Resolution
+    needs ``registry_table`` or the ``APX_REGISTRY_TABLE`` env var (deploy
+    records it in the app environment).
 
     ``input_schema`` — a structured object schema (as vetted by
     ``structured_input_schema``, i.e. the peer card's real ``inputSchema``) —
@@ -220,9 +231,10 @@ def remote_agent_tool(
     named fields instead of prose. ``None`` keeps the ``message: str``
     wrapper.
 
-    A failure to reach or invoke the sub-agent returns a clear error string
-    (``"sub-agent at <url> unreachable: <err>"``) instead of raising, so one
-    dead sub-agent degrades that tool call rather than killing the whole turn.
+    A failure to resolve, reach or invoke the sub-agent returns a clear error
+    string naming the agent (``"sub-agent at <url> unreachable: <err>"``)
+    instead of raising, so one dead sub-agent degrades that tool call rather
+    than killing the whole turn.
 
     ``on_card`` fires after any invocation once the peer's agent card is
     known. ``RemoteDatabricksAgent.run`` fetches the card on every call until
@@ -231,13 +243,37 @@ def remote_agent_tool(
     requests. ``LlmAgent`` uses this to repair a degraded registration whose
     startup card fetch failed (#440).
     """
-    base_url = url.rstrip("/")
+    if (url is None) == (agent is None):
+        raise ValueError("remote_agent_tool takes exactly one of url or agent=")
 
     from ._remote import RemoteDatabricksAgent  # noqa: PLC0415 — avoid import cycle
 
-    remote = RemoteDatabricksAgent(f"{base_url}/.well-known/agent.json")
+    def _resolve_base_url() -> str:
+        if agent is None:
+            assert url is not None  # exactly-one-of check above
+            return url.rstrip("/")
+        from ._publish import resolve_agent_endpoint  # noqa: PLC0415 — avoid import cycle
+
+        return resolve_agent_endpoint(
+            agent, stage=stage, registry_table=registry_table
+        ).rstrip("/")
+
+    # URL mode keeps one remote (and its card cache) for the tool's life; name
+    # mode rebuilds it per call because the resolved endpoint can move.
+    remote: "RemoteDatabricksAgent | None" = None
+    if agent is None:
+        remote = RemoteDatabricksAgent(f"{_resolve_base_url()}/.well-known/agent.json")
 
     async def _send(content: str, headers: "DatabricksAppsHeaders | None") -> str:
+        nonlocal remote
+        try:
+            base_url = _resolve_base_url()
+        except Exception as exc:
+            logger.warning("sub-agent %s resolution failed: %s", agent, exc)
+            return f"sub-agent {agent!r} could not be resolved from the agent registry: {exc}"
+        if agent is not None:
+            remote = RemoteDatabricksAgent(f"{base_url}/.well-known/agent.json")
+        assert remote is not None  # set above in URL mode
         forwarded: dict[str, str] = {}
         # The compile path resolves Headers to None outside Databricks Apps
         # (local dev / no user identity); forward OBO material only when real.
@@ -254,6 +290,8 @@ def remote_agent_tool(
             )
         except Exception as exc:
             logger.warning("sub-agent call to %s failed: %s", base_url, exc)
+            if agent is not None:
+                return f"sub-agent {agent!r} at {base_url} unreachable: {exc}"
             return f"sub-agent at {base_url} unreachable: {exc}"
         finally:
             # run() fetched the card (init) even when the invocation itself
@@ -261,12 +299,17 @@ def remote_agent_tool(
             if on_card is not None and remote.card is not None:
                 on_card(remote.card)
 
+    # URL mode stamps the fixed endpoint on the tool (topology dedup, #636);
+    # name mode has no fixed URL to stamp.
+    fixed_url = _resolve_base_url() if agent is None else None
+
     if input_schema is None:
         async def _delegate(message: str, headers: Dependencies.Headers) -> str:
             return await _send(message, headers)
 
-        tool = build_tool(_delegate, name=name, description=description, remote_url=base_url)
-        tool.__apx_sub_agent_url__ = base_url  # type: ignore[attr-defined]
+        tool = build_tool(_delegate, name=name, description=description, remote_url=fixed_url)
+        if fixed_url is not None:
+            tool.__apx_sub_agent_url__ = fixed_url  # type: ignore[attr-defined]
         return tool
 
     async def _structured_delegate(headers: Dependencies.Headers, **kwargs: Any) -> str:
@@ -276,6 +319,7 @@ def remote_agent_tool(
         return await _send(_json.dumps(args, ensure_ascii=False), headers)
 
     _stamp_structured_signature(_structured_delegate, input_schema)
-    tool = build_tool(_structured_delegate, name=name, description=description, remote_url=base_url)
-    tool.__apx_sub_agent_url__ = base_url  # type: ignore[attr-defined]
+    tool = build_tool(_structured_delegate, name=name, description=description, remote_url=fixed_url)
+    if fixed_url is not None:
+        tool.__apx_sub_agent_url__ = fixed_url  # type: ignore[attr-defined]
     return tool

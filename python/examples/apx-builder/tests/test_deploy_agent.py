@@ -77,7 +77,7 @@ def test_rejects_unsafe_app_name(registry_calls):
 
 def test_registers_the_deployed_agent_after_a_successful_deploy(registry_calls):
     ws = MagicMock()
-    ws.apps.get.return_value = MagicMock()
+    ws.apps.get.return_value = MagicMock(url="https://app.example.com")
 
     deploy_agent("mcp-my-agent", "/some/path", ws)
 
@@ -85,10 +85,22 @@ def test_registers_the_deployed_agent_after_a_successful_deploy(registry_calls):
         {
             "name": "mcp-my-agent",
             "description": "Agent built by apx-builder",
+            "endpoint_url": "https://app.example.com",
             "registry_table": _REGISTRY_TABLE,
             "ws": ws,
         }
     ]
+
+
+def test_promoted_row_records_none_when_the_app_url_cannot_be_read(registry_calls):
+    ws = MagicMock()
+    # First get() is the exists check; the post-deploy get() fails.
+    ws.apps.get.side_effect = [MagicMock(), RuntimeError("apps API unavailable")]
+
+    result = deploy_agent("mcp-my-agent", "/some/path", ws)
+
+    assert result == "mcp-my-agent"  # the deploy is still reported as succeeded
+    assert registry_calls[0]["endpoint_url"] is None
 
 
 def test_failed_deploy_writes_no_prod_row(registry_calls):

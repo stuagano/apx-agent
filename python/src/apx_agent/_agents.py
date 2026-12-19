@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from typing_extensions import TypedDict, Unpack
 
+from ._contracts import check_contract_edge, resolve_contract_switches
 from ._models import (
     AfterAgentCallback,
     AfterModelHook,
@@ -1078,7 +1079,7 @@ class SequentialAgent(BaseAgent):
 
     def __init__(
         self,
-        agents: list[BaseAgent],
+        agents: list[BaseAgent | dict[type[BaseModel], BaseAgent]],
         instructions: str = "",
         name: str | None = None,
         on_failure: Literal["raise", "escalate"] = "raise",
@@ -1089,7 +1090,14 @@ class SequentialAgent(BaseAgent):
         self._set_settings(settings)
         if not agents:
             raise ValueError("SequentialAgent requires at least one agent")
-        self._agents = agents
+        self._agents = resolve_contract_switches(list(agents))
+        for i in range(len(self._agents) - 1):
+            producer, consumer = self._agents[i], self._agents[i + 1]
+            check_contract_edge(
+                getattr(producer, "_name", None) or f"step_{i}", producer,
+                getattr(consumer, "_name", None) or f"step_{i + 1}", consumer,
+                check_keys=True,
+            )
         self._instructions = instructions
         self._name = name
         if on_failure not in {"raise", "escalate"}:
@@ -1466,6 +1474,11 @@ class HandoffAgent(BaseAgent):
         # return_direct so a member's loop stops right after it transfers
         # (#1449); False keeps the legacy plain-tool-call behavior.
         self._transfer_ends_turn = transfer_ends_turn
+        # Every member can transfer to every other member; check each edge.
+        for source_name, source in agents_dict.items():
+            for target_name, target in agents_dict.items():
+                if source_name != target_name:
+                    check_contract_edge(source_name, source, target_name, target, check_keys=False)
 
     def _transfer_tools_for(self, current_name: str) -> list[AgentTool]:
         return [

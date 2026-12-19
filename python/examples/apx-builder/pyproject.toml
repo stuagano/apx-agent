@@ -27,7 +27,7 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 # Flat shape: top-level modules + tools/ subpackage shipped via forced-includes.
 packages = ["tools"]
-force-include = { "app.py" = "app.py", "anthropic_proxy.py" = "anthropic_proxy.py", "mcp_loader.py" = "mcp_loader.py", "system_prompt.py" = "system_prompt.py" }
+force-include = { "app.py" = "app.py", "anthropic_proxy.py" = "anthropic_proxy.py", "system_prompt.py" = "system_prompt.py" }
 
 [tool.pytest.ini_options]
 addopts = "-m 'not integration'"

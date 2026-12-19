@@ -69,6 +69,7 @@ from ._defaults import (
     get_databricks_headers,
 )
 from ._budget import cap_for, usd_cap_for
+from ._contracts import HANDOFF_PATH_KEY
 from ._errors import OutputValidationError
 from ._mlflow_tracing import emit_progress
 from ._tool_search import (
@@ -1130,7 +1131,14 @@ def _last_ai_tool_call_name(messages: list[Any]) -> str | None:
 
 
 def _build_subagent_input_messages(
-    messages: list[Any], prior_agent_name: str, target_name: str
+    messages: list[Any],
+    prior_agent_name: str,
+    target_name: str,
+    *,
+    transfer_context: str = "",
+    hop_outputs: list[tuple[str, Any]] | None = None,
+    visited_path: list[str] | None = None,
+    keyed: dict[str, Any] | None = None,
 ) -> list[Any]:
     """Build a clean message tail for a sub-agent receiving a handoff.
 
@@ -1154,6 +1162,15 @@ def _build_subagent_input_messages(
             downstream agent has provenance.
         target_name: Name of the sub-agent that is about to run. Used in
             the handoff-context message for clarity.
+        transfer_context: The ``context`` argument of the transfer call that
+            routed here (#1451). Empty when contracts are not declared.
+        hop_outputs: ``(agent, validated output)`` pairs from earlier hops,
+            in order. Only populated when contracts are declared.
+        visited_path: Member names visited so far, in order. Only populated
+            when contracts are declared.
+        keyed: The keyed ``state`` channel; domain slots published by earlier
+            steps (e.g. a typed ``SequentialAgent`` step wrapping this
+            ``HandoffAgent``) are forwarded when contracts are declared.
 
     Returns:
         A short list ``[original_query, handoff_context]`` — no ``AIMessage``
@@ -1173,25 +1190,99 @@ def _build_subagent_input_messages(
         # a HumanMessage), but we don't want to silently break callers.
         return list(messages)
 
-    handoff_context = HumanMessage(
-        content=(
-            f"[Routed from {prior_agent_name} to {target_name}] "
-            f"Please help with the request above."
-        ),
-    )
-    return [original_query, handoff_context]
+    lines = [f"[Routed from {prior_agent_name} to {target_name}] Please help with the request above."]
+    if transfer_context:
+        lines.append(f"Transfer context: {transfer_context}")
+    if visited_path:
+        lines.append(f"Visited path: {' -> '.join(visited_path)}")
+    if hop_outputs:
+        lines.append("Validated outputs from earlier steps:")
+        lines.extend(
+            f"- {name}: {json.dumps(output, ensure_ascii=False, allow_nan=False)}"
+            for name, output in hop_outputs
+        )
+    if keyed:
+        from ._native_input import NATIVE_ARTIFACTS_KEY
+
+        domain = {
+            key: value for key, value in keyed.items()
+            if ":" not in key and key not in {NATIVE_ARTIFACTS_KEY, HANDOFF_PATH_KEY}
+        }
+        if domain:
+            lines.append("State from earlier steps:")
+            lines.extend(
+                f"- {key}: {json.dumps(value, ensure_ascii=False, allow_nan=False)}"
+                for key, value in domain.items()
+            )
+    return [original_query, HumanMessage(content="\n".join(lines))]
 
 
-def _infer_prior_agent_name(messages: list[Any], known_names: list[str]) -> str:
-    """Best-effort recovery of the agent that issued the most recent handoff.
+def _transfer_context_arg(messages: list[Any], target_name: str) -> str:
+    """The ``context`` argument of the transfer call that routed to ``target_name`` (#1451)."""
+    from langchain_core.messages import AIMessage
 
-    The transfer is encoded in the most recent ``AIMessage`` tool call as
-    ``transfer_to_<target>`` — that gives us the target but not the source.
-    LangGraph state doesn't surface the source-node name to a node body, so
-    we fall back to a generic label. Surfaced only in the synthetic handoff
-    HumanMessage for provenance; not load-bearing for routing.
+    want = f"{HandoffAgent.TRANSFER_PREFIX}{target_name}"
+    for message in reversed(messages):
+        if isinstance(message, AIMessage) and message.tool_calls:
+            for call in reversed(message.tool_calls):
+                if call.get("name") == want:
+                    args = call.get("args") or {}
+                    context = args.get("context", "")
+                    return context if isinstance(context, str) else ""
+            return ""
+    return ""
+
+
+def _validated_member_output(agent: LlmAgent, new_messages: list[Any]) -> Any:
+    """Validate a handoff member's output against its output contract (#1451).
+
+    The output is the member's last content-bearing ``AIMessage`` — the
+    terminal message may be a bare ``transfer_to_*`` call. A failure raises
+    ``OutputValidationError`` so the invalid output is never passed on.
     """
-    return "upstream agent"
+    from langchain_core.messages import AIMessage
+    from pydantic import ValidationError
+
+    assert agent._output_schema is not None
+    last_content = next(
+        (m for m in reversed(new_messages) if isinstance(m, AIMessage) and _ai_message_text(m).strip()),
+        None,
+    )
+    if last_content is None:
+        raise OutputValidationError(agent._name, agent._output_key, [{"loc": (), "type": "missing_final_answer"}])
+    try:
+        validated = agent._output_schema.model_validate_json(_ai_message_text(last_content), strict=True)
+    except ValidationError as exc:
+        raise OutputValidationError(
+            agent._name, agent._output_key,
+            exc.errors(include_url=False, include_context=False, include_input=False),
+        ) from None
+    except Exception as exc:
+        # Custom validators can raise outside Pydantic's ValidationError.
+        raise OutputValidationError(
+            agent._name, agent._output_key, [{"loc": (), "type": f"validator_{type(exc).__name__}"}],
+        ) from None
+    return validated.model_dump(mode="json", by_alias=True)
+
+
+def _validate_received_input(agent: LlmAgent, payload: Any) -> None:
+    """Validate a sender's output against the receiving member's input contract (#1451)."""
+    from pydantic import ValidationError
+
+    assert agent._input_schema is not None
+    try:
+        agent._input_schema.model_validate_json(
+            json.dumps(payload, ensure_ascii=False, allow_nan=False), strict=True
+        )
+    except ValidationError as exc:
+        raise OutputValidationError(
+            agent._name, agent._input_key,
+            exc.errors(include_url=False, include_context=False, include_input=False),
+        ) from None
+    except Exception as exc:
+        raise OutputValidationError(
+            agent._name, agent._input_key, [{"loc": (), "type": f"validator_{type(exc).__name__}"}],
+        ) from None
 
 
 def _compile_loop_agent(agent: LoopAgent, ctx: CompileContext) -> Any:
@@ -1402,17 +1493,44 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
         state: Annotated[dict[str, Any], _merge_state]
         handoffs: int
 
+    # Contracts (#1451): the enriched handoff input (transfer context, visited
+    # path, validated outputs, keyed state) applies only when at least one
+    # member declares an input or output contract. Hop records are always kept
+    # so a receiving member sees which member sent it.
+    contracted = any(
+        member._output_schema is not None or member._input_schema is not None
+        for member in agents.values()
+    )
+
+    def _hop_path(state: dict, current_name: str, record: dict[str, Any]) -> list[dict[str, Any]]:
+        prior = (state.get("state") or {}).get(HANDOFF_PATH_KEY) or []
+        # The start member opens each invocation, so its record resets the path
+        # (keyed state can survive across turns of a durable session).
+        return [record] if current_name == start_name else [*prior, record]
+
     def _build_node(current_name: str) -> Any:
         inner = agents[current_name]
-        if inner._output_schema is not None:
-            raise ValueError("output_schema is not supported on HandoffAgent members")
         binding = ctx.remote_leaf_bindings.get(current_name)
         if binding is not None:
             # Remote handoff peer: it signals transfer_to:<target> over the wire
             # as a ControlSignal; the bound-leaf node reconstructs the sentinel
             # tool_call _route reads and validates the target against the local
-            # sibling allowlist (FR-4). No local transfer_tools bound.
-            return _compile_bound_remote_leaf(inner, binding, ctx)
+            # sibling allowlist (FR-4). No local transfer_tools bound. The hop
+            # record keeps the real sender visible to local members (#1451);
+            # contract validation on a remote leaf is the bound transport's job.
+            remote = _compile_bound_remote_leaf(inner, binding, ctx)
+
+            def _remote_node(state: dict) -> dict[str, Any]:
+                update = remote.invoke(state)
+                return {
+                    "messages": update.get("messages", []),
+                    "state": {
+                        **(update.get("state") or {}),
+                        HANDOFF_PATH_KEY: _hop_path(state, current_name, {"agent": current_name}),
+                    },
+                }
+
+            return _remote_node
         transfer_tools = [
             _build_synthetic_tool(
                 name=f"{prefix}{other}",
@@ -1432,40 +1550,68 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
         # callbacks, state_schema, and generation config survive the handoff
         # (#370); the transfer tools ride along as extra tools.
         react = _compile_llm_agent(inner, ctx, extra_tools=transfer_tools)
-        # The start agent receives the user's original input directly from
-        # the graph (state["messages"] == [HumanMessage(query)]), so its
-        # conversation tail is already user — no scrub needed.
-        if current_name == start_name:
-            return react
 
-        # Every other sub-agent reaches this node only after a handoff —
+        # Every non-start sub-agent reaches this node only after a handoff —
         # i.e. the prior sub-agent's AIMessage with a transfer_to_* tool
         # call is now the tail of the accumulated state. Databricks-Claude
-        # rejects that ("assistant message prefill"). Wrap the react agent
-        # so its create_agent invocation sees a clean [HumanMessage, ...]
-        # tail. The graph's outer state["messages"] keeps accumulating via
-        # add_messages — we only scrub the input THIS node sends to the LLM,
-        # and we return ONLY the newly produced messages so the synthetic
-        # handoff_context HumanMessage doesn't leak into outer state (which
-        # would surface as a 'user' role in the final ResponsesAgent output
-        # items, failing pydantic validation downstream).
-        def _wrapped(state: dict) -> dict[str, Any]:
-            scrubbed = _build_subagent_input_messages(
-                state["messages"],
-                prior_agent_name=_infer_prior_agent_name(state["messages"], names),
-                target_name=current_name,
-            )
-            inner_result = react.invoke({"messages": scrubbed})
-            # react agents return {"messages": [...input, ...new]} — strip
-            # the input prefix so add_messages only merges the genuinely-new
-            # AIMessages / ToolMessages produced by THIS sub-agent.
+        # rejects that ("assistant message prefill"). The member node scrubs
+        # the input THIS node sends to the LLM down to a clean
+        # [HumanMessage, ...] tail; the graph's outer state["messages"] keeps
+        # accumulating via add_messages, and ONLY the newly produced messages
+        # are returned so the synthetic handoff input doesn't leak into outer
+        # state (which would surface as a 'user' role in the final
+        # ResponsesAgent output items, failing pydantic validation downstream).
+        # The start agent's conversation tail is already user — no scrub.
+        def _member_node(state: dict) -> dict[str, Any]:
+            keyed = dict(state.get("state") or {})
+            records: list[dict[str, Any]] = keyed.get(HANDOFF_PATH_KEY) or []
+            if current_name == start_name:
+                scrubbed = list(state["messages"])
+            else:
+                sender = records[-1]["agent"] if records else "unknown"
+                if (
+                    inner._input_schema is not None
+                    and records
+                    and records[-1]["agent"] != current_name
+                    and records[-1].get("output") is not None
+                ):
+                    _validate_received_input(inner, records[-1]["output"])
+                scrubbed = _build_subagent_input_messages(
+                    state["messages"],
+                    prior_agent_name=sender,
+                    target_name=current_name,
+                    transfer_context=_transfer_context_arg(state["messages"], current_name) if contracted else "",
+                    hop_outputs=[(r["agent"], r["output"]) for r in records if "output" in r] if contracted else None,
+                    visited_path=[r["agent"] for r in records] if contracted else None,
+                    keyed=keyed if contracted else None,
+                )
+            # The start member always saw the keyed state channel (it was the
+            # raw react runnable); contracted members get it too so their tools
+            # read what earlier steps published. Tool writes ride back out.
+            invoke_input: dict[str, Any] = {"messages": scrubbed}
+            if current_name == start_name or contracted:
+                invoke_input["state"] = keyed
+            inner_result = react.invoke(invoke_input)
             inner_messages = inner_result.get("messages", []) if isinstance(
                 inner_result, dict
             ) else []
             new_only = inner_messages[len(scrubbed) :]
-            return {"messages": new_only}
+            record: dict[str, Any] = {"agent": current_name}
+            if inner._output_schema is not None:
+                record["output"] = _validated_member_output(inner, new_only)
+            # Start-member tool writes always reached the outer keyed state (it
+            # was the raw react runnable); contracted members get the same so
+            # their tools share state with earlier steps. Uncontracted members
+            # keep the previous drop-on-the-floor behavior.
+            merged: dict[str, Any] = (
+                dict(inner_result.get("state") or {})
+                if current_name == start_name or contracted
+                else {}
+            )
+            merged[HANDOFF_PATH_KEY] = _hop_path(state, current_name, record)
+            return {"messages": new_only, "state": merged}
 
-        return _wrapped
+        return _member_node
 
     def _check_handoff(state: dict) -> dict[str, Any]:
         return {"handoffs": state.get("handoffs", 0) + 1}

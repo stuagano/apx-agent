@@ -92,6 +92,13 @@ from ._mlflow_tracing import (
     set_trace_session,
     set_trace_tags,
 )
+from ._stream import (
+    is_completion_echo,
+    is_control_flow_message,
+    note_namespace,
+    streams_live,
+    turn_event,
+)
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
@@ -1563,14 +1570,25 @@ def compile_to_responses_agent(
                 # response.output_item.done events for tool-call/step surfacing).
                 # Clients correlate deltas to their done item via item_id (the
                 # langchain message id, shared by a message's chunks and its final
-                # assembled message).
-                for mode, data in graph.stream(
+                # assembled message). subgraphs=True (#1450): nested members
+                # stream live under their own namespace; the outer graph's
+                # per-member completion update replays those messages, so echo
+                # updates are skipped and control-flow messages never surface.
+                # Budget accounting keeps the outer-updates view, unchanged.
+                subgraphs = streams_live(_agent)
+                echoes: list[tuple[str, ...]] = []
+                for item in graph.stream(
                     stream_input,
                     stream_mode=["updates", "messages"],
+                    subgraphs=subgraphs,
                     **({"config": lg_config} if lg_config else {}),
                 ):
+                    namespace, mode, data = turn_event(item, subgraphs)
+                    note_namespace(echoes, namespace)
                     if mode == "messages":
                         msg_chunk = data[0] if isinstance(data, tuple) else data
+                        if is_control_flow_message(msg_chunk):
+                            continue
                         delta = _token_text(msg_chunk)
                         if delta:
                             # Mirror _langchain_to_output_item's id fallback so a
@@ -1586,11 +1604,15 @@ def compile_to_responses_agent(
                         continue
                     if not isinstance(data, dict):
                         continue
-                    for _node_name, node_output in data.items():
+                    for node_name, node_output in data.items():
                         if not isinstance(node_output, dict):
                             continue
+                        echo = is_completion_echo(echoes, namespace, node_name)
                         for lc_msg in node_output.get("messages", []) or []:
-                            turn_lc_messages.append(lc_msg)
+                            if not namespace:
+                                turn_lc_messages.append(lc_msg)
+                            if echo or is_control_flow_message(lc_msg):
+                                continue
                             raw = _langchain_to_output_item(lc_msg, output_index)
                             for item in _flatten_output_items([raw]):
                                 output_items.append(item)
