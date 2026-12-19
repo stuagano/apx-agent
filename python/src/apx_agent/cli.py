@@ -19502,6 +19502,104 @@ def migrate_export_ka(ka_ref: str | None, supervisor_ref: str | None, tool_id: s
     click.echo(f"Wrote {output}")
 
 
+@migrate.command("ka-to-genie")
+@click.option("--ka", "ka_ref", default=None,
+              help="Standalone Knowledge Assistant id, resource name (knowledge-assistants/<id>), or display name.")
+@click.option("--supervisor", "supervisor_ref", default=None,
+              help="Supervisor Agent id, resource name, or display name: migrate the Knowledge Assistant tool attached to it.")
+@click.option("--tool", "tool_id", default=None,
+              help="With --supervisor: the supervisor tool id, when several Knowledge Assistant tools exist.")
+@click.option("--from", "from_file", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Plan from a saved `migrate export-ka` JSON file instead of reading the workspace.")
+@click.option("--warehouse", default=None,
+              help="SQL warehouse id for the Genie Agent (required when the Knowledge Assistant has files sources).")
+@click.option("--create", is_flag=True, default=False,
+              help="Create the Genie Agent. Without it the command is a dry run: nothing is created.")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Write the plan JSON to this path (default: stdout).")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
+def migrate_ka_to_genie(ka_ref: str | None, supervisor_ref: str | None, tool_id: str | None,
+                        from_file: Path | None, warehouse: str | None, create: bool,
+                        output: Path | None, profile: str | None) -> None:
+    """Plan (dry run) or create the Genie Agent that replaces a Knowledge Assistant.
+
+    A files-based (volume) Knowledge Assistant becomes one Genie Agent over
+    the same volumes, called in Agent mode; an index-backed one becomes a
+    Vector Search tool. The plan carries grounding rules for each tool so
+    answers stay tied to the documents, and reports managed-volume limits and
+    sources nothing can be generated for. The source agent is only read; the
+    Genie Agent is created only with --create (a space already titled this is
+    updated, never deleted).
+    """
+    from ._genie_space_as_code import GenieSpaceConfigError
+    from ._genie_space_as_code import plan as plan_space
+    from ._genie_space_as_code import push as push_space
+    from .migrate import export_knowledge_assistant
+    from .migrate.ka_tools import genie_space_config, plan_document_tools
+
+    if from_file is not None:
+        if ka_ref is not None or supervisor_ref is not None or tool_id is not None:
+            raise click.UsageError("pass either --from or --ka/--supervisor, not both")
+        try:
+            export = json.loads(from_file.read_text())
+        except (OSError, ValueError) as exc:
+            raise click.ClickException(f"cannot read {from_file}: {exc}") from exc
+        if not isinstance(export, dict) or "knowledge_sources" not in export:
+            raise click.ClickException(f"{from_file} is not a `migrate export-ka` JSON export")
+    else:
+        if (ka_ref is None) == (supervisor_ref is None):
+            raise click.UsageError("pass exactly one of --ka or --supervisor")
+
+    ws = _require_sdk(profile)
+    if from_file is None:
+        try:
+            export = export_knowledge_assistant(ws, ka=ka_ref, supervisor=supervisor_ref, tool_id=tool_id)
+        except (ValueError, LookupError) as exc:
+            raise click.ClickException(str(exc)) from exc
+
+    tool_plan = plan_document_tools(export, warehouse_id=warehouse)
+    result: dict[str, Any] = {
+        "knowledge_assistant": {"name": export.get("name"), "display_name": export.get("display_name")},
+        "genie_space": tool_plan["genie_space"],
+        "vector_search_tools": tool_plan["vector_search_tools"],
+        "blockers": tool_plan["blockers"],
+    }
+    if tool_plan["genie_space"] is not None and warehouse is None:
+        raise click.UsageError(
+            "--warehouse is required: the Knowledge Assistant has files sources "
+            "and a Genie Agent needs a SQL warehouse"
+        )
+    try:
+        config = genie_space_config(tool_plan)
+    except GenieSpaceConfigError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if config is not None:
+        try:
+            outcome = push_space(ws, config) if create else plan_space(ws, config)
+        except GenieSpaceConfigError as exc:
+            if not create:
+                result["blockers"].append(str(exc))
+            else:
+                raise click.ClickException(str(exc)) from exc
+        else:
+            result["genie_action"] = outcome.action
+            if outcome.space_id:
+                result["space_id"] = outcome.space_id
+            if outcome.matched_by:
+                result["matched_by"] = outcome.matched_by
+    elif create:
+        click.echo("no Genie Agent to create: the Knowledge Assistant has no files sources", err=True)
+
+    payload = json.dumps(result, indent=2) + "\n"
+    if output is None:
+        click.echo(payload, nl=False)
+    else:
+        output.write_text(payload)
+        click.echo(f"Wrote {output}")
+    if not create and config is not None:
+        click.echo("dry run: nothing was created; pass --create to create the Genie Agent", err=True)
+
+
 # Names the navigation tests import. ``main`` is the real Click root.
 cli = main
 _w = _require_sdk

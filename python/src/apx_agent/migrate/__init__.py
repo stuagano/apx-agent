@@ -5,5 +5,6 @@ with GET calls only: a migration must never change the source.
 """
 
 from .ka import export_knowledge_assistant
+from .ka_tools import genie_space_config, plan_document_tools
 
-__all__ = ["export_knowledge_assistant"]
+__all__ = ["export_knowledge_assistant", "genie_space_config", "plan_document_tools"]

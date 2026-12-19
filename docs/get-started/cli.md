@@ -69,6 +69,8 @@ apx-agent examples find --agent-id triage --query "why is my bill high?" -k 5
 apx-agent examples save --agent-id triage --input "..." --output "..." --score 0.9
 apx-agent migrate export-ka --ka <ka-id> --output ka.json   # read-only export of a Knowledge Assistant: description, instructions, examples, knowledge sources (each classified as files/index/file_table)
 apx-agent migrate export-ka --supervisor <supervisor-id> --output ka.json   # export the Knowledge Assistant tool attached to a Supervisor Agent
+apx-agent migrate ka-to-genie --ka <ka-id> --warehouse <warehouse-id>   # dry run: plan the Genie Agent (Agent mode) over the KA's volumes, plus Vector Search tools for index sources, with grounding rules
+apx-agent migrate ka-to-genie --from ka.json --create   # create the Genie Agent from a saved export (dry run by default; --create is the only step that writes)
 ```
 
 ## Native App release snapshots
