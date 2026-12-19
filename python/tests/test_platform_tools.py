@@ -238,8 +238,46 @@ async def test_foundation_model_returns_response_text() -> None:
         ],
         "temperature": 0.2,
         "max_tokens": 128,
-    })
+    }, headers={})
     fake_ws.serving_endpoints.query.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_foundation_model_sends_active_traceparent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gateway call carries the active trace's W3C traceparent (#1483)."""
+    from unittest.mock import MagicMock
+
+    from apx_agent._audit import TRACEPARENT_HEADER
+
+    span = MagicMock()
+    span.trace_id = "tr-" + "ab" * 16
+    span.span_id = "cd" * 8
+    monkeypatch.setattr("apx_agent._audit.current_active_span", lambda: span)
+    tool_fn = foundation_model_tool("databricks-sonnet")
+    fake_ws = MagicMock()
+    fake_ws.api_client.do.return_value = _fake_chat_response("hi")
+
+    await tool_fn(prompt="hello", ws=fake_ws)
+
+    headers = fake_ws.api_client.do.call_args.kwargs["headers"]
+    assert headers == {TRACEPARENT_HEADER: f"00-{'ab' * 16}-{'cd' * 8}-01"}
+
+
+@pytest.mark.asyncio
+async def test_foundation_model_sends_no_traceparent_without_active_trace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("apx_agent._audit.current_active_span", lambda: None)
+    tool_fn = foundation_model_tool("databricks-sonnet")
+    fake_ws = MagicMock()
+    fake_ws.api_client.do.return_value = _fake_chat_response("hi")
+
+    await tool_fn(prompt="hello", ws=fake_ws)
+
+    headers = fake_ws.api_client.do.call_args.kwargs["headers"]
+    assert "traceparent" not in headers
 
 
 @pytest.mark.asyncio

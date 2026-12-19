@@ -2061,3 +2061,138 @@ def test_trace_grants_lookup_error_is_a_warning_not_a_crash(tmp_path, monkeypatc
     check = doctor.check_trace_table_grants(tmp_path, auth_ok=True, online=True)
     assert check.status is Status.WARN
     assert "experiment not found" in check.detail
+
+
+class TestCheckGatewayTracing:
+    """Unity Gateway tracing baseline (#1483): routing + usage readability."""
+
+    def _make_project(self, tmp_path: Path, model: str = "databricks-claude-sonnet-4-6") -> None:
+        (tmp_path / "pyproject.toml").write_text("[tool.apx.deploy]\nname = 'x'\n")
+        (tmp_path / "agent.py").write_text(
+            "from apx_agent import LlmAgent\n"
+            f"agent = LlmAgent(name='x', model={model!r})\n"
+        )
+
+    def test_not_apx_project_returns_none(self, tmp_path: Path):
+        assert doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=True) is None
+
+    def test_no_model_returns_none(self, tmp_path: Path):
+        (tmp_path / "pyproject.toml").write_text("[tool.apx.deploy]\nname = 'x'\n")
+        (tmp_path / "agent.py").write_text("from apx_agent import LlmAgent\nagent = LlmAgent(name='x')\n")
+        assert doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=True) is None
+
+    def test_offline_is_warn(self, tmp_path: Path):
+        self._make_project(tmp_path)
+        check = doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=False)
+        assert check.status is Status.WARN
+        assert "--online" in check.detail
+        assert "Unity Gateway" in check.detail
+
+    def test_no_auth_is_warn(self, tmp_path: Path):
+        self._make_project(tmp_path)
+        check = doctor.check_gateway_tracing(tmp_path, auth_ok=False, online=True)
+        assert check.status is Status.WARN
+
+    def test_readable_usage_is_ok(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path)
+        monkeypatch.setattr("apx_agent._defaults._make_workspace_client", lambda: MagicMock())
+        monkeypatch.setattr("apx_agent._sql.run_sql", lambda *a, **k: [{"request_id": "r"}])
+        check = doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=True)
+        assert check.status is Status.OK
+        assert "system.ai_gateway.usage" in check.detail
+
+    def test_usage_probe_queries_one_row(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path)
+        monkeypatch.setattr("apx_agent._defaults._make_workspace_client", lambda: MagicMock())
+        seen = {}
+
+        def fake_run_sql(ws, sql, **kwargs):
+            seen["sql"] = sql
+            seen["warm_up"] = kwargs.get("warm_up")
+            return []
+
+        monkeypatch.setattr("apx_agent._sql.run_sql", fake_run_sql)
+        doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=True)
+        assert "system.ai_gateway.usage" in seen["sql"]
+        assert seen["warm_up"] is False
+
+    def test_denied_usage_is_fail(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path)
+        monkeypatch.setattr("apx_agent._defaults._make_workspace_client", lambda: MagicMock())
+
+        def denied(*a, **k):
+            raise RuntimeError("PERMISSION_DENIED: user lacks SELECT on system.ai_gateway.usage")
+
+        monkeypatch.setattr("apx_agent._sql.run_sql", denied)
+        check = doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=True)
+        assert check.status is Status.FAIL
+        assert "GRANT SELECT" in check.fix
+
+    def test_unverifiable_usage_is_warn(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path)
+        monkeypatch.setattr("apx_agent._defaults._make_workspace_client", lambda: MagicMock())
+        monkeypatch.setattr(
+            "apx_agent._sql.run_sql", MagicMock(side_effect=RuntimeError("no warehouse"))
+        )
+        check = doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=True)
+        assert check.status is Status.WARN
+        assert "could not verify" in check.detail
+
+    def test_workspace_client_failure_is_warn(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path)
+        monkeypatch.setattr(
+            "apx_agent._defaults._make_workspace_client",
+            MagicMock(side_effect=RuntimeError("no profile")),
+        )
+        check = doctor.check_gateway_tracing(tmp_path, auth_ok=True, online=True)
+        assert check.status is Status.WARN
+        assert "workspace client unavailable" in check.detail
+
+
+class TestCheckMlflowTracingConfig:
+    """MLflow detail layer (#1483): installed + experiment bound."""
+
+    def _make_project(self, tmp_path: Path, pyproject: str) -> None:
+        (tmp_path / "pyproject.toml").write_text(pyproject)
+        (tmp_path / "agent.py").write_text(
+            "from apx_agent import LlmAgent\n"
+            "agent = LlmAgent(name='x', model='databricks-claude-sonnet-4-6')\n"
+        )
+
+    def test_not_apx_project_returns_none(self, tmp_path: Path):
+        assert doctor.check_mlflow_tracing_config(tmp_path) is None
+
+    def test_mlflow_missing_is_warn(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path, "[tool.apx.deploy]\nname = 'x'\n")
+        monkeypatch.setattr("apx_agent._mlflow_tracing.is_mlflow_available", lambda: False)
+        check = doctor.check_mlflow_tracing_config(tmp_path)
+        assert check.status is Status.WARN
+        assert "apx-agent[eval]" in check.fix
+
+    def test_configured_experiment_is_ok(self, tmp_path, monkeypatch):
+        self._make_project(
+            tmp_path,
+            "[tool.apx]\nexperiment = '/Shared/research'\n[tool.apx.deploy]\nname = 'x'\n",
+        )
+        monkeypatch.setattr("apx_agent._mlflow_tracing.is_mlflow_available", lambda: True)
+        monkeypatch.delenv("MLFLOW_EXPERIMENT_ID", raising=False)
+        check = doctor.check_mlflow_tracing_config(tmp_path)
+        assert check.status is Status.OK
+        assert "/Shared/research" in check.detail
+
+    def test_no_experiment_is_warn(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path, "[tool.apx.deploy]\nname = 'x'\n")
+        monkeypatch.setattr("apx_agent._mlflow_tracing.is_mlflow_available", lambda: True)
+        monkeypatch.delenv("MLFLOW_EXPERIMENT_ID", raising=False)
+        monkeypatch.chdir(tmp_path)  # _local_experiment_id reads cwd/.env
+        check = doctor.check_mlflow_tracing_config(tmp_path)
+        assert check.status is Status.WARN
+        assert "experiment" in check.fix
+
+    def test_experiment_id_env_is_ok(self, tmp_path, monkeypatch):
+        self._make_project(tmp_path, "[tool.apx.deploy]\nname = 'x'\n")
+        monkeypatch.setattr("apx_agent._mlflow_tracing.is_mlflow_available", lambda: True)
+        monkeypatch.setenv("MLFLOW_EXPERIMENT_ID", "123")
+        check = doctor.check_mlflow_tracing_config(tmp_path)
+        assert check.status is Status.OK
+        assert "123" in check.detail

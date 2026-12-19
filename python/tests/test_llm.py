@@ -142,3 +142,179 @@ def test_chat_databricks_gpt_reasoning_is_importable_from_root():
     """The named class is part of the public surface for isinstance checks."""
     from apx_agent import ChatDatabricksGptReasoning as Imported
     assert Imported is ChatDatabricksGptReasoning
+
+
+# ---------------------------------------------------------------------------
+# Gateway trace-context propagation (#1483)
+# ---------------------------------------------------------------------------
+
+TP = f"00-{'11' * 16}-{'22' * 8}-01"
+
+
+def _active_span():
+    from unittest.mock import MagicMock
+
+    span = MagicMock()
+    span.trace_id = "tr-" + "11" * 16
+    span.span_id = "22" * 8
+    return span
+
+
+@pytest.fixture
+def _no_traceparent_env(monkeypatch):
+    monkeypatch.delenv("APX_AGENT_TRACEPARENT", raising=False)
+
+
+def _llm_with_fake_client(monkeypatch):
+    """A real ``get_llm`` client whose OpenAI transport captures ``create`` kwargs.
+
+    The response conversion is stubbed to an empty ``ChatResult`` — only the
+    request path is under test, and a fake completion object would not survive
+    real conversion (``invoke`` also validates ``llm_output`` as a dict).
+    """
+    from unittest.mock import MagicMock
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    llm = get_llm("databricks-claude-sonnet-4-6")
+    captured = {}
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    client = MagicMock()
+    client.chat.completions.create = fake_create
+    object.__setattr__(llm, "client", client)
+    object.__setattr__(
+        llm,
+        "_convert_response_to_chat_result",
+        lambda response: ChatResult(generations=[ChatGeneration(message=AIMessage(content=""))]),
+    )
+    return llm, captured
+
+
+def _activate_span(monkeypatch):
+    monkeypatch.setattr("apx_agent._audit.current_active_span", lambda: _active_span())
+
+
+def test_get_llm_sends_active_traceparent_on_generate(_no_traceparent_env, monkeypatch):
+    _activate_span(monkeypatch)
+    llm, captured = _llm_with_fake_client(monkeypatch)
+
+    from langchain_core.messages import HumanMessage
+
+    llm._generate(messages=[HumanMessage(content="hi")])
+
+    assert captured["extra_headers"]["traceparent"] == TP
+
+
+def test_get_llm_sends_active_traceparent_on_invoke(_no_traceparent_env, monkeypatch):
+    """The wrapper sits on the LangChain call path agents actually use."""
+    _activate_span(monkeypatch)
+    llm, captured = _llm_with_fake_client(monkeypatch)
+
+    from langchain_core.messages import HumanMessage
+
+    llm.invoke([HumanMessage(content="hi")])
+
+    assert captured["extra_headers"]["traceparent"] == TP
+
+
+def test_get_llm_omits_traceparent_without_active_span(_no_traceparent_env, monkeypatch):
+    monkeypatch.setattr("apx_agent._audit.current_active_span", lambda: None)
+    llm, captured = _llm_with_fake_client(monkeypatch)
+
+    from langchain_core.messages import HumanMessage
+
+    llm._generate(messages=[HumanMessage(content="hi")])
+
+    assert "extra_headers" not in captured
+
+
+def test_get_llm_respects_traceparent_opt_out(_no_traceparent_env, monkeypatch):
+    monkeypatch.setenv("APX_AGENT_TRACEPARENT", "0")
+    _activate_span(monkeypatch)
+    llm, captured = _llm_with_fake_client(monkeypatch)
+
+    from langchain_core.messages import HumanMessage
+
+    llm._generate(messages=[HumanMessage(content="hi")])
+
+    assert "extra_headers" not in captured
+
+
+def test_get_llm_survives_header_build_failure(_no_traceparent_env, monkeypatch):
+    """A failing header build never fails the model call."""
+    def _boom():
+        raise RuntimeError("span unavailable")
+
+    monkeypatch.setattr("apx_agent._audit.current_active_span", _boom)
+    llm, captured = _llm_with_fake_client(monkeypatch)
+
+    from langchain_core.messages import HumanMessage
+
+    llm._generate(messages=[HumanMessage(content="hi")])
+
+    assert "extra_headers" not in captured
+    assert captured["model"] == "system.ai.claude-sonnet-4-6"
+
+
+def test_get_llm_merges_traceparent_with_caller_headers(_no_traceparent_env, monkeypatch):
+    _activate_span(monkeypatch)
+    llm, captured = _llm_with_fake_client(monkeypatch)
+
+    from langchain_core.messages import HumanMessage
+
+    llm._generate(
+        messages=[HumanMessage(content="hi")], extra_headers={"x-custom": "1"}
+    )
+
+    assert captured["extra_headers"] == {"x-custom": "1", "traceparent": TP}
+
+
+def test_caller_traceparent_wins_over_propagation(_no_traceparent_env, monkeypatch):
+    caller_tp = f"00-{'33' * 16}-{'44' * 8}-01"
+    _activate_span(monkeypatch)
+    llm, captured = _llm_with_fake_client(monkeypatch)
+
+    from langchain_core.messages import HumanMessage
+
+    llm._generate(
+        messages=[HumanMessage(content="hi")], extra_headers={"traceparent": caller_tp}
+    )
+
+    assert captured["extra_headers"]["traceparent"] == caller_tp
+
+
+def test_get_llm_sends_active_traceparent_on_agenerate(_no_traceparent_env, monkeypatch):
+    """Async model calls (``ainvoke``/``astream``) propagate the same header."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    _activate_span(monkeypatch)
+    llm = get_llm("databricks-claude-sonnet-4-6")
+    captured = {}
+
+    async def fake_create(**kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    client = MagicMock()
+    client.chat.completions.create = fake_create
+    object.__setattr__(llm, "async_client", client)
+    object.__setattr__(llm, "_convert_response_to_chat_result", lambda response: response)
+
+    from langchain_core.messages import HumanMessage
+
+    asyncio.run(llm._agenerate(messages=[HumanMessage(content="hi")]))
+
+    assert captured["extra_headers"]["traceparent"] == TP
+
+
+def test_get_llm_wraps_all_four_call_paths(_no_traceparent_env):
+    """Sync, async and streaming funnels all carry the per-request injection."""
+    llm = get_llm("databricks-claude-sonnet-4-6")
+    for name in ("_generate", "_stream", "_agenerate", "_astream"):
+        assert name in llm.__dict__, f"{name} is not wrapped per-instance"
