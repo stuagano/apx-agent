@@ -1508,6 +1508,12 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One SQLAlchemy import helper for the Lakebase modules (#1503).** The
+  import-and-raise `_require_sqlalchemy` copied into `_conversation_lakebase.py`,
+  `_lakebase_engine.py` and `_memory_lakebase.py` now shares
+  `_import_sqlalchemy_or_raise(missing_message)` in `_lakebase_engine.py`, with
+  each module keeping its own missing-extra message. No behavior or public API
+  change.
 - **The dev UI's `.env` helpers are defined once (#1496).** `_find_env_path`,
   `_read_env_file` and `_write_env_file` were verbatim copies in
   `_ui_edit.py` and `_ui_setup.py`; `_ui_setup` now imports them from

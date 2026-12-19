@@ -64,6 +64,7 @@ from ._conversation import (
     paginate_in_memory,
     parse_item_data,
 )
+from ._lakebase_engine import _import_sqlalchemy_or_raise
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
@@ -92,11 +93,7 @@ def _require_sqlalchemy() -> Any:
     :returns: The ``sqlalchemy`` module.
     :raises ImportError: If sqlalchemy is not installed.
     """
-    try:
-        import sqlalchemy  # noqa: PLC0415
-    except ImportError as exc:
-        raise ImportError(_SQLALCHEMY_MISSING) from exc
-    return sqlalchemy
+    return _import_sqlalchemy_or_raise(_SQLALCHEMY_MISSING)
 
 
 class LakebaseConversationStore(ConversationStore):
