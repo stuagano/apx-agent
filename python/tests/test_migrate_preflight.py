@@ -14,6 +14,7 @@ from databricks.sdk.service.supervisoragents import SupervisorAgent, Tool
 from apx_agent import cli
 from apx_agent._doctor import Check, Status
 from apx_agent.migrate.preflight import (
+    DEFAULT_MIGRATE_MODEL,
     PROMPT_FILENAME,
     PreflightReport,
     build_prompt,
@@ -88,7 +89,8 @@ def test_unreadable_supervisor_fails_with_fix_and_writes_nothing(tmp_path: Path)
     assert not out.exists()
     supervisor_check = report.checks[2]
     assert supervisor_check.status is Status.FAIL
-    assert "CAN_QUERY" in (supervisor_check.fix or "")
+    assert supervisor_check.fix is not None
+    assert "CAN_QUERY" in supervisor_check.fix
 
 
 def test_unreadable_tools_fail_per_tool(tmp_path: Path) -> None:
@@ -117,7 +119,9 @@ def test_disabled_apps_fails(tmp_path: Path) -> None:
     ws.apps.list.side_effect = DatabricksError("Apps feature is disabled", error_code="FEATURE_DISABLED")
     report = run_preflight("ag", ws=ws, output=tmp_path / PROMPT_FILENAME)
     apps_check = next(check for check in report.checks if check.name == "Databricks Apps")
-    assert apps_check.status is Status.FAIL and "admin" in (apps_check.fix or "")
+    assert apps_check.status is Status.FAIL
+    assert apps_check.fix is not None
+    assert "admin" in apps_check.fix
 
 
 def test_no_warehouse_fails(tmp_path: Path) -> None:
@@ -126,7 +130,8 @@ def test_no_warehouse_fails(tmp_path: Path) -> None:
     report = run_preflight("ag", ws=ws, output=tmp_path / PROMPT_FILENAME)
     warehouse_check = next(check for check in report.checks if check.name == "SQL warehouse")
     assert warehouse_check.status is Status.FAIL
-    assert "Create one" in (warehouse_check.fix or "")
+    assert warehouse_check.fix is not None
+    assert "Create one" in warehouse_check.fix
 
 
 def test_missing_model_service_fails(tmp_path: Path) -> None:
@@ -152,9 +157,10 @@ def test_auth_failure_skips_live_checks_writes_nothing(tmp_path: Path, monkeypat
 
 
 def test_cli_preflight_prints_failures_and_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, object] = {}
+    captured: dict[str, str] = {}
 
-    def fake_run(supervisor: str, **kwargs: object) -> PreflightReport:
+    def fake_run(supervisor: str, *, model: str = DEFAULT_MIGRATE_MODEL,
+                 output: Path | None = None) -> PreflightReport:
         captured["supervisor"] = supervisor
         return PreflightReport(supervisor="supervisor-agents/ag", checks=(
             Check("Supervisor (supervisor-agents/ag)", Status.FAIL, "could not read", "ask the owner"),
@@ -170,8 +176,9 @@ def test_cli_preflight_prints_failures_and_exits_1(monkeypatch: pytest.MonkeyPat
 def test_cli_preflight_pass_reports_the_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out = tmp_path / "prompt.md"
 
-    def fake_run(supervisor: str, **kwargs: object) -> PreflightReport:
-        assert kwargs["output"] == out
+    def fake_run(supervisor: str, *, model: str = DEFAULT_MIGRATE_MODEL,
+                 output: Path | None = None) -> PreflightReport:
+        assert output == out
         out.write_text("filled-in prompt")
         return PreflightReport(supervisor=_AGS, checks=(Check("All", Status.OK, "ok", None),),
                                prompt_path=out)
