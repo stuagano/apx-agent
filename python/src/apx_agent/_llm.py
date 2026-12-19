@@ -67,6 +67,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._audit import TRACEPARENT_HEADER, gateway_traceparent
+
 
 class ChatDatabricksGptReasoning:
     """For GPT-5 family endpoints, which only accept the default temperature.
@@ -243,7 +245,7 @@ def get_llm(endpoint: str, **kwargs: Any) -> Any:
     else:
         from databricks_langchain import ChatDatabricks
         llm = ChatDatabricks(model=gateway_model, **kwargs)
-    return _attach_gateway_denial(llm)
+    return _attach_gateway_traceparent(_attach_gateway_denial(llm))
 
 
 def _attach_gateway_denial(llm: Any) -> Any:
@@ -282,3 +284,58 @@ def _bound_method(llm: Any, name: str) -> Any | None:
         if method is not None:
             return method.__get__(llm, type(llm))
     return None
+
+
+def _with_traceparent(kwargs: dict[str, Any]) -> None:
+    """Merge the active trace's ``traceparent`` into per-request ``extra_headers``.
+
+    The gateway (with gateway trace linking enabled) adopts the incoming trace
+    context, so its record of this call carries the same trace id as the
+    turn's MLflow span tree. No active trace, or ``APX_AGENT_TRACEPARENT=0``,
+    means no header and no other change. A caller's own ``extra_headers`` win.
+    """
+    traceparent = gateway_traceparent()
+    if traceparent is None:
+        return
+    headers = kwargs.get("extra_headers")
+    merged = dict(headers) if isinstance(headers, dict) else {}
+    merged.setdefault(TRACEPARENT_HEADER, traceparent)
+    kwargs["extra_headers"] = merged
+
+
+def _attach_gateway_traceparent(llm: Any) -> Any:
+    """Send the active trace's ``traceparent`` on every gateway model call.
+
+    Wraps the four LangChain call paths (``_generate`` / ``_stream`` and their
+    async twins — every ``invoke``/``stream`` funnels through one of them) so
+    the header is built per request from the then-active MLflow span, covering
+    sync, async and streaming. Same instance-attr wrap as
+    ``_attach_gateway_denial``; the header build itself never raises (see
+    ``gateway_traceparent``), so propagation failures never fail the call.
+    """
+    for names, wrapped in (
+        (("_generate", "_stream"), False),
+        (("_agenerate", "_astream"), True),
+    ):
+        for name in names:
+            original = _bound_method(llm, name)
+            if original is None:
+                continue
+
+            if wrapped:
+
+                async def _async_wrapped(
+                    *args: Any, _original: Any = original, **kwargs: Any
+                ) -> Any:
+                    _with_traceparent(kwargs)
+                    return await _original(*args, **kwargs)
+
+                object.__setattr__(llm, name, _async_wrapped)
+            else:
+
+                def _sync_wrapped(*args: Any, _original: Any = original, **kwargs: Any) -> Any:
+                    _with_traceparent(kwargs)
+                    return _original(*args, **kwargs)
+
+                object.__setattr__(llm, name, _sync_wrapped)
+    return llm

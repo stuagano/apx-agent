@@ -72,6 +72,7 @@ def foundation_model_tool(
         description: Tool description shown to the calling LLM. When
             omitted, generated from the model service name.
     """
+    from ._audit import TRACEPARENT_HEADER, gateway_traceparent
     from ._defaults import ClientDependency
     from ._llm import AI_GATEWAY_CHAT_PATH, explain_model_service_error, model_service_name
     from ._resources import ResourceSpec
@@ -102,7 +103,11 @@ def foundation_model_tool(
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
         try:
-            response = ws.api_client.do("POST", AI_GATEWAY_CHAT_PATH, body=body)
+            headers: dict[str, str] = {}
+            traceparent = gateway_traceparent()
+            if traceparent is not None:
+                headers[TRACEPARENT_HEADER] = traceparent
+            response = ws.api_client.do("POST", AI_GATEWAY_CHAT_PATH, body=body, headers=headers)
         except Exception as e:
             logger.warning("Unity Gateway query failed on %s: %s", service, e)
             return explain_model_service_error(service, e)

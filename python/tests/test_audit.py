@@ -39,6 +39,7 @@ from apx_agent import (
     traceparent_trace_id,
     version_correlation_attrs,
 )
+from apx_agent._audit import gateway_traceparent
 
 W3C_TRACEPARENT = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-01$")
 
@@ -278,6 +279,66 @@ def test_traceparent_trace_id_rejects_malformed() -> None:
     assert traceparent_trace_id("garbage") is None
     assert traceparent_trace_id("") is None
     assert traceparent_trace_id("00-shorthex-cd-01") is None
+
+
+# ---------------------------------------------------------------------------
+# Gateway trace-context propagation (issue #1483)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _clean_traceparent_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APX_AGENT_TRACEPARENT", raising=False)
+
+
+def test_gateway_traceparent_is_none_without_active_span(
+    _clean_traceparent_env: None,
+) -> None:
+    # A gateway call with no trace sends no header: nothing to link to.
+    with patch("apx_agent._audit.current_active_span", return_value=None):
+        assert gateway_traceparent() is None
+
+
+def test_gateway_traceparent_derives_from_active_mlflow_span(
+    _clean_traceparent_env: None,
+) -> None:
+    span = MagicMock()
+    span.trace_id = "tr-" + "ab" * 16
+    span.span_id = "cd" * 8
+    with patch("apx_agent._audit.current_active_span", return_value=span):
+        assert gateway_traceparent() == f"00-{'ab' * 16}-{'cd' * 8}-01"
+
+
+@pytest.mark.parametrize("off", ["0", "false", "no"])
+def test_gateway_traceparent_opt_out_env(
+    _clean_traceparent_env: None, monkeypatch: pytest.MonkeyPatch, off: str
+) -> None:
+    span = MagicMock()
+    span.trace_id = "tr-" + "ab" * 16
+    span.span_id = "cd" * 8
+    monkeypatch.setenv("APX_AGENT_TRACEPARENT", off)
+    with patch("apx_agent._audit.current_active_span", return_value=span):
+        assert gateway_traceparent() is None
+
+
+def test_gateway_traceparent_survives_span_lookup_failure(
+    _clean_traceparent_env: None,
+) -> None:
+    # Never raises: a failing header build must not fail the model call.
+    with patch(
+        "apx_agent._audit.current_active_span", side_effect=RuntimeError("boom")
+    ):
+        assert gateway_traceparent() is None
+
+
+def test_gateway_traceparent_is_none_for_unreadable_span_ids(
+    _clean_traceparent_env: None,
+) -> None:
+    span = MagicMock()
+    span.trace_id = "tr-not-hex"
+    span.span_id = "also-not-hex"
+    with patch("apx_agent._audit.current_active_span", return_value=span):
+        assert gateway_traceparent() is None
 
 
 def test_stamp_outbound_trace_id_tags_caller_trace() -> None:

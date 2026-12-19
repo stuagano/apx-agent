@@ -131,7 +131,7 @@ async def test_service_tool_posts_three_part_name_to_gateway() -> None:
         ],
         "temperature": 0.1,
         "max_tokens": 64,
-    })
+    }, headers={})
     ws.serving_endpoints.query.assert_not_called()
 
 
@@ -171,7 +171,7 @@ async def test_databricks_name_posts_system_ai_to_gateway() -> None:
     ws.api_client.do.assert_called_once_with("POST", AI_GATEWAY_CHAT_PATH, body={
         "model": "system.ai.claude-opus-4-7",
         "messages": [{"role": "user", "content": "hi"}],
-    })
+    }, headers={})
     ws.serving_endpoints.query.assert_not_called()
 
 
