@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import Annotated, Any, TypeAlias
 from uuid import UUID
 
@@ -312,6 +312,23 @@ RequestDependency: TypeAlias = Annotated[Request, Depends(_get_request)]
 
 
 # ---------------------------------------------------------------------------
+# Request-context dependency (#1454)
+# ---------------------------------------------------------------------------
+
+
+def _get_request_context() -> Mapping[str, Any]:
+    """Empty default — a direct ``/tools/<name>`` call has no turn context.
+
+    The compiled agent path overrides this with the turn's request context
+    (``custom_inputs["request_context"]``); see ``_compile._make_dep_resolvers``.
+    """
+    return {}
+
+
+RequestContextDependency: TypeAlias = Annotated[Mapping[str, Any], Depends(_get_request_context)]
+
+
+# ---------------------------------------------------------------------------
 # SQL runner dependency
 # ---------------------------------------------------------------------------
 
@@ -433,6 +450,14 @@ class Dependencies:
     Request: TypeAlias = RequestDependency
     """The raw FastAPI Request object — excluded from tool input schemas.
     Recommended usage: ``request: Dependencies.Request``"""
+
+    RequestContext: TypeAlias = RequestContextDependency
+    """The turn's structured per-request context (#1454) — app data the caller
+    attached as ``custom_inputs["request_context"]``, readable by tools on
+    every member of a composite agent, after handoffs. It is app data, never
+    an identity source, and never appears in model input, streamed output or
+    stored conversation history. Empty on a direct ``/tools/<name>`` call.
+    Recommended usage: ``context: Dependencies.RequestContext``"""
 
     Sql: TypeAlias = SqlDependency
     """SQL runner bound to the current user's workspace — excluded from schemas.

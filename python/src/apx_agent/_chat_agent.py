@@ -50,6 +50,7 @@ from ._audit import (
 )
 from ._compaction import SUMMARY_PREFIX, maybe_compact_history
 from ._compile import _build_chat_databricks, compile_to_langgraph
+from ._request_context import extract_request_context
 from ._conversation import (
     CompactionData,
     ConversationItem,
@@ -944,6 +945,9 @@ def chat_agent_for(
             # covers both. A tenant-mode turn with no trusted tenant refuses here.
             turn = _scoped_chat_inputs(self._agent, custom_inputs)
             custom_inputs = turn.custom_inputs
+            # #1454: the side-channel request context rides the per-turn
+            # compile, never the messages. Validated before the turn runs.
+            request_context = extract_request_context(custom_inputs, agent=self._agent)
 
             conv = self._load_or_create_conversation(custom_inputs)
             conv_id = conv.conversation_id if conv is not None else None
@@ -1001,6 +1005,8 @@ def chat_agent_for(
                             model=effective_model,
                             headers=_auth.headers,
                             steering=steering,
+                            **({"request_context": request_context}
+                               if request_context is not None else {}),
                             **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
                             **({"checkpointer": checkpointer} if checkpointer else {}),
                         )
@@ -1133,6 +1139,8 @@ def chat_agent_for(
             # See predict — principal/tenant-scoped session key, or refuse.
             turn = _scoped_chat_inputs(self._agent, custom_inputs)
             custom_inputs = turn.custom_inputs
+            # #1454: see predict — validated once, rides the per-turn compile.
+            request_context = extract_request_context(custom_inputs, agent=self._agent)
 
             conv = self._load_or_create_conversation(custom_inputs)
             conv_id = conv.conversation_id if conv is not None else None
@@ -1185,6 +1193,8 @@ def chat_agent_for(
                         model=effective_model,
                         headers=_auth.headers,
                         steering=steering,
+                        **({"request_context": request_context}
+                           if request_context is not None else {}),
                         **_tenant_compile_kwargs(self._agent, turn.tenant_id, _auth.service_ws),
                         **({"checkpointer": checkpointer} if checkpointer else {}),
                     )
