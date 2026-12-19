@@ -6,6 +6,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Workflow specs declare UC MCP services and registered agents (#1435).**
+  The declarative workflow spec v1 gains a `mcp_service` tool kind — a
+  three-part Unity Catalog MCP service name plus an optional `tools`
+  allowlist of the service's tools — and a per-step `agent` field that
+  references a registered agent by name instead of a URL or an inline
+  definition. Validation rejects malformed service names and unknown kinds
+  with errors that name the field and the offending value; existing v1 specs
+  validate unchanged. Resolution stays declarative: the compiler reports both
+  as platform gaps, and `docs/design/workflow-spec.md` documents how the Tool
+  Registry (Unity Catalog through Unity Gateway) and the Agent Registry would
+  resolve them at runtime. The expense-approval example declares one of each.
 - **Composite agents stream member tokens and tool events live (#1450).**
   All four streaming paths — `run_graph_turn`, the ResponsesAgent handler, the
   ChatAgent handler, and `LangGraphExecutor` — now stream with
@@ -49,6 +60,17 @@ All notable changes to apx-agent. Format loosely follows
   and `--kind`; `--format json` (or `--json`) emits stable `tools`/`statuses`
   fields. A kind whose listing is refused or unavailable is reported with a
   distinct status while the other kinds still list. `uc tools` is unchanged.
+- **Builder deploys record the app URL in the agent registry (#1456).**
+  `promote_agent_to_prod` gains `endpoint_url`, written to the promoted
+  `prod` row so name-based resolution (#1439) has a URL to route to. On a
+  re-promote it fills gaps only (COALESCE), so a deploy that could not read
+  the URL never erases a recorded one. `apx-builder`'s `deploy_agent` reads
+  the URL from `ws.apps.get(app_name)` after a successful deploy; a failed
+  read still promotes the row (without the URL) and never fails the deploy.
+  The apx-builder test suite is repaired with it: the dead `mcp_loader`
+  module (claude-agent-sdk, unused since the scripted-discovery prototype
+  was replaced) is removed, and the endpoint test exercises the mounted
+  `/invocations` route.
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external

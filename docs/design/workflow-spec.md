@@ -4,8 +4,8 @@ apx-agent's workflow definition as a declarative, reviewable spec — in the
 style of an agent development kit — plus a compiler that lowers a spec to a
 managed Omnigent **saved workflow** (plan template). The spec is the contract
 the governed-workflow features hang off: steps and dependencies, typed inputs
-and outputs, approval gates, tools, policies, identity mode and a spec
-version, each with a place to be declared and validated.
+and outputs, approval gates, tools, agent references, policies, identity mode
+and a spec version, each with a place to be declared and validated.
 
 Everything here is offline. The compiler is a pure function from spec to
 payload; nothing calls a workspace, an endpoint or a model.
@@ -68,9 +68,12 @@ id(s): fetch`).
 | `steps` | list of 1–100 steps | The workflow graph. |
 
 Tool: `kind: uc_function` (with `name`, a three-part UC name), `kind:
-genie_space` (with `space_id`) or `kind: python` (with `entrypoint`,
+mcp_service` (with `name`, a three-part Unity Catalog MCP service name —
+rejected unless it is exactly `catalog.schema.service` — plus an optional
+`tools` allowlist naming which of the service's tools the workflow may call),
+`kind: genie_space` (with `space_id`) or `kind: python` (with `entrypoint`,
 `module:function`), plus an optional `description`. Each kind takes exactly
-its one locator field.
+its one locator field; only `mcp_service` may set `tools`.
 
 Policy: `effect: allow | ask | deny`, `steps: [<step ids>]`, `reason` — the
 apx `PolicyGate` vocabulary, declared rather than wired.
@@ -86,6 +89,7 @@ Step:
 | `tools` | list of tool names | Tools the step may call (keys of `tools`). |
 | `gate` | gate object | Approval gate before the step's side effect. |
 | `output` | JSON Schema | The step's typed output. |
+| `agent` | string or null | Registered agent name (Agent Registry) that runs the step; resolved at runtime, not by the compiler. |
 
 Gate: `decisions` (non-empty subset of `approve`, `deny`), `approvers`
 (non-empty list of `role:<name>` or `user:<email>` — generic principals, never
@@ -99,12 +103,14 @@ must exist in `properties`.
 ## Validation
 
 `parse_workflow_spec` (or `load_workflow_spec` for a file) rejects, naming
-the field:
+the field and the offending value:
 
 - unknown fields at any level (top level, step, gate, tool, schema node);
 - bad types: wrong scalar types, an unknown JSON-Schema `type`, a bad
   `spec_version`, a malformed step `id`, a gate decision outside
-  `approve`/`deny`, an approver that is not `role:`/`user:`-prefixed;
+  `approve`/`deny`, an approver that is not `role:`/`user:`-prefixed, an
+  unknown tool `kind`, a `mcp_service` tool `name` that is not exactly
+  `catalog.schema.service`, an empty step `agent`;
 - graph errors: duplicate step IDs, a dependency on a step not in the spec,
   a dependency listed twice, and cycles (`steps: dependencies form a cycle
   among: a, b`);
@@ -140,6 +146,29 @@ what the platform lacks — nothing is dropped silently:
 | `steps[i].tools` | A platform step is a prose goal; it cannot declare the tools it may call. |
 | `steps[i].gate` | A platform step has no structured approval gate; approval is the session's elicitation flow, not part of the plan. |
 | `steps[i].output` | A platform step has no typed output declaration. |
+| `steps[i].agent` | A platform step has no agent binding; the named agent is resolved from the Agent Registry when the workflow runs. |
+
+## Resolving the registry references (plan)
+
+Two declarations point into the registries and are deliberately *not*
+resolved by this compiler — they validate, and the compiler reports them as
+gaps:
+
+- **`mcp_service` tools** name a Unity Catalog MCP service. Resolution is the
+  Tool Registry path: Unity Catalog objects reached through Unity Gateway are
+  the source of truth (#1430), and `apx-agent tools list --kind mcp_service`
+  already discovers the same services by their three-part name, read-only. A
+  runtime binder would look the service up in Unity Catalog, check the
+  caller's grants, expose only the declared `tools` allowlist, and fail
+  closed when the service is missing or not granted.
+- **`steps[i].agent`** names an agent registered in the Agent Registry
+  (`<catalog>.apx.agent_registry`; `docs/running/agent-registry.md`). A
+  runtime resolver would read the registry row for that name, pick the
+  endpoint for the row's stage, and hand the step to that agent with per-hop
+  identity (`docs/design/a2a-trust-model.md`). Name resolution belongs to the
+  Agent Registry track and is out of scope here — the spec only declares the
+  reference so specs stay portable and governance can see which agents a
+  workflow uses.
 
 ## Round-trip
 

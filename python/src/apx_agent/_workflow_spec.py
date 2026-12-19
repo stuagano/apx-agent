@@ -2,10 +2,12 @@
 
 A workflow spec is a reviewable YAML/JSON declaration of a governed workflow:
 steps and their dependencies, typed inputs and outputs, approval gates, tools
-(UC functions, Genie spaces, Python entrypoints), policies, identity mode and
-a spec version. :func:`parse_workflow_spec` validates a decoded spec (unknown
+(UC functions, UC MCP services, Genie spaces, Python entrypoints), agent
+references, policies, identity mode and a spec version.
+:func:`parse_workflow_spec` validates a decoded spec (unknown
 fields, missing dependencies, cycles, bad types — every error names the
-field), and :func:`compile_workflow` lowers a valid spec to the Omnigent
+field and the offending value), and :func:`compile_workflow` lowers a valid
+spec to the Omnigent
 saved-workflow payload (``POST /v1/workflows``), reporting each declared
 field the platform format cannot represent yet instead of dropping it
 silently.
@@ -125,29 +127,46 @@ class GateSpec(BaseModel):
 
 
 class ToolSpec(BaseModel):
-    """A declared tool: a UC function, a Genie space, or a Python entrypoint.
+    """A declared tool: a UC function, a UC MCP service, a Genie space, or a
+    Python entrypoint.
 
     Each kind takes exactly one locator field: ``name`` (three-part UC name),
-    ``space_id`` (Genie space) or ``entrypoint`` (``module:function``).
+    ``space_id`` (Genie space) or ``entrypoint`` (``module:function``). A
+    ``mcp_service`` also takes an optional ``tools`` allowlist naming which of
+    the service's tools the workflow may call.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["uc_function", "genie_space", "python"]
+    kind: Literal["uc_function", "genie_space", "python", "mcp_service"]
     description: str | None = None
     name: str | None = None
     space_id: str | None = None
     entrypoint: str | None = None
+    tools: list[str] | None = None
 
     @model_validator(mode="after")
     def _locator_for_kind(self) -> "ToolSpec":
-        required = {"uc_function": "name", "genie_space": "space_id", "python": "entrypoint"}[self.kind]
+        required = {
+            "uc_function": "name",
+            "genie_space": "space_id",
+            "python": "entrypoint",
+            "mcp_service": "name",
+        }[self.kind]
         locators = {"name": self.name, "space_id": self.space_id, "entrypoint": self.entrypoint}
         if locators[required] is None:
             raise ValueError(f"kind {self.kind!r} requires {required!r}")
         extras = [field for field, value in locators.items() if field != required and value is not None]
         if extras:
             raise ValueError(f"kind {self.kind!r} does not take: {', '.join(extras)}")
+        if self.tools is not None and self.kind != "mcp_service":
+            raise ValueError(f"kind {self.kind!r} does not take: tools")
+        if self.kind == "mcp_service" and self.name is not None:
+            parts = self.name.split(".")
+            if len(parts) != 3 or not all(part.strip() for part in parts):
+                raise ValueError(
+                    f"name {self.name!r} must be a three-part UC name (catalog.schema.service)"
+                )
         return self
 
 
@@ -178,8 +197,9 @@ class StepSpec(BaseModel):
     """One workflow step: the platform graph fields plus apx declarations.
 
     ``id``/``name``/``goal``/``depends_on`` map to the platform step format;
-    ``tools``/``gate``/``output`` are declarations the compiler reports as
-    unrepresentable on the platform today.
+    ``tools``/``gate``/``output``/``agent`` are declarations the compiler
+    reports as unrepresentable on the platform today. ``agent`` names a
+    registered agent (Agent Registry) to run the step, resolved at runtime.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -191,6 +211,7 @@ class StepSpec(BaseModel):
     tools: list[str] = Field(default_factory=list)
     gate: GateSpec | None = None
     output: JsonSchemaNode | None = None
+    agent: str | None = Field(default=None, min_length=1)
 
 
 class WorkflowSpec(BaseModel):
@@ -265,6 +286,19 @@ def _error_path(loc: tuple[Any, ...]) -> str:
     return path if path else "spec"
 
 
+def _error_line(error: Mapping[str, Any]) -> str:
+    """One error line: the field path, the message, and the offending value.
+
+    The value is appended only when it is a scalar the message does not
+    already quote — e.g. ``tools.t.kind: Input should be ... (got 'webhook')``.
+    """
+    line = f"{_error_path(tuple(error['loc']))}: {error['msg']}"
+    value = error.get("input")
+    if isinstance(value, (str, int, float, bool)) and repr(value) not in line:
+        line += f" (got {value!r})"
+    return line
+
+
 def parse_workflow_spec(data: Any) -> WorkflowSpec:
     """Validate a decoded spec mapping and return the spec.
 
@@ -277,7 +311,7 @@ def parse_workflow_spec(data: Any) -> WorkflowSpec:
     try:
         return WorkflowSpec.model_validate(data)
     except ValidationError as exc:
-        lines = [f"{_error_path(tuple(error['loc']))}: {error['msg']}" for error in exc.errors()]
+        lines = [_error_line(error) for error in exc.errors()]
         raise WorkflowSpecError("invalid workflow spec:\n" + "\n".join(lines)) from exc
 
 
@@ -416,6 +450,12 @@ def compile_workflow(spec: WorkflowSpec) -> WorkflowCompile:
             unsupported.append(UnsupportedField(
                 f"steps[{index}].output",
                 "a platform step has no typed output declaration",
+            ))
+        if step.agent is not None:
+            unsupported.append(UnsupportedField(
+                f"steps[{index}].agent",
+                "a platform step has no agent binding; the named agent is resolved "
+                "from the Agent Registry when the workflow runs",
             ))
     return WorkflowCompile(payload=payload, unsupported=unsupported)
 

@@ -71,7 +71,10 @@ def test_example_spec_loads() -> None:
     assert spec.name == "expense-approval"
     assert [step.id for step in spec.steps] == ["fetch_expenses", "summarize", "post_reimbursement"]
     assert spec.steps[2].gate is not None
-    assert set(spec.tools) == {"expenses-by-employee", "spend-policy"}
+    assert set(spec.tools) == {"expenses-by-employee", "spend-policy", "receipt-archive"}
+    assert spec.tools["receipt-archive"].kind == "mcp_service"
+    assert spec.tools["receipt-archive"].tools == ["find_receipt", "get_receipt_image"]
+    assert spec.steps[0].agent == "<agent-name>"
 
 
 def test_json_schema_artifact_in_sync() -> None:
@@ -91,6 +94,8 @@ def test_json_schema_accepts_example_and_rejects_bad_specs() -> None:
         jsonschema.validate(_spec(bogus=1), schema)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(_spec(steps=[{"id": "Bad Id", "name": "x"}]), schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(_spec(tools={"t": {"kind": "webhook"}}), schema)
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +221,53 @@ def test_tool_locator_matches_kind() -> None:
     assert "does not take: name" in text
 
 
+def test_mcp_service_tool_accepted() -> None:
+    spec = parse_workflow_spec(_spec(
+        tools={"svc": {"kind": "mcp_service", "name": "cat.sch.svc"}},
+        steps=[{"id": "a", "name": "A", "tools": ["svc"]}],
+    ))
+    tool = spec.tools["svc"]
+    assert tool.kind == "mcp_service" and tool.name == "cat.sch.svc" and tool.tools is None
+
+
+def test_mcp_service_tool_allowlist_accepted() -> None:
+    spec = parse_workflow_spec(_spec(
+        tools={"svc": {"kind": "mcp_service", "name": "cat.sch.svc", "tools": ["search", "fetch"]}},
+    ))
+    assert spec.tools["svc"].tools == ["search", "fetch"]
+
+
+def test_mcp_service_rejects_malformed_name() -> None:
+    for bad in ("cat.sch", "a.b.c.d", "cat..svc"):
+        text = _error_text(_spec(tools={"svc": {"kind": "mcp_service", "name": bad}}))
+        assert "tools.svc" in text
+        assert f"name {bad!r} must be a three-part UC name (catalog.schema.service)" in text
+
+
+def test_mcp_service_locator_rules() -> None:
+    text = _error_text(_spec(tools={"t": {"kind": "mcp_service"}}))
+    assert "kind 'mcp_service' requires 'name'" in text
+    text = _error_text(_spec(tools={"t": {"kind": "mcp_service", "name": "a.b.c", "space_id": "s"}}))
+    assert "does not take: space_id" in text
+    text = _error_text(_spec(tools={"t": {"kind": "uc_function", "name": "a.b.c", "tools": ["x"]}}))
+    assert "kind 'uc_function' does not take: tools" in text
+
+
+def test_rejects_unknown_tool_kind() -> None:
+    text = _error_text(_spec(tools={"t": {"kind": "webhook", "name": "a.b.c"}}))
+    assert "tools.t.kind" in text and "got 'webhook'" in text
+
+
+def test_step_agent_reference_accepted() -> None:
+    spec = parse_workflow_spec(_spec(steps=[{"id": "a", "name": "A", "agent": "expense-runner"}]))
+    assert spec.steps[0].agent == "expense-runner"
+
+
+def test_step_agent_rejects_empty_name() -> None:
+    text = _error_text(_spec(steps=[{"id": "a", "name": "A", "agent": ""}]))
+    assert "steps[0].agent" in text
+
+
 def test_validation_collects_multiple_errors() -> None:
     steps = [
         {"id": "a", "name": "A", "depends_on": ["ghost"]},
@@ -266,6 +318,7 @@ def test_compile_reports_every_unsupported_field() -> None:
             "tools": ["t"],
             "gate": {"decisions": ["approve", "deny"], "approvers": ["role:manager"], "reason": "r"},
             "output": {"type": "object"},
+            "agent": "expense-runner",
         }],
     ))
     result = compile_workflow(spec)
@@ -278,6 +331,7 @@ def test_compile_reports_every_unsupported_field() -> None:
         "steps[0].tools",
         "steps[0].gate",
         "steps[0].output",
+        "steps[0].agent",
     ]
     assert all(f.reason for f in result.unsupported)
 
