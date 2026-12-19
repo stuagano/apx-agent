@@ -12529,6 +12529,7 @@ def publish_tools_cmd(
     """
     from apx_agent import publish_tools_to_uc
     from apx_agent._publish import (
+        STANDALONE_TOOLS_REGISTRY_ENV,
         publish_standalone_tools_to_registry,
         standalone_tools_registry_notice,
     )
@@ -12581,7 +12582,8 @@ def publish_tools_cmd(
                     registry_summary = {"table": tools_table, "count": n}
                     if not json_output:
                         click.echo(click.style(f"  ✓ Tools registry updated ({n} standalone tools → {tools_table})", fg="green"))
-                        click.echo(click.style(f"  ⚠ {standalone_tools_registry_notice()}", fg="yellow"))
+                        if not os.environ.get(STANDALONE_TOOLS_REGISTRY_ENV):
+                            click.echo(click.style(f"  ⚠ {standalone_tools_registry_notice()}", fg="yellow"))
                 except Exception as exc:
                     registry_error = str(exc)
                     if not json_output:

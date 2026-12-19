@@ -595,7 +595,7 @@ The command is read-only. A kind whose listing is refused (a grants problem) or 
 
 `apx-agent uc tools CATALOG SCHEMA` still lists UC functions in one schema, unchanged.
 
-The legacy `agent_tools` Delta table mirrors some of this as rows; it is no longer written for standalone tools (`apx-agent uc publish`'s registry step is deprecated and warns, with `APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1` restoring the old behavior for one release) while reads keep working. See [Tool Registry source of truth](../design/tool-registry-source-of-truth.md) for the migration.
+The legacy `agent_tools` Delta table mirrors some of this as rows; standalone tools are still written to it this release, but the write is deprecated (#1430) and emits a deprecation warning (`apx-agent uc publish` prints a notice on its registry step; `APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1` restores the old silent behavior for one release) while reads keep working. See [Tool Registry source of truth](../design/tool-registry-source-of-truth.md) for the migration.
 
 ---
 
