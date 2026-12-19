@@ -1508,11 +1508,18 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+<<<<<<< HEAD
 - **The dev UI's `.env` helpers are defined once (#1496).** `_find_env_path`,
   `_read_env_file` and `_write_env_file` were verbatim copies in
   `_ui_edit.py` and `_ui_setup.py`; `_ui_setup` now imports them from
   `_ui_edit`, beside the `_find_deploy_root` they build on. No behavior
   change.
+=======
+- **One `_coerce_int` helper (#1497).** The identical integer-coercion helper
+  copied into `_eval_chain.py`, `_topology.py` and `_trace_export.py` now lives
+  once in a private `_coerce.py` that all three import. No behavior or public
+  API change.
+>>>>>>> origin/main
 
 ### Added
 
@@ -1557,6 +1564,13 @@ handoff graph) describes the current graph and how wrappers should adapt.
   rejected id never reserved. The ChatAgent and ResponsesAgent hosts are
   unchanged. The `examples/request-context` README curl now shows the real
   native envelope (`id`, `input.messages`, `request_context` inside `input`).
+
+- **The request-context README curl mints a real invocation id (#1495).**
+  That curl sent the literal placeholder `<uuid>` as the envelope `id`, so a
+  reader who copied it unchanged sent the text `<uuid>` and the SDK's UUID
+  envelope validation refused the request. The curl now generates the id with
+  `$(uuidgen)` — the envelope model requires a UUID, and a fresh one per
+  invocation, since resubmitting the same id is treated as a retry. Docs only.
 
 ## [0.7.3] — 2026-11-08
 

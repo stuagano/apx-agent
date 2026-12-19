@@ -65,12 +65,14 @@ uv run uvicorn app:app --port 8000
 ```
 
 Then invoke with the context attached. The durable host speaks the native
-invocation envelope — an `id`, and `messages` with the context inside `input`:
+invocation envelope — an `id`, and `messages` with the context inside `input`.
+The envelope `id` must be a UUID: `uuidgen` mints one, and each invocation
+needs a fresh id (the same id again is treated as a retry):
 
 ```bash
 curl -s http://localhost:8000/api/invocations \
   -H 'Content-Type: application/json' \
-  -d '{"id": "<uuid>",
+  -d '{"id": "'"$(uuidgen)"'",
        "input": {"messages": [{"role": "user", "content": "show recent orders"}],
                  "request_context": {"region": "emea", "display_limit": 5}}}'
 ```
