@@ -839,7 +839,9 @@ def touch_sandbox_preview(
 
 # Unlike _REGISTRY_MERGE, promotion forces stage = src.stage on an existing
 # row: a deploy of the app is the promotion, so a preview row under the same
-# key must not linger. run_as / version fill gaps only (COALESCE src, target).
+# key must not linger. run_as / version fill gaps only (COALESCE src, target),
+# and so does endpoint_url — a promote whose app-URL read failed must not erase
+# the URL an earlier deploy recorded (#1456).
 _PROMOTE_MERGE = """
 MERGE INTO {table} AS target
 USING (SELECT
@@ -847,6 +849,7 @@ USING (SELECT
   {name}       AS name,
   {display_name} AS display_name,
   {description} AS description,
+  {endpoint_url} AS endpoint_url,
   'apps'       AS endpoint_type,
   {workspace_host} AS workspace_host,
   {published_by} AS published_by,
@@ -862,6 +865,7 @@ WHEN MATCHED THEN UPDATE SET
   name = src.name,
   display_name = src.display_name,
   description = src.description,
+  endpoint_url = COALESCE(src.endpoint_url, target.endpoint_url),
   endpoint_type = src.endpoint_type,
   workspace_host = src.workspace_host,
   published_by = src.published_by,
@@ -872,13 +876,14 @@ WHEN MATCHED THEN UPDATE SET
   run_as = COALESCE(src.run_as, target.run_as),
   version = COALESCE(src.version, target.version)
 WHEN NOT MATCHED THEN INSERT (
-  agent_id, name, display_name, description, endpoint_type, workspace_host,
-  published_by, published_at, updated_at, runtime_target, stage, owner,
-  run_as, version
+  agent_id, name, display_name, description, endpoint_url, endpoint_type,
+  workspace_host, published_by, published_at, updated_at, runtime_target,
+  stage, owner, run_as, version
 ) VALUES (
-  src.agent_id, src.name, src.display_name, src.description, src.endpoint_type,
-  src.workspace_host, src.published_by, src.published_at, src.updated_at,
-  src.runtime_target, src.stage, src.owner, src.run_as, src.version
+  src.agent_id, src.name, src.display_name, src.description, src.endpoint_url,
+  src.endpoint_type, src.workspace_host, src.published_by, src.published_at,
+  src.updated_at, src.runtime_target, src.stage, src.owner, src.run_as,
+  src.version
 )
 """
 
@@ -896,6 +901,7 @@ def promote_agent_to_prod(
     name: str,
     description: str,
     display_name: str | None = None,
+    endpoint_url: str | None = None,
     version: str | None = None,
     run_as: str | None = None,
     registry_table: str,
@@ -909,8 +915,10 @@ def promote_agent_to_prod(
     the app name with ``runtime_target='app'`` and ``stage='prod'`` — forced
     on update, so a preview row under the same key flips to prod. A follow-up
     UPDATE retires the caller's same-named ``preview`` rows (the replaced
-    preview, e.g. its sandbox row) under their own agent_ids. Returns the
-    promoted agent_id.
+    preview, e.g. its sandbox row) under their own agent_ids. ``endpoint_url``
+    is the deployed app's URL; on update it fills gaps only, so a promote that
+    could not read the URL never erases one an earlier deploy recorded (#1456).
+    Returns the promoted agent_id.
     """
     import time
 
@@ -951,6 +959,7 @@ def promote_agent_to_prod(
             name=_q(name),
             display_name=_q(display_name or name),
             description=_q(description),
+            endpoint_url=_q(endpoint_url),
             workspace_host=_q(host),
             published_by=_q(published_by),
             published_at=str(now),

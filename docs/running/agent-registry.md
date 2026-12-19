@@ -60,8 +60,11 @@ run-as / version where known. Unlike the publish writer, its MERGE forces
 caller's same-named `preview` rows — the preview the deploy replaced, e.g. its
 sandbox preview — without touching the promoted row or other principals' rows.
 `apx-builder`'s `deploy_agent` tool calls it after a successful
-`ws.apps.deploy`; a registry failure is reported in the tool result without
-hiding the deploy, and a failed deploy writes no `prod` row.
+`ws.apps.deploy`, passing the deployed app's URL as `endpoint_url` so the
+`prod` row is routable by name (#1456); a URL that can't be read is recorded
+as NULL and never erases a URL an earlier deploy recorded. A registry failure
+is reported in the tool result without hiding the deploy, and a failed deploy
+writes no `prod` row.
 
 Promotion rides the deploy, not `apx preview promote`: that command promotes
 Genie space definitions and pinned instructions, and preview apps are never

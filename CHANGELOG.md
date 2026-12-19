@@ -59,6 +59,17 @@ All notable changes to apx-agent. Format loosely follows
   and `--kind`; `--format json` (or `--json`) emits stable `tools`/`statuses`
   fields. A kind whose listing is refused or unavailable is reported with a
   distinct status while the other kinds still list. `uc tools` is unchanged.
+- **Builder deploys record the app URL in the agent registry (#1456).**
+  `promote_agent_to_prod` gains `endpoint_url`, written to the promoted
+  `prod` row so name-based resolution (#1439) has a URL to route to. On a
+  re-promote it fills gaps only (COALESCE), so a deploy that could not read
+  the URL never erases a recorded one. `apx-builder`'s `deploy_agent` reads
+  the URL from `ws.apps.get(app_name)` after a successful deploy; a failed
+  read still promotes the row (without the URL) and never fails the deploy.
+  The apx-builder test suite is repaired with it: the dead `mcp_loader`
+  module (claude-agent-sdk, unused since the scripted-discovery prototype
+  was replaced) is removed, and the endpoint test exercises the mounted
+  `/invocations` route.
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external
