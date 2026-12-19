@@ -6,6 +6,23 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Input/output contracts between composed agents (#1451).** Agents in a
+  `SequentialAgent` or `HandoffAgent` — handoff members included — can declare
+  an input contract (`input_schema`/`input_key`) and an output contract
+  (`output_schema`/`output_key`). Construction checks that each step's output
+  contract satisfies the next step's input contract (adjacent pairs in a
+  sequence, every transfer edge in a handoff) and fails with an error naming
+  both ends. A handoff member's output is validated against its output
+  contract before the transfer completes — an invalid output is never
+  delivered — and a receiving member now sees the real sending member's name
+  (the generic "upstream agent" label is gone), the transfer's `context`
+  argument, the visited member path, and the validated outputs of earlier hops
+  in order, including typed outputs published by earlier sequence steps when
+  the handoff is nested as a sequence step. A sequence step may also be a
+  `{ContractType: agent}` mapping that resolves at construction against the
+  previous step's output contract, so routing can select the next agent by
+  output contract type. Agents that declare no contracts behave exactly as
+  before.
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external
