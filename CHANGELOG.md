@@ -6,6 +6,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **`apx-agent tools list` discovers governed tools in one place (#1431).**
+  The read-only command extends `uc tools` (Unity Catalog functions only) to
+  every kind the Tool Registry governs through Unity Gateway: Unity Catalog
+  functions, Unity Catalog MCP services and Genie spaces. Each row shows the
+  full three-part name (space identifier and title for Genie spaces), kind,
+  description, tags and the *caller's* grants — effective UC privileges for
+  functions and MCP services, the workspace object ACL for Genie spaces — so
+  "is the tool missing or just not granted?" has one answer. Filters by
+  `--catalog`, `--schema` (UC-backed kinds; Genie spaces are workspace-level)
+  and `--kind`; `--format json` (or `--json`) emits stable `tools`/`statuses`
+  fields. A kind whose listing is refused or unavailable is reported with a
+  distinct status while the other kinds still list. `uc tools` is unchanged.
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external
