@@ -318,6 +318,9 @@ from ._sub_agent_tasks import (
 from ._errors import GatewayRefusal, OutputValidationError, SessionBudgetExceeded, ToolError
 from ._tool_scope import ScopeDenied, ScopeGuard, ToolScope
 
+# Event sink for validated step outputs (#1467)
+from ._event_sink import EVENT_SINK, EventSink
+
 # Policies — ALLOW / ASK / DENY governance with human-in-the-loop approvals
 from ._policy import (
     Approval,
@@ -543,6 +546,8 @@ __all__ = [
     "BeforeModelHook",
     "BeforeToolHook",
     "ExampleBackendConfig",
+    "EVENT_SINK",
+    "EventSink",
     "GuardrailsConfig",
     "InputGuardrailFn",
     "MemoryBackendConfig",

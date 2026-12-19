@@ -80,6 +80,25 @@ handoff graph) describes the current graph and how wrappers should adapt.
   parse time with the entry and field named. Registries using none of the
   new options build exactly as before; the JSON Schema artifact is
   regenerated in step.
+
+- **Event sink: each validated step output as a typed event (#1467).** A
+  composed agent can declare `event_sink=` — an object with
+  `emit(event)` — and after every `SequentialAgent` step's or
+  `HandoffAgent` member's output passes its declared `output_schema`
+  (nested compositions included), the compiled graph emits
+  `{"agent", "type": "step.output", "payload", "request_id", "ts"}` to it,
+  so a downstream multi-agent app can persist each validated output and
+  dispatch subscribers. `payload` is the deep-copied validated output,
+  `request_id` reuses the served turn's own id (durable native invocation
+  id, else the trace-derived `resp-<hex>` response id, `None` on untraced
+  local runs), and `ts` is ISO-8601 UTC. A failing sink is logged and never
+  fails the turn; an output that fails validation, a guardrail, or
+  serialization emits nothing; without a sink nothing changes. Declare the
+  sink on the root agent or set the `EVENT_SINK` contextvar around the turn
+  (serve-time); it works on every host that compiles the agent. The durable
+  runtime's digest-only `agent.step.completed` event is unchanged.
+  `docs/agents/composition.md` documents the event shape and the
+  relationship between the two.
 - **Agent contract gaps closed: refs, tolerant parsing, own findings,
   grounding (#1466).** `output_schema` / `input_schema` accept contract refs:
   `agent:<id>` resolves to a sibling step's published output contract and

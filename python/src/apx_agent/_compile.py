@@ -94,6 +94,7 @@ if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
     from fastapi import Request
     from ._eval_fixtures import _FixtureReplay
+    from ._event_sink import EventSink
     from ._tenant_sql import TenantSqlSession
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,10 @@ class CompileContext:
     logical_name: str | None = None
     escalate_failures: bool = False
     step_path: tuple[str, ...] = ()
+    step_output: bool = False
+    """This leaf is a ``SequentialAgent`` step: its validated output is a step
+    output (#1467). Set for every sequence step; ``step_path`` stays empty for
+    non-protected sequences, so it cannot signal this alone."""
     fixture_replay: _FixtureReplay | None = None
     platform_tools: dict[str, list[Any]] | None = None
     """agent.toml tools by id, already materialized (see _platform_tools).
@@ -148,6 +153,9 @@ class CompileContext:
     """The turn's structured per-request app data (#1454), injected into tools
     that declare ``Dependencies.RequestContext``. Shared by every member of a
     composite agent through this one context; never in model input."""
+    event_sink: "EventSink | None" = None
+    """The root agent's event sink (#1467): one ``step.output`` event per
+    validated step output. None (the default) emits nothing."""
 
 
 def _request_principal(ctx: CompileContext) -> str | None:
@@ -825,7 +833,7 @@ def _compile_sequential_agent(agent: SequentialAgent, ctx: CompileContext) -> An
     def _step(sub: BaseAgent, name: str, predecessor: str | None) -> Any:
         step_path = (*path, name)
         child_ctx = replace(ctx, escalate_failures=escalate, step_path=step_path if protected else ctx.step_path,
-                            logical_predecessor=predecessor, logical_name=name)
+                            step_output=True, logical_predecessor=predecessor, logical_name=name)
         compiled = _compile_any(sub, child_ctx)
         if not agent._instructions and not protected:
             return compiled
@@ -1567,6 +1575,8 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
     """
     from langgraph.graph import END, START, StateGraph
 
+    from ._event_sink import emit_step_output
+
     agents = dict(agent._agents)  # {name: LlmAgent}
     for member_name, member in agents.items():
         if not isinstance(member, LlmAgent):
@@ -1733,6 +1743,8 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
             record: dict[str, Any] = {"agent": current_name}
             if inner._output_schema is not None:
                 record["output"] = _validated_member_output(inner, new_only)
+                # Validation passed, so this is a validated member output (#1467).
+                emit_step_output(current_name, record["output"], ctx.event_sink)
             # First-member tool writes always reached the outer keyed state (it
             # was the raw react runnable); contracted members get the same so
             # their tools share state with earlier steps. Uncontracted members
@@ -1950,7 +1962,7 @@ def _agent_needs_node_wrap(agent: LlmAgent) -> bool:
     )
 
 
-def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalate_failures: bool = False, step_path: tuple[str, ...] = (), fixture_replay: _FixtureReplay | None = None, checkpointer: Any | None = None, native_remote: bool = False, logical_predecessor: str | None = None, logical_name: str | None = None) -> Any:
+def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalate_failures: bool = False, step_path: tuple[str, ...] = (), step_output: bool = False, fixture_replay: _FixtureReplay | None = None, checkpointer: Any | None = None, native_remote: bool = False, logical_predecessor: str | None = None, logical_name: str | None = None, event_sink: "EventSink | None" = None) -> Any:
     """Wrap an ``LlmAgent``'s runnable in a graph node that applies the served
     hooks (G1) and keyed-state surface (G3): ``{key}`` instruction templating
     on the way in, ``output_key`` on the way out.
@@ -1967,6 +1979,7 @@ def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalat
     from langgraph.graph import END, START, StateGraph
     from pydantic import ValidationError
     from ._step_contract import StepTimeoutError
+    from ._event_sink import emit_step_output
     from ._native_input import NATIVE_ARTIFACTS_KEY, native_data_part
     from ._native_remote import _NATIVE_INVOCATION, emit_native_step, native_leaf_input
 
@@ -2157,6 +2170,9 @@ def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalat
             update["state"] = merged_state
         if step_path and agent._output_schema is not None:
             update["_apx_step_evidence"] = [*state.get("_apx_step_evidence", []), {"step": list(step_path), "output_key": agent._output_key, "data": deepcopy(payload)}]
+        if step_output and agent._output_schema is not None:
+            # Validation passed above, so this is a validated step output (#1467).
+            emit_step_output(logical_name or agent._name, payload, event_sink)
         if fixture_replay is not None:
             fixture_replay.record(step_path, payload)
         if native_part is not None:
@@ -2470,7 +2486,7 @@ def _compile_any(agent: BaseAgent, ctx: CompileContext) -> Any:
                 agent, replace(ctx, checkpointer=None) if wrapped else ctx, bake_prompt=not templated and agent._output_schema is None,
             )
         if wrapped:
-            runnable = _wrap_agent_node(agent, runnable, templated=templated, escalate_failures=ctx.escalate_failures, step_path=ctx.step_path, fixture_replay=ctx.fixture_replay, checkpointer=ctx.checkpointer, native_remote=binding is not None and binding.transport == "native", logical_predecessor=ctx.logical_predecessor, logical_name=ctx.logical_name)
+            runnable = _wrap_agent_node(agent, runnable, templated=templated, escalate_failures=ctx.escalate_failures, step_path=ctx.step_path, step_output=ctx.step_output, fixture_replay=ctx.fixture_replay, checkpointer=ctx.checkpointer, native_remote=binding is not None and binding.transport == "native", logical_predecessor=ctx.logical_predecessor, logical_name=ctx.logical_name, event_sink=ctx.event_sink)
         return runnable
     if isinstance(agent, SequentialAgent):
         return _compile_sequential_agent(agent, ctx)
@@ -2633,6 +2649,14 @@ def compile_to_langgraph(
         # tools as the OBO user or the app service principal on the pinned
         # warehouse; a resolved claim still runs as its own token.
         fallback_warehouse = tenant_cfg.warehouse_id
+    sink = getattr(agent, "event_sink", None)
+    if sink is None:
+        # Serve-time injection (#1467). Resolved at compile, not at emit: the
+        # served hosts compile per turn inside the request context, and node
+        # executors do not carry contextvars across.
+        from ._event_sink import EVENT_SINK
+
+        sink = EVENT_SINK.get()
     ctx = CompileContext(
         service_ws=service_ws,
         user_ws=ws,
@@ -2647,5 +2671,6 @@ def compile_to_langgraph(
         tenant_fallback_warehouse=fallback_warehouse,
         steering=steering,
         request_context=request_context,
+        event_sink=sink,
     )
     return _compile_any(agent, ctx)
