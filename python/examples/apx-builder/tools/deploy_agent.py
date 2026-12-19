@@ -31,10 +31,16 @@ def _record_in_registry(app_name: str, ws: Dependencies.UserClient) -> None:
     from apx_agent import promote_agent_to_prod
     from apx_agent._registry import resolve_registry_tables
 
+    try:
+        endpoint_url = ws.apps.get(app_name).url
+    except Exception:
+        # A missing URL must not hide the promotion: record the row without it.
+        endpoint_url = None
     tables = resolve_registry_tables(ws)
     promote_agent_to_prod(
         name=app_name,
         description="Agent built by apx-builder",
+        endpoint_url=endpoint_url,
         registry_table=tables.agents,
         ws=ws,
     )
