@@ -6,6 +6,21 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Structured per-request context that tools can read (#1454).** A caller
+  attaches app-defined data to a turn as `custom_inputs["request_context"]`
+  (a top-level `request_context` key in the durable host's native input,
+  resent on approval resumes) — a dedicated request field, never the user
+  message. Tools read it through `Dependencies.RequestContext`: a read-only
+  mapping injected at call time and excluded from the tool schema. It rides
+  the per-turn compile context, so every member of a composite agent sees it
+  after handoffs, concurrent requests stay isolated, and it never appears in
+  model input, streamed output, or stored conversation history. It is app
+  data, not identity: identity resolution never reads it, and the keys
+  identity consumes (`user_token`, `workspace_host`, `user_id`, `user_email`,
+  plus the agent's `query_identity` claim field) are refused with
+  `ValueError` before the turn runs. Direct `/tools/<name>` routes and turns
+  that send no context resolve an empty mapping. Documented in
+  `docs/tools/custom-tools.md` with a runnable `examples/request-context/`.
 - **Workflow specs declare UC MCP services and registered agents (#1435).**
   The declarative workflow spec v1 gains a `mcp_service` tool kind — a
   three-part Unity Catalog MCP service name plus an optional `tools`

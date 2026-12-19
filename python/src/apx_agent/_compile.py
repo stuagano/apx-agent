@@ -31,6 +31,7 @@ import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 # Hoisted so TypedDicts defined inside compile functions (e.g. LoopState) can
@@ -62,6 +63,7 @@ from ._defaults import (
     _get_principal,
     _get_progress,
     _get_request,
+    _get_request_context,
     _get_sql_runner,
     _get_tenant_sql_runner,
     _get_user_client,
@@ -142,6 +144,10 @@ class CompileContext:
     """Optional ``SteeringDrain`` (#1404): drained at every ``before_model``
     loop boundary, so pending steering input enters as user messages between
     model calls, never mid tool call."""
+    request_context: Mapping[str, Any] | None = None
+    """The turn's structured per-request app data (#1454), injected into tools
+    that declare ``Dependencies.RequestContext``. Shared by every member of a
+    composite agent through this one context; never in model input."""
 
 
 def _request_principal(ctx: CompileContext) -> str | None:
@@ -183,6 +189,16 @@ def _tenant_sql_runner(ctx: CompileContext) -> Any:
     return lambda q: run_sql(ws, q, warehouse_id=warehouse_id, warm_up=False)
 
 
+_EMPTY_REQUEST_CONTEXT: Mapping[str, Any] = MappingProxyType({})
+
+
+def _request_context_view(ctx: CompileContext) -> Mapping[str, Any]:
+    """A read-only view of the turn's request context (#1454) for one tool."""
+    if ctx.request_context is None:
+        return _EMPTY_REQUEST_CONTEXT
+    return MappingProxyType(dict(ctx.request_context))
+
+
 def _make_dep_resolvers(ctx: CompileContext) -> dict[Any, Any]:
     """Map FastAPI dependency callables to their resolved values for ``ctx``."""
     from ._sql import run_sql
@@ -197,6 +213,7 @@ def _make_dep_resolvers(ctx: CompileContext) -> dict[Any, Any]:
         _get_principal: _request_principal(ctx),  # E3b
         _get_progress: emit_progress,  # tool progress → trace span events
         _get_request: ctx.request,
+        _get_request_context: _request_context_view(ctx),
     }
 
 
@@ -2352,6 +2369,7 @@ def compile_to_langgraph(
     platform_tools: dict[str, list[Any]] | None = None,
     tenant: "TenantSqlSession | None" = None,
     steering: Any | None = None,
+    request_context: "Mapping[str, Any] | None" = None,
 ) -> Any:
     """Compile an apx-agent declarative agent tree to a LangGraph runtime.
 
@@ -2383,6 +2401,10 @@ def compile_to_langgraph(
             steering input is drained into the turn as user messages at every
             model-call boundary. Applies to the ``create_agent`` (LlmAgent)
             path; author-built ``GraphAgent`` graphs manage their own loop.
+        request_context: The turn's structured per-request app data (#1454),
+            surfaced to tools that declare ``Dependencies.RequestContext``.
+            Served hosts pass ``custom_inputs["request_context"]`` here; it is
+            app data, never an identity source, and never enters model input.
 
     Returns:
         A LangGraph ``CompiledStateGraph``. Invoke with
@@ -2445,5 +2467,6 @@ def compile_to_langgraph(
         tenant=tenant,
         tenant_fallback_warehouse=fallback_warehouse,
         steering=steering,
+        request_context=request_context,
     )
     return _compile_any(agent, ctx)
