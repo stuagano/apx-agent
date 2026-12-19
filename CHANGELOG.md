@@ -6,6 +6,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **Read-only migration preflight (`apx-agent migrate preflight`, #1522).**
+  Before exporting a deprecated Supervisor Agent, the new command checks
+  auth, access to the supervisor and each of its tools, and the Apps, SQL
+  warehouse and model-service prerequisites, printing a status and a fix for
+  each check. Only when every check passes does it write a filled-in
+  coding-agent prompt for the rest of the migration. Every probe is a read,
+  so checking a production supervisor never modifies it.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that
