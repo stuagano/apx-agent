@@ -304,6 +304,52 @@ plain `SequentialAgent` of `LlmAgent` steps when the whole path is fixed, a
 sequence with handoff stages when one stage routes between specialists, and a
 top-level `HandoffAgent` when the model owns the entire route.
 
+### Step start events in the stream
+
+Each step of a `SequentialAgent` announces itself when it begins, so a client
+can show every step as its own agent row — including steps after the first and
+steps with an `output_schema`, whose output is buffered until it finishes. The
+event is emitted just before the step runs; framework nodes (`_continue_<i>`
+and the internal start markers) announce nothing.
+
+The payload is the same dict on every path:
+
+```json
+{
+  "type": "step_started",
+  "sequence": "pipeline",
+  "step": "analyze",
+  "index": 1,
+  "path": ["pipeline", "analyze"]
+}
+```
+
+`sequence` is the name of the sequence the step belongs to, `index` its
+0-based position in that sequence, and `path` the step's path from that
+sequence's root (`["<sequence>", "<step>", …]` for nested sequences). On
+nested runs streamed with `subgraphs=True` (the default for sequences without
+step contracts), the stream namespace carries the outer ancestry on top of
+`path`.
+
+Where the event surfaces:
+
+- **Responses streaming**: a `response.apx_step_started` event with the
+  payload under `step_started`. Clients that ignore the unknown event type see
+  exactly the text, items and ordering they saw before.
+- **ChatAgent streaming** (`predict_stream`): a chunk with an empty delta and
+  the payload under `custom_outputs["step_started"]` — the same convention as
+  `approval_required`.
+- **`run_graph_turn`**: pass `emit_event=<callback>` and the payload arrives
+  as a dict; without it the events are dropped.
+- **The compiled graph directly**: stream with `stream_mode` including
+  `"custom"` and read the payload from the `"custom"` items.
+
+Paths that do not carry it: the non-streaming `invoke`/`predict` paths (no
+stream), the `LangGraphExecutor` (text-only surface), and runs whose root
+agent is contract-protected with `subgraphs=False` streaming — there, only the
+root sequence's own steps announce (nested sequences' internals do not stream,
+as before #1450).
+
 ## ParallelAgent
 
 Use parallel composition for independent work that can run concurrently.

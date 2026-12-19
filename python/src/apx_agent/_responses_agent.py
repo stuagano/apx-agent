@@ -1589,7 +1589,7 @@ def compile_to_responses_agent(
                 echoes: list[tuple[str, ...]] = []
                 for item in graph.stream(
                     stream_input,
-                    stream_mode=["updates", "messages"],
+                    stream_mode=["updates", "messages", "custom"],
                     subgraphs=subgraphs,
                     **({"config": lg_config} if lg_config else {}),
                 ):
@@ -1610,6 +1610,14 @@ def compile_to_responses_agent(
                                 item_id=item_id,
                                 output_index=output_index,
                                 content_index=0,
+                            )
+                        continue
+                    if mode == "custom":
+                        # Per-step agent-start events (#1468): a new event type
+                        # clients that ignore it never see.
+                        if isinstance(data, dict):
+                            yield ResponsesAgentStreamEvent.model_validate(
+                                {"type": "response.apx_step_started", "step_started": data}
                             )
                         continue
                     if not isinstance(data, dict):
