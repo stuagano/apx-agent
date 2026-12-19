@@ -6,6 +6,26 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Agent contract gaps closed: refs, tolerant parsing, own findings,
+  grounding (#1466).** `output_schema` / `input_schema` accept contract refs:
+  `agent:<id>` resolves to a sibling step's published output contract and
+  `tool:<id>` to a sibling step's tool input schema, at construction against
+  the declaring `SequentialAgent` / `HandoffAgent` and before the contract
+  checks run. Unknown and circular refs raise `ValueError` naming the ref,
+  and a ref declared outside a resolving composite fails at compile. A typed
+  step output that is a valid JSON object followed by one stray trailing `}`,
+  or wrapped in a Markdown code fence, is recovered to the single JSON object
+  and validated as usual; every other malformed answer still raises
+  `OutputValidationError` (steps with `output_schema` must return bare JSON).
+  The own-findings rule is documented — a step's output carries only its own
+  findings because the framework forwards earlier outputs — with
+  `nested_upstream_outputs` to flag outputs that nest copies of upstream
+  outputs. `grounded=True` on an `Agent` appends quote-only-figures-from-input
+  to the system message of compiled leaves, off by default. The sequential
+  contract check still compares an adjacent pair only when the producer
+  publishes the consumer's `input_key` (different keys exchange no data
+  across that edge); `docs/agents/composition.md` documents the decision and
+  the new behavior.
 - **A `HandoffAgent` step inside a `SequentialAgent` is reliable (#1453).**
   Fixed pipelines can mix fixed and model-routed stages — `SequentialAgent`
   owns the order and a nested `HandoffAgent` routes between its members. A
