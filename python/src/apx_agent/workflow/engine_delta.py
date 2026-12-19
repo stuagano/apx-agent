@@ -16,9 +16,9 @@ import asyncio
 import json
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
+from .._clock import _now
 from ._sql_exec import execute_and_poll
 from .engine import (
     RunFilter,
@@ -34,10 +34,6 @@ if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
 
 T = TypeVar("T")
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _esc(s: str) -> str:

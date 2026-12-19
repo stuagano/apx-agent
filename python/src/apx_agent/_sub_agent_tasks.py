@@ -49,15 +49,14 @@ import inspect
 import json
 import logging
 import threading
-import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
 from ._cancellation import CancelToken, ToolCancelled, await_supervised
+from ._clock import _new_id, _now
 from ._defaults import Dependencies
 from ._tool_factory import build_tool
 
@@ -73,14 +72,6 @@ TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled
 _ACTIVITY_TAIL = 20
 # check_sub_agents returns at most this many activity entries per task.
 _CHECK_ACTIVITY_LIMIT = 10
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _new_id() -> str:
-    return uuid.uuid4().hex
 
 
 class SubAgentTaskRecord(BaseModel):

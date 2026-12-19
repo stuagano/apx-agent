@@ -1508,6 +1508,12 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One `_now`/`_new_id` pair for A2A, sub-agent tasks and the workflow
+  engines (#1507).** The verbatim UTC-ISO `_now()` copied into `_a2a.py`,
+  `_sub_agent_tasks.py`, `workflow/engine_delta.py` and
+  `workflow/engine_memory.py` now lives once in `_clock.py`, beside the
+  verbatim hex-UUID `_new_id()` copied into `_a2a.py` and
+  `_sub_agent_tasks.py`. No behavior or public API change.
 - **One SQLAlchemy import helper for the Lakebase modules (#1503).** The
   import-and-raise `_require_sqlalchemy` copied into `_conversation_lakebase.py`,
   `_lakebase_engine.py` and `_memory_lakebase.py` now shares
