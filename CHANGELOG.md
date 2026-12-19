@@ -1508,6 +1508,11 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One `_percentile` helper (#1506).** The identical nearest-rank latency
+  percentile helper copied into `_canary_apps.py` and `_eval_sweep.py` now
+  lives once in a private `_percentile.py`; both import it, as do the
+  `_dev.py` and `_handoff_compare.py` callers that reached it through
+  `_eval_sweep`, which stays importable. No behavior or public API change.
 - **One `_now`/`_new_id` pair for A2A, sub-agent tasks and the workflow
   engines (#1507).** The verbatim UTC-ISO `_now()` copied into `_a2a.py`,
   `_sub_agent_tasks.py`, `workflow/engine_delta.py` and

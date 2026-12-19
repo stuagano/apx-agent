@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ._eval import _extract_question, endpoint_predict_fn
-from ._eval_sweep import _percentile
+from ._percentile import _percentile
 
 logger = logging.getLogger(__name__)
 
