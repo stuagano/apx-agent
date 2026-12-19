@@ -201,10 +201,12 @@ async def test_invalid_result_does_not_replay_tools_or_run_next_step(monkeypatch
 
 
 def test_control_flow_composites_reject_unsupported_typed_contracts():
-    from apx_agent import HandoffAgent, LoopAgent, ParallelAgent
+    from apx_agent import LoopAgent, ParallelAgent
 
     producer = Agent(name="extract", output_schema=Finding)
-    for composite in [LoopAgent(producer), HandoffAgent(agents={"extract": producer}, start="extract"), ParallelAgent([producer])]:
+    # HandoffAgent members may declare contracts since #1451; loop bodies and
+    # parallel branches still reject them.
+    for composite in [LoopAgent(producer), ParallelAgent([producer])]:
         with pytest.raises(ValueError, match="output_schema is not supported"):
             compile_to_langgraph(composite, ws=None, model="fake")
 
