@@ -19,7 +19,35 @@ All notable changes to apx-agent. Format loosely follows
   interrupts, budget accounting, final state, and `values` handling.
   Contract-protected agents (typed output, step policy) keep the previous
   streaming shape: their outer validating node rewrites the final message, so
-  raw unvalidated text must never stream.
+- **Input/output contracts between composed agents (#1451).** Agents in a
+  `SequentialAgent` or `HandoffAgent` — handoff members included — can declare
+  an input contract (`input_schema`/`input_key`) and an output contract
+  (`output_schema`/`output_key`). Construction checks that each step's output
+  contract satisfies the next step's input contract (adjacent pairs in a
+  sequence, every transfer edge in a handoff) and fails with an error naming
+  both ends. A handoff member's output is validated against its output
+  contract before the transfer completes — an invalid output is never
+  delivered — and a receiving member now sees the real sending member's name
+  (the generic "upstream agent" label is gone), the transfer's `context`
+  argument, the visited member path, and the validated outputs of earlier hops
+  in order, including typed outputs published by earlier sequence steps when
+  the handoff is nested as a sequence step. A sequence step may also be a
+  `{ContractType: agent}` mapping that resolves at construction against the
+  previous step's output contract, so routing can select the next agent by
+  output contract type. Agents that declare no contracts behave exactly as
+  before.
+- **`apx-agent tools list` discovers governed tools in one place (#1431).**
+  The read-only command extends `uc tools` (Unity Catalog functions only) to
+  every kind the Tool Registry governs through Unity Gateway: Unity Catalog
+  functions, Unity Catalog MCP services and Genie spaces. Each row shows the
+  full three-part name (space identifier and title for Genie spaces), kind,
+  description, tags and the *caller's* grants — effective UC privileges for
+  functions and MCP services, the workspace object ACL for Genie spaces — so
+  "is the tool missing or just not granted?" has one answer. Filters by
+  `--catalog`, `--schema` (UC-backed kinds; Genie spaces are workspace-level)
+  and `--kind`; `--format json` (or `--json`) emits stable `tools`/`statuses`
+  distinct status while the other kinds still list. `uc tools` is unchanged.
+>>>>>>> origin/main
 - **One identity setting replaces user mode and tenant mode (#1448).**
   `query_identity=QueryIdentityConfig(...)` on the agent resolves the query
   identity from the caller, per request: a trusted caller naming an external
