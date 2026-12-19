@@ -104,14 +104,18 @@ async def test_timeout_and_nested_failure_stop_outer_siblings(monkeypatch):
     seen = []
 
     async def hang(messages):
-        await asyncio.sleep(10)
+        # Parks on an event that is never set: only the step deadline can end
+        # it, so no fixed sleep races the 0.02s deadline under load.
+        await asyncio.Event().wait()
 
     _model(monkeypatch, [])
     root = SequentialAgent([
         SequentialAgent([Agent(name="slow", timeout_s=0.02, before_agent_callback=hang)], name="inner"),
         Agent(before_agent_callback=seen.append),
     ], name="outer", on_failure="escalate")
-    result = await asyncio.wait_for(compile_to_langgraph(root, ws=None, model="fake").ainvoke({"messages": [HumanMessage(content="go")]}), 1)
+    # Guard only: a healthy escalation lands in well under a second even on a
+    # loaded runner; 10s bounds the broken-deadline case, however loaded the runner is.
+    result = await asyncio.wait_for(compile_to_langgraph(root, ws=None, model="fake").ainvoke({"messages": [HumanMessage(content="go")]}), 10)
     packet = result["messages"][-1].additional_kwargs["apx_data_parts"][0]["data"]
     assert packet["reason"] == "timeout"
     assert packet["failed_step"] == ["outer", "inner", "slow"]
