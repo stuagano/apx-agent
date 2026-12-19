@@ -16,9 +16,7 @@ import asyncio
 import logging
 import threading
 import time
-import uuid
 from collections import OrderedDict
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
@@ -45,6 +43,7 @@ from ._a2a_models import (
 from ._agents import BaseAgent
 from ._audit import AuditAttrs
 from ._cancellation import CancelToken, ToolCancelled, run_supervised
+from ._clock import _new_id, _now
 from ._invocations import _inbound_request_span
 from ._models import AgentConfig
 
@@ -141,14 +140,6 @@ class TaskStore:
         with self._lock:
             self._store.clear()
             self._inflight.clear()
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _new_id() -> str:
-    return uuid.uuid4().hex
 
 
 def _reply_text(response: Any) -> str:
