@@ -669,7 +669,13 @@ def compile_to_durable_agent_server(
         # existing id resubmitted with invalid input. Never reserve a rejected id.
         if existing is None:
             try:
-                _validate_native_input(body.input, agent, checkpointed=checkpointer is not None,
+                value = body.input
+                if isinstance(value, dict) and REQUEST_CONTEXT_KEY in value:
+                    # #1454: the request context is app data, not native input —
+                    # admission skips it and the handler still validates it
+                    # (identity fields refused) before the turn runs.
+                    value = {k: v for k, v in value.items() if k != REQUEST_CONTEXT_KEY}
+                _validate_native_input(value, agent, checkpointed=checkpointer is not None,
                                        recovery=recovery, session_id=body.session_id)
             except ValueError as exc:
                 return JSONResponse({"detail": str(exc)}, status_code=422)

@@ -14,6 +14,15 @@ Each entry names the PR that made the change and, where one exists, the option
 that restores the earlier behavior. `docs/agents/routing.md` (The compiled
 handoff graph) describes the current graph and how wrappers should adapt.
 
+- **Standalone writes to `agent_tools` are deprecated (#1430).** The Tool
+  Registry source of truth is the Unity Catalog objects themselves (UC
+  functions, UC MCP services and Genie spaces through Unity Gateway), so
+  `publish_standalone_tools_to_registry` — the registry step of
+  `apx-agent uc publish` — now emits a `DeprecationWarning` (and the command
+  prints a notice) while still writing this release. Reads of `agent_tools`
+  are unchanged. Set `APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1` to restore the
+  previous silent behavior for one release; see
+  `docs/design/tool-registry-source-of-truth.md` for the migration.
 - **Every handoff member runs through a member-node wrapper (#1460).** In the
   compiled graph, the start member's node used to be its compiled ReAct
   runnable directly; now every member, the start member included, is a private
@@ -1523,6 +1532,18 @@ handoff graph) describes the current graph and how wrappers should adapt.
   `function_tags` status carrying the reason. Tools still list and the exit
   code stays zero. MCP service and Genie space rows keep their tags as
   before. `docs/tools/overview.md` documents the source and the limitation.
+
+- **The durable host accepts `request_context` over HTTP (#1486).** HTTP
+  admission on `POST /api/invocations` ran the native-input check before the
+  handler had removed the request context, so `input.request_context` was
+  refused as an unknown key with 422 and tools on the durable host could never
+  receive per-request context (#1454). Admission now skips the
+  `request_context` key exactly as the handler does; the handler still
+  validates it — identity fields inside it fail the invocation before the turn
+  runs — and every other unknown `input` key is still refused with 422, a
+  rejected id never reserved. The ChatAgent and ResponsesAgent hosts are
+  unchanged. The `examples/request-context` README curl now shows the real
+  native envelope (`id`, `input.messages`, `request_context` inside `input`).
 
 ## [0.7.3] — 2026-11-08
 

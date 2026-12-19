@@ -13,6 +13,7 @@ import asyncio
 import json
 import threading
 import time
+import uuid
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -463,6 +464,110 @@ def test_durable_resume_uses_the_resume_requests_context(
     resumed = invoke({"resume": "approve", "request_context": {"region": "second"}})
     assert resumed["status"] == "completed"
     assert captured == [{"region": "second"}]
+
+
+# --- durable host over HTTP (the real ASGI app) --------------------------------------
+
+
+def _http_headers() -> dict[str, str]:
+    # Synthetic sentinel, never a real credential; headers model trusted App ingress.
+    return {"X-Forwarded-User": "gateway-sp", "X-Forwarded-Access-Token": "rc-credential-sentinel"}
+
+
+@pytest.fixture
+def durable_http(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
+    """The real durable ASGI app (`compile_agent`, target `durable_agent_server`) under TestClient."""
+    from contextlib import contextmanager
+
+    from databricks_agentkit.runtime.auth import RequestAuthContext
+    from fastapi.testclient import TestClient
+
+    from apx_agent import compile_agent
+
+    caller = SimpleNamespace(
+        config=SimpleNamespace(token="caller-token", host=HOST),
+        current_user=SimpleNamespace(me=lambda: SimpleNamespace(id="42", user_name="gateway-sp")),
+    )
+    monkeypatch.setattr(RequestAuthContext, "client_for", lambda self, mode: caller)
+    (tmp_path / "pyproject.toml").write_text("[tool.apx.deploy]\nname = \"request-context\"\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AGENTBRICKS_PROJECT_ROOT", raising=False)
+    monkeypatch.setenv("DATABRICKS_AGENTBRICKS_RUNTIME_STORE_LOCAL", "true")
+
+    @contextmanager
+    def build(agent: Any, script: list[Any]) -> Any:
+        _install_model(monkeypatch, _ScriptedModel(scripted=script))
+        app = compile_agent(agent, target="durable_agent_server", model="test",
+                            service_ws=SimpleNamespace(config=SimpleNamespace(token="sp-token", host=HOST)),
+                            checkpointer=InMemorySaver())
+        monkeypatch.delenv("DATABRICKS_AGENTBRICKS_RUNTIME_STORE_LOCAL")
+        monkeypatch.setenv("DATABRICKS_APP_NAME", "request-context")
+        # The context manager runs the lifespan, which starts the SDK runtime.
+        with TestClient(app) as client:
+            yield SimpleNamespace(client=client, app=app)
+
+    return build
+
+
+def _http_body(request_context: dict[str, Any] | None = None) -> dict[str, Any]:
+    input_: dict[str, Any] = {"messages": MESSAGES}
+    if request_context is not None:
+        input_["request_context"] = request_context
+    return {"id": str(uuid.uuid4()), "session_id": "rc-http", "input": input_}
+
+
+def test_durable_http_tool_reads_request_context(durable_http: Any) -> None:
+    captured: list[dict[str, Any]] = []
+    with durable_http(LlmAgent(name="http", tools=[_capture_tool(captured)]),
+                      [_capture_call(), AIMessage(content="done")]) as host:
+        response = host.client.post("/api/invocations", json=_http_body({"region": "emea"}),
+                                    headers=_http_headers())
+        assert response.status_code == 200, response.text
+        assert captured == [{"region": "emea"}]
+
+
+def test_durable_http_stream_reads_request_context(durable_http: Any) -> None:
+    captured: list[dict[str, Any]] = []
+    with durable_http(LlmAgent(name="http", tools=[_capture_tool(captured)]),
+                      [_capture_call(), AIMessage(content="done")]) as host:
+        response = host.client.post("/api/invocations", json=_http_body({"region": "emea"}) | {"stream": True},
+                                    headers=_http_headers())
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert captured == [{"region": "emea"}]
+
+
+def test_durable_http_refuses_identity_keys_in_request_context(durable_http: Any) -> None:
+    """Admission passes the key through; the handler refuses it before the turn runs,
+    surfacing as the invocation failure contract — the tool never executes."""
+    captured: list[dict[str, Any]] = []
+    with durable_http(LlmAgent(name="http", tools=[_capture_tool(captured)]),
+                      [_capture_call(), AIMessage(content="done")]) as host:
+        response = host.client.post("/api/invocations", json=_http_body({"user_token": "spoofed"}),
+                                    headers=_http_headers())
+        assert response.status_code == 500, response.text
+        error = response.json()["error"]
+        assert error["code"] == "AGENT_ERROR" and "identity fields" in error["message"]
+        assert "user_token" in error["message"]
+        assert captured == []
+
+
+def test_durable_http_still_rejects_unknown_input_keys(durable_http: Any) -> None:
+    captured: list[dict[str, Any]] = []
+    with durable_http(LlmAgent(name="http", tools=[_capture_tool(captured)]),
+                      [_capture_call(), AIMessage(content="done")]) as host:
+        for input_ in [{"messages": MESSAGES, "bogus": 1},
+                       {"messages": MESSAGES, "request_context": {"region": "emea"}, "bogus": 1}]:
+            body = _http_body()
+            body["input"] = input_
+            response = host.client.post("/api/invocations", json=body, headers=_http_headers())
+            assert response.status_code == 422, response.text
+            assert response.json() == {"detail": "Native input must contain messages and optional resume; "
+                                                 "session_id belongs in the top-level invocation envelope"}
+            # A rejected id is never reserved.
+            saved = host.client.get(f"/api/invocations/{body['id']}", headers=_http_headers())
+            assert saved.status_code == 404
+        assert captured == []
 
 
 # --- ResponsesAgent host ------------------------------------------------------------

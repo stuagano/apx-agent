@@ -869,6 +869,35 @@ def test_publish_tools_json_output_success(
     assert payload["registry_error"] is None
 
 
+def test_publish_tools_registry_write_prints_deprecation_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Issue #1430: the standalone agent_tools registry write is deprecated.
+    # The CLI echoes the notice because a library DeprecationWarning is
+    # hidden by default outside __main__.
+    from apx_agent._tool_publish import PublishResult
+
+    _write_agent_module(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    fake_result = PublishResult(
+        uc_name="main.tools.classify_intent", function_name="classify_intent",
+        grants_applied=("agent_consumers",),
+    )
+    runner = CliRunner()
+    with patch("apx_agent.publish_tools_to_uc", return_value=[fake_result]), \
+         patch("apx_agent.cli._connect_workspace", return_value=(MagicMock(), MagicMock())), \
+         patch("apx_agent._publish.publish_standalone_tools_to_registry", return_value=1):
+        result = runner.invoke(
+            main, ["uc", "publish", "--module", "tmp_test_agent:agent"],
+        )
+    sys.modules.pop("tmp_test_agent", None)
+
+    assert result.exit_code == 0, result.output
+    assert "deprecated" in result.output
+    assert "APX_ALLOW_STANDALONE_TOOLS_REGISTRY" in result.output
+
+
 # ---------------------------------------------------------------------------
 # `apx info`
 # ---------------------------------------------------------------------------

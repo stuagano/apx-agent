@@ -48,7 +48,7 @@ Guarantees:
 |------|-------|
 | ChatAgent (`/invocations`, local `agents run`, Model Serving, Apps) | `custom_inputs["request_context"]` |
 | ResponsesAgent | `custom_inputs["request_context"]` |
-| Durable host (`app.py` here) | top-level `request_context` key in the invocation input, resent on approval resumes |
+| Durable host (`app.py` here) | a `request_context` key inside `input`, alongside `input.messages` — resent on approval resumes |
 | Direct `/tools/<name>` routes, MCP dispatch | none — tools resolve `{}` |
 
 Turns that send no `request_context` behave exactly as before (tools see
@@ -64,13 +64,15 @@ cd python/examples/request-context
 uv run uvicorn app:app --port 8000
 ```
 
-Then invoke with the context attached:
+Then invoke with the context attached. The durable host speaks the native
+invocation envelope — an `id`, and `messages` with the context inside `input`:
 
 ```bash
 curl -s http://localhost:8000/api/invocations \
   -H 'Content-Type: application/json' \
-  -d '{"messages": [{"role": "user", "content": "show recent orders"}],
-       "request_context": {"region": "emea", "display_limit": 5}}'
+  -d '{"id": "<uuid>",
+       "input": {"messages": [{"role": "user", "content": "show recent orders"}],
+                 "request_context": {"region": "emea", "display_limit": 5}}}'
 ```
 
 ## Offline test

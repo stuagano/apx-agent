@@ -196,8 +196,11 @@ Callers attach the context as a dedicated request field, never in a message:
 
 - **ChatAgent** (`/invocations`, local `agents run`, Model Serving, Apps) and
   **ResponsesAgent**: `custom_inputs={"request_context": {"region": "emea", "display_limit": 5}}`.
-- **Durable host**: a top-level `request_context` key in the native input
-  `value`, alongside `messages`. On an approval resume the caller resends it
+- **Durable host**: a `request_context` key inside the native `input` object,
+  alongside `messages` — the HTTP envelope is
+  `{id, session_id?, input: {messages, request_context}}`, and HTTP admission
+  accepts the key while still refusing every other unknown `input` key with
+  422. On an approval resume the caller resends it
   with the `resume` decision; each call re-derives it (never restored from
   the checkpoint), exactly like the per-request identity.
 - **Direct `/tools/<name>` routes and MCP dispatch**: no turn context exists,
