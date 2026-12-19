@@ -177,7 +177,7 @@ async def run_via_compile(
     service_ws = _resolve_request_service_ws(request)
 
     executor = LangGraphExecutor(
-        agent, user_ws=user_ws, service_ws=service_ws, model=model
+        agent, user_ws=user_ws, service_ws=service_ws, model=model, request=request
     )
     final = ""
     async for event in executor.run_turn(
@@ -218,7 +218,7 @@ async def stream_via_compile(
     service_ws = _resolve_request_service_ws(request)
 
     executor = LangGraphExecutor(
-        agent, user_ws=user_ws, service_ws=service_ws, model=model
+        agent, user_ws=user_ws, service_ws=service_ws, model=model, request=request
     )
     async for _event in executor.run_turn(
         messages=input_messages,

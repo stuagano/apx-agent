@@ -1331,6 +1331,7 @@ def compile_to_responses_agent(
                         service_ws=service_ws,
                         model=effective_model,
                         headers=req_headers,
+                        request=request,
                         **({"request_context": request_context}
                            if request_context is not None else {}),
                         **({"tenant": tenant} if tenant is not None else {}),
@@ -1546,6 +1547,7 @@ def compile_to_responses_agent(
                     service_ws=service_ws,
                     model=effective_model,
                     headers=req_headers,
+                    request=request,
                     **({"request_context": request_context}
                        if request_context is not None else {}),
                     **({"tenant": tenant} if tenant is not None else {}),

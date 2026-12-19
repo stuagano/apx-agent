@@ -20,6 +20,62 @@ All notable changes to apx-agent. Format loosely follows
   (`_continue_<i>`, the internal start markers) announce nothing.
   `docs/agents/composition.md` documents the shape and the paths that carry
   it.
+- **Agent contract gaps closed: refs, tolerant parsing, own findings,
+  grounding (#1466).** `output_schema` / `input_schema` accept contract refs:
+  `agent:<id>` resolves to a sibling step's published output contract and
+  `tool:<id>` to a sibling step's tool input schema, at construction against
+  the declaring `SequentialAgent` / `HandoffAgent` and before the contract
+  checks run. Unknown and circular refs raise `ValueError` naming the ref,
+  and a ref declared outside a resolving composite fails at compile. A typed
+  step output that is a valid JSON object followed by one stray trailing `}`,
+  or wrapped in a Markdown code fence, is recovered to the single JSON object
+  and validated as usual; every other malformed answer still raises
+  `OutputValidationError` (steps with `output_schema` must return bare JSON).
+  The own-findings rule is documented — a step's output carries only its own
+  findings because the framework forwards earlier outputs — with
+  `nested_upstream_outputs` to flag outputs that nest copies of upstream
+  outputs. `grounded=True` on an `Agent` appends quote-only-figures-from-input
+  to the system message of compiled leaves, off by default. The sequential
+  contract check still compares an adjacent pair only when the producer
+  publishes the consumer's `input_key` (different keys exchange no data
+  across that edge); `docs/agents/composition.md` documents the decision and
+  the new behavior.
+- **`HandoffAgent` per-member handoff allowlists and a direct-routing hook
+  (#1452).** `handoffs={"analyst": ["reviewer"], "reviewer": ["writer"],
+  "writer": []}` restricts which peers each member may transfer to: a member
+  is offered `transfer_to_<name>` tools only for its allowed targets, on the
+  in-process path and the compiled runtime alike, and a transfer naming a
+  member that is not allowed does not route there. Keys and targets are
+  validated at construction, member contracts are checked only along allowed
+  edges, and a remote-bound member's transferable siblings follow the same
+  allowlist. `route=...` picks the first member of a turn without a model
+  call — returning a member name starts the turn there (the `start` member's
+  model call never happens), `None` or an unknown name starts at `start` as
+  before; the hook receives the turn's messages and request and also applies
+  inside a `SequentialAgent` step. With neither option set, behavior is
+  unchanged. `docs/agents/routing.md` documents both options.
+- **Declarative composition registry: build `LlmAgent`, `SequentialAgent` and
+  `HandoffAgent` from JSON or YAML (#1465).** A registry names agents and
+  composes them by id — agent entries (`prompt` or `prompt_file`, `tools`,
+  `input`/`output` contracts with their state keys), `{"sequence": [ids]}`
+  entries and `{"handoff": {"start": id, "members": [ids]}}` entries — and
+  one builder, `build_from_registry`, turns it into the agents by calling the
+  existing constructors, so the construction-time contract checks (#1451)
+  apply unchanged and adding an agent is a registry entry plus a prompt, with
+  no Python agent classes. Tool declarations reuse the workflow spec's
+  `ToolSpec` vocabulary (`python` entrypoints, `uc_function`, `genie_space`
+  and `mcp_service` with its allowlist, all built offline) and a
+  caller-supplied tool mapping takes precedence; an unknown tool id fails
+  with an error naming the entry and the tool. Validation fails closed on
+  unknown fields, unknown ids, duplicate ids, cycles and a handoff `start`
+  outside its members, with every error naming the entry and field. Contract
+  schemas are inline JSON Schema compiled to Pydantic models (shared per
+  schema text, so identical declarations check as the same type). The format
+  ships a checked-in JSON Schema
+  (`schemas/composition_registry_v1.schema.json`), docs in
+  `docs/agents/composition.md` and a runnable
+  `python/examples/composition-registry/` app whose only Python is the
+  loader call.
 - **A `HandoffAgent` step inside a `SequentialAgent` is reliable (#1453).**
   Fixed pipelines can mix fixed and model-routed stages — `SequentialAgent`
   owns the order and a nested `HandoffAgent` routes between its members. A

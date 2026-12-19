@@ -23,6 +23,15 @@ from ._agent_tool import agent_tool
 # Platform tools — agent.toml tool placeholders
 from ._platform_tools import platform_tools
 
+# Declarative composition registry (#1465) — build compositions from JSON/YAML
+from ._composition_registry import (
+    CompositionRegistry,
+    CompositionRegistryError,
+    build_from_registry,
+    load_composition_registry,
+    parse_composition_registry,
+)
+
 # Per-agent Python client for declared Databricks SDK operations (#946)
 from ._platform_client import (
     PlatformOperation,
@@ -501,6 +510,12 @@ __all__ = [
     "RemoteDatabricksAgent",
     "agent_tool",
     "platform_tools",
+    # Declarative composition registry
+    "CompositionRegistry",
+    "CompositionRegistryError",
+    "build_from_registry",
+    "load_composition_registry",
+    "parse_composition_registry",
     "PlatformOperation",
     "declare_platform_operations",
     "generate_platform_client",

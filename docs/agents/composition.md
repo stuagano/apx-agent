@@ -149,6 +149,44 @@ branches and loop bodies reject typed declarations; `HandoffAgent` members
 may declare them — see [Routing](routing.md#contracts-between-members).
 See [LlmAgent typed output](llm-agent.md#typed-output) for errors and schema options.
 
+A step with `output_schema` must return bare JSON: the producer's final
+answer is parsed and validated strictly before it is written to `output_key`.
+Two wrapping mistakes are recovered instead of rejected — a valid JSON object
+followed by one stray trailing `}`, and an answer wrapped in a Markdown code
+fence — the single JSON object is extracted and validated as usual. Every
+other malformed answer (trailing commas, prose around the object, two
+objects) still raises `OutputValidationError`. There is no retry or
+re-prompt; escalation is the explicit policy described below.
+
+### Contract refs
+
+A declaration can name another step's contract instead of repeating the
+class. `agent:<id>` resolves to the sibling step's declared `output_schema`,
+and `tool:<id>` resolves to the input schema of a Python tool declared on a
+sibling step:
+
+```python
+pipeline = SequentialAgent([
+    Agent(name="extract", output_schema=Finding, output_key="finding"),
+    Agent(name="review", input_schema="agent:extract", input_key="finding"),
+])
+```
+
+Refs resolve at construction against the sibling steps of the declaring
+`SequentialAgent` or `HandoffAgent`, before the contract checks run, so a
+resolved ref is checked like a direct declaration. A ref that names no
+sibling agent or tool, or a chain of refs that loops, raises at construction
+naming the ref:
+
+```python
+SequentialAgent([Agent(name="extract", output_schema="agent:ghost")])
+# ValueError: unknown contract ref 'agent:ghost': ...
+```
+
+Refs are scoped to the composition that declares them. A leaf compiled on its
+own — or under `ParallelAgent` / `RouterAgent`, which do not resolve refs —
+fails at compile with an error naming the unresolved ref.
+
 ### Contract checks at construction
 
 When two adjacent steps both declare contracts and the producer publishes the
@@ -169,7 +207,11 @@ SequentialAgent([
 A step that declares no contract is unchecked, so existing untyped chains
 behave exactly as before. When the slots differ, the consumer's typed input
 arrives from the caller's data part or an earlier step, so no direct contract
-is checked either.
+is checked either. That is deliberate, not a gap: adjacent typed steps with
+different keys exchange no data across that edge, so comparing their schemas
+would flag compositions where the consumer legitimately reads an earlier
+step's slot or the caller's data part. The checked edges are the ones that
+carry data.
 
 A step may instead be a `{ContractType: agent}` mapping, which routes by
 output contract type instead of agent name: the mapping resolves at
@@ -191,6 +233,29 @@ The same contract can be declared on a named remote leaf: an attached data part
 is validated directly before `output_key` is written. See
 [structured step payloads](../multi-agent/a2a.md#structured-step-payloads) for
 the A2A and Responses transport formats.
+
+### Own findings only
+
+A step's output carries only its own findings. The framework forwards earlier
+outputs — sequential steps see them in the shared conversation and keyed
+state, and handoff receivers get earlier hop outputs explicitly — so a step
+that copies an upstream output into its own duplicates data that can drift
+from the source. `apx_agent._contracts.nested_upstream_outputs(output,
+keyed_state)` returns the keyed slots whose output the step's output nests a
+copy of, at any depth; call it from an output guardrail or a callback to flag
+the copy.
+
+### Grounded figures
+
+Set `grounded=True` on a leaf to append one instruction to its system
+message: quote only figures present in its input, and never invent or
+estimate a figure. It is off by default and pairs well with typed contracts —
+a producer that must forward the numbers it was given, unembellished.
+Grounding text reaches leaves that run through the compiled runtime — an
+`output_schema`, a `{key}` template, or a step policy (`timeout_s`,
+escalation) routes a leaf there, and every member of a compiled composite
+(typed sequences, `HandoffAgent`) is compiled. Leaves that declare no
+contracts and run directly are unchanged.
 
 ### Timeouts and opt-in escalation
 
@@ -425,6 +490,107 @@ Identity propagation is scoped per hop: the calling user's OBO identity is for
 the peer's tool and governed data access. The peer's model calls use the peer
 application's service principal, not the caller's OBO token (#633). See [A2A
 authentication](../multi-agent/a2a.md#app-to-app-authentication).
+
+## Declarative composition registry
+
+The graph above is declared in Python. A composition registry declares the
+same `LlmAgent` / `SequentialAgent` / `HandoffAgent` graph as JSON or YAML
+data, so adding an agent is a registry entry plus a prompt — no Python agent
+classes. One builder, `build_from_registry`, turns the registry into the
+agents by calling the same constructors, with the same contract checks.
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "classify": {
+      "prompt_file": "prompts/classify.md",
+      "description": "Classifies an incoming support ticket.",
+      "output": {"type": "object", "properties": {"category": {"type": "string"}}, "required": ["category"]},
+      "output_key": "triage"
+    },
+    "draft": {
+      "prompt": "You draft replies from the classification in {triage}.",
+      "input": {"type": "object", "properties": {"category": {"type": "string"}}, "required": ["category"]},
+      "input_key": "triage"
+    },
+    "pipeline": {"sequence": ["classify", "draft"]},
+    "support_team": {"handoff": {"start": "classify", "members": ["classify", "draft"]}}
+  }
+}
+```
+
+```python
+from apx_agent import build_from_registry, create_app
+
+agents = build_from_registry("registry.json")  # prompt_file resolves beside the file
+app = create_app(agents["pipeline"])
+```
+
+Each entry is one of three shapes:
+
+- an **agent leaf**: `prompt` (inline text) or `prompt_file` (a UTF-8 file,
+  resolved against the registry's directory), plus optional `description`,
+  `tools`, `input`/`input_key` and `output`/`output_key`. `input` and
+  `input_key` come as a pair; `output_key` also works alone (a plain-text
+  output published to that state slot).
+- a **sequence**: `{"sequence": [ids]}` — a `SequentialAgent` over the ids.
+- a **handoff**: `{"handoff": {"start": id, "members": [ids]}}` — a
+  `HandoffAgent` whose members are agent entries (`HandoffAgent` takes
+  `LlmAgent` members; sequences may nest other compositions, including a
+  handoff, the way the Python classes allow).
+
+Contracts are inline JSON Schema (`type`/`properties`/`required`/`items`/
+`enum`/`description`) compiled to Pydantic models, so `input`/`output` reach
+`input_schema`/`output_schema` and the construction-time contract checks
+above apply unchanged: a sequence edge is checked when the producer's
+`output_key` matches the consumer's `input_key`, and every handoff edge is
+checked. Two entries declaring the same schema share one generated model.
+
+Validation fails closed and every error names the entry and field: unknown
+fields, unknown ids, duplicate ids (also at JSON/YAML parse), duplicate
+members, cycles, a handoff `start` outside its members, a composition as a
+handoff member, and ids that don't match the workflow spec's step-id
+pattern. A checked-in JSON Schema for the format lives at
+`python/src/apx_agent/schemas/composition_registry_v1.schema.json`; the
+one-of-three entry shape and the cross-entry checks are enforced by
+`parse_composition_registry`, which the schema alone cannot express.
+
+### Tools in a registry
+
+Entries name tool ids in `tools`. A caller-supplied mapping of id to callable
+(`build_from_registry(registry, tools={...})`) wins, so local `@tool`
+functions need no declaration. Otherwise the id must be declared in the
+registry's `tools` map, which reuses the workflow spec's tool vocabulary
+(`ToolSpec` from `_workflow_spec.py`, shared — not copied):
+
+| `kind` | Locator | Built as |
+|---|---|---|
+| `python` | `entrypoint: "module:function"` | imported at build time |
+| `uc_function` | `name: "catalog.schema.function"` | `uc_function_tool(name)` |
+| `genie_space` | `space_id` | `genie_tool(space_id)` |
+| `mcp_service` | `name: "catalog.schema.service"`, optional `tools` allowlist | `unity_gateway_mcp(name, tools=...)` |
+
+All four build offline; the workspace client is injected per call, except an
+`mcp_service` without a `tools` allowlist, which discovers the service's
+tools with one live call. An unknown tool id fails the build with an error
+naming the entry and the tool.
+
+### Relation to the workflow spec
+
+The two declarations share the tool vocabulary and the JSON-Schema node
+model, and solve different problems. The workflow spec
+(`docs/design/workflow-spec.md`) describes a governed workflow — steps,
+dependencies, gates, policies, identity — and its compiler lowers it to a
+managed saved-workflow plan, reporting fields the platform cannot represent.
+The composition registry declares the local runtime graph — prompts,
+contracts, sequence and handoff composition — and `build_from_registry`
+builds the actual agents this process serves. A workflow spec's step `agent`
+names a registered agent to run; a registry is one way to declare and build
+that agent's composition.
+
+See `python/examples/composition-registry/` for a runnable two-agent app
+whose only Python is the loader call above.
 
 ## Choosing a control edge
 

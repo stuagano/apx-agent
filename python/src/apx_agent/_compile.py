@@ -671,6 +671,16 @@ def _compile_llm_agent(
 
     from ._callbacks import build_callback_handler
 
+    unresolved = agent._output_schema_ref if agent._output_schema_ref is not None else agent._input_schema_ref
+    if unresolved is not None:
+        # Composite constructors resolve refs against sibling steps; one left
+        # here was declared outside any composition that can resolve it.
+        raise ValueError(
+            f"unresolved contract ref {unresolved!r} on {agent._name!r}: declare the "
+            "referenced agent or tool as a sibling step of the same SequentialAgent "
+            "or HandoffAgent"
+        )
+
     author_fns = list(agent._tool_fns)
     tools = [
         ctx.fixture_replay.tool(fn, ctx.step_path) if ctx.fixture_replay is not None
@@ -739,7 +749,7 @@ def _compile_llm_agent(
     create_kwargs: dict[str, Any] = {
         "model": llm,
         "tools": tools,
-        "system_prompt": (agent._instructions or None) if bake_prompt else None,
+        "system_prompt": (_instructions_with_grounding(agent) or None) if bake_prompt else None,
         "middleware": middleware,
     }
     # The keyed ``state`` channel is needed by state tools, session_budget
@@ -1053,7 +1063,7 @@ def _branch_leaf_instructions(sub: BaseAgent) -> str:
     here would duplicate them).
     """
     if isinstance(sub, LlmAgent) and not _has_template(sub) and sub._output_schema is None:
-        return sub._instructions
+        return _instructions_with_grounding(sub)
     return ""
 
 
@@ -1287,6 +1297,25 @@ def _transfer_context_arg(messages: list[Any], target_name: str) -> str:
     return ""
 
 
+def _recover_stray_json(text: str) -> str | None:
+    """The single JSON value in ``text`` when strict parsing fails only on a
+    Markdown code fence or one stray trailing brace (#1466); None otherwise.
+    Everything else is returned unrepaired so strict validation still fails."""
+    body = text.strip()
+    if body.startswith("```"):
+        newline = body.find("\n")
+        if newline == -1 or not body.endswith("```"):
+            return None
+        body = body[newline + 1:-3].strip()
+    try:
+        _, end = json.JSONDecoder().raw_decode(body)
+    except ValueError:
+        return None
+    if body[end:].strip() not in ("", "}"):
+        return None
+    return body[:end]
+
+
 def _validated_member_output(agent: LlmAgent, new_messages: list[Any]) -> Any:
     """Validate a handoff member's output against its output contract (#1451).
 
@@ -1304,8 +1333,10 @@ def _validated_member_output(agent: LlmAgent, new_messages: list[Any]) -> Any:
     )
     if last_content is None:
         raise OutputValidationError(agent._name, agent._output_key, [{"loc": (), "type": "missing_final_answer"}])
+    raw = _ai_message_text(last_content)
+    text = _recover_stray_json(raw) or raw
     try:
-        validated = agent._output_schema.model_validate_json(_ai_message_text(last_content), strict=True)
+        validated = agent._output_schema.model_validate_json(text, strict=True)
     except ValidationError as exc:
         raise OutputValidationError(
             agent._name, agent._output_key,
@@ -1550,6 +1581,12 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
     max_handoffs = agent._max_handoffs
     start_name = agent._start
     prefix = HandoffAgent.TRANSFER_PREFIX
+    allowed = agent._handoffs  # {name: frozenset(targets)} | None (#1452)
+
+    def _transfer_allowed(source: str, target: str) -> bool:
+        # Without an allowlist every member may transfer to every other
+        # member; with one, only the listed targets (#1452).
+        return allowed is None or target in allowed.get(source, frozenset())
 
     class HandoffState(TypedDict):
         messages: Annotated[list, add_messages]
@@ -1557,15 +1594,23 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
         handoffs: int
         next_hop: str
         inbox_len: int
+        entry: str
 
-    def _hop_target(last_call: str | None) -> str:
+    def _first(state: dict) -> str:
+        # The member this turn started at: the route hook's pick (#1452),
+        # else the configured start. `__entry__` rewrites it per invocation,
+        # so a durable thread's next turn re-decides.
+        return state.get("entry") or start_name
+
+    def _hop_target(last_call: str | None, source: str) -> str:
         """The member a fresh transfer call names, or "" when the member that
         just ran did not transfer (#1453). Computed from that member's own new
         messages only, so an earlier, already-consumed transfer cannot re-route
-        the receiver."""
+        the receiver. A transfer to a member that isn't allowed from here does
+        not route (#1452)."""
         if last_call and last_call.startswith(prefix):
             target = last_call[len(prefix):]
-            if target in names:
+            if target in names and _transfer_allowed(source, target):
                 return target
         return ""
 
@@ -1580,9 +1625,10 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
 
     def _hop_path(state: dict, current_name: str, record: dict[str, Any]) -> list[dict[str, Any]]:
         prior = (state.get("state") or {}).get(HANDOFF_PATH_KEY) or []
-        # The start member opens each invocation, so its record resets the path
-        # (keyed state can survive across turns of a durable session).
-        return [record] if current_name == start_name else [*prior, record]
+        # The first member of the turn opens each invocation, so its record
+        # resets the path (keyed state can survive across turns of a durable
+        # session).
+        return [record] if current_name == _first(state) else [*prior, record]
 
     def _build_node(current_name: str) -> Any:
         inner = agents[current_name]
@@ -1601,13 +1647,13 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                 out_messages = update.get("messages", [])
                 result: dict[str, Any] = {
                     "messages": out_messages,
-                    "next_hop": _hop_target(_last_ai_tool_call_name(out_messages)),
+                    "next_hop": _hop_target(_last_ai_tool_call_name(out_messages), current_name),
                     "state": {
                         **(update.get("state") or {}),
                         HANDOFF_PATH_KEY: _hop_path(state, current_name, {"agent": current_name}),
                     },
                 }
-                if current_name == start_name:
+                if current_name == _first(state):
                     result["inbox_len"] = len(state["messages"])
                 return result
 
@@ -1625,7 +1671,7 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                 return_direct=agent._transfer_ends_turn,
             )
             for other in names
-            if other != current_name
+            if other != current_name and _transfer_allowed(current_name, other)
         ]
         # Compile each sub-agent through the governed path so its middleware,
         # callbacks, state_schema, and generation config survive the handoff
@@ -1642,11 +1688,12 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
         # are returned so the synthetic handoff input doesn't leak into outer
         # state (which would surface as a 'user' role in the final
         # ResponsesAgent output items, failing pydantic validation downstream).
-        # The start agent's conversation tail is already user — no scrub.
+        # The first member's conversation tail is already user — no scrub.
         def _member_node(state: dict) -> dict[str, Any]:
+            first = current_name == _first(state)
             keyed = dict(state.get("state") or {})
             records: list[dict[str, Any]] = keyed.get(HANDOFF_PATH_KEY) or []
-            if current_name == start_name:
+            if first:
                 scrubbed = list(state["messages"])
             else:
                 sender = records[-1]["agent"] if records else "unknown"
@@ -1657,7 +1704,7 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                     and records[-1].get("output") is not None
                 ):
                     _validate_received_input(inner, records[-1]["output"])
-                # The start member recorded how long the conversation was when
+                # The first member recorded how long the conversation was when
                 # this handoff began; that prefix carries earlier sequence
                 # steps' outputs to a transferred-to member (#1453).
                 inbox_len = state.get("inbox_len") or 0
@@ -1672,11 +1719,11 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
                     keyed=keyed if contracted else None,
                     inbox=inbox,
                 )
-            # The start member always saw the keyed state channel (it was the
+            # The first member always saw the keyed state channel (it was the
             # raw react runnable); contracted members get it too so their tools
             # read what earlier steps published. Tool writes ride back out.
             invoke_input: dict[str, Any] = {"messages": scrubbed}
-            if current_name == start_name or contracted:
+            if first or contracted:
                 invoke_input["state"] = keyed
             inner_result = react.invoke(invoke_input)
             inner_messages = inner_result.get("messages", []) if isinstance(
@@ -1686,22 +1733,22 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
             record: dict[str, Any] = {"agent": current_name}
             if inner._output_schema is not None:
                 record["output"] = _validated_member_output(inner, new_only)
-            # Start-member tool writes always reached the outer keyed state (it
+            # First-member tool writes always reached the outer keyed state (it
             # was the raw react runnable); contracted members get the same so
             # their tools share state with earlier steps. Uncontracted members
             # keep the previous drop-on-the-floor behavior.
             merged: dict[str, Any] = (
                 dict(inner_result.get("state") or {})
-                if current_name == start_name or contracted
+                if first or contracted
                 else {}
             )
             merged[HANDOFF_PATH_KEY] = _hop_path(state, current_name, record)
             update: dict[str, Any] = {
                 "messages": new_only,
                 "state": merged,
-                "next_hop": _hop_target(_last_ai_tool_call_name(new_only)),
+                "next_hop": _hop_target(_last_ai_tool_call_name(new_only), current_name),
             }
-            if current_name == start_name:
+            if first:
                 # The conversation this handoff started with; later members
                 # replay it so earlier sequence steps' outputs survive (#1453).
                 update["inbox_len"] = len(state["messages"])
@@ -1720,12 +1767,38 @@ def _compile_handoff_agent(agent: HandoffAgent, ctx: CompileContext) -> Any:
         # consumed transfer and re-run the receiver until max_handoffs.
         return state.get("next_hop") or END
 
+    route_hook = agent._route  # (#1452)
+
+    def _entry_member(state: dict) -> str:
+        """The member this turn starts at: the hook's pick, else ``start``."""
+        if route_hook is None:
+            return start_name
+        picked = route_hook(list(state["messages"]), ctx.request)
+        # Anything that is not a member name — including None — starts at start.
+        return picked if picked in agents else start_name
+
     graph = StateGraph(HandoffState)
     graph.add_node("__check__", _check_handoff)  # type: ignore[arg-type]  # langgraph StateNode generic can't infer state->dict nodes
     for name in names:
         graph.add_node(name, _build_node(name))  # type: ignore[arg-type]  # langgraph StateNode generic can't infer state->dict nodes
         graph.add_edge(name, "__check__")
-    graph.add_edge(START, start_name)
+    if route_hook is not None:
+
+        def _entry_node(state: dict) -> dict[str, Any]:
+            return {"entry": _entry_member(state)}
+
+        # The hook picks the first member per turn without a model call
+        # (#1452); `entry` drives the first-member mechanics in the member
+        # nodes and is rewritten on every invocation.
+        graph.add_node("__entry__", _entry_node)  # type: ignore[arg-type]  # langgraph StateNode generic can't infer state->dict nodes
+        graph.add_edge(START, "__entry__")
+        graph.add_conditional_edges(
+            "__entry__",
+            lambda state: state["entry"],
+            {n: n for n in names},
+        )
+    else:
+        graph.add_edge(START, start_name)
     graph.add_conditional_edges(
         "__check__",
         _route,
@@ -1849,6 +1922,16 @@ def _render_template(template: str, keyed: dict[str, Any]) -> str:
     )
 
 
+_GROUNDED_INSTRUCTION = "Quote only figures present in your input; never invent or estimate a figure."
+
+
+def _instructions_with_grounding(agent: LlmAgent) -> str:
+    """``grounded=True`` appends the quote-only-input-figures rule (#1466)."""
+    if not agent._grounded:
+        return agent._instructions
+    return f"{agent._instructions}\n{_GROUNDED_INSTRUCTION}".strip()
+
+
 def _agent_has_state_tool(agent: LlmAgent) -> bool:
     """True if any tool fn declares a Dependencies.State parameter."""
     return any(_state_param_name(fn) is not None for fn in agent._tool_fns)
@@ -1915,7 +1998,7 @@ def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalat
         # render the instructions from state and inject them as a SystemMessage
         # (internal to this call — not added to the conversation).
         if templated or agent._output_schema is not None:
-            rendered = _render_template(agent._instructions, keyed)
+            rendered = _render_template(_instructions_with_grounding(agent), keyed)
             if agent._output_schema is not None:
                 rendered += (
                     "\nReturn your final answer as JSON matching this schema. "
@@ -2010,7 +2093,10 @@ def _wrap_agent_node(agent: LlmAgent, runnable: Any, *, templated: bool, escalat
                         json.dumps(parts[0]["data"], ensure_ascii=False, allow_nan=False), strict=True,
                     )
                 else:
-                    validated = await agent._call_hook(agent._output_schema.model_validate_json, text, strict=True)
+                    validated = await agent._call_hook(
+                        agent._output_schema.model_validate_json,
+                        _recover_stray_json(text) or text, strict=True,
+                    )
                 if native and agent._output_schema.model_json_schema().get("type") == "object":
                     payload = parts[0]["data"] if parts else json.loads(text)
                     supplied = parts[0] if parts else None
@@ -2454,6 +2540,7 @@ def compile_to_langgraph(
     model: str,
     headers: Any | None = None,
     checkpointer: Any | None = None,
+    request: Any | None = None,
     platform_tools: dict[str, list[Any]] | None = None,
     tenant: "TenantSqlSession | None" = None,
     steering: Any | None = None,
@@ -2477,6 +2564,9 @@ def compile_to_langgraph(
             ``"databricks-claude-sonnet-4-6"``).
         headers: Optional ``DatabricksAppsHeaders``, surfaced to tools that
             declare ``Dependencies.Headers``.
+        request: The request this compile serves, surfaced to a
+            ``HandoffAgent``'s ``route`` hook (#1452). Compile is per request
+            on the paths that pass one, so the closure never crosses turns.
         platform_tools: Materialized agent.toml tools by id, bound to every
             leaf that references them with ``platform_tools(...)``.
         tenant: The request's resolved tenant (the claim path), which
@@ -2549,6 +2639,7 @@ def compile_to_langgraph(
         model=model,
         headers=headers,
         checkpointer=checkpointer,
+        request=request,
         remote_leaf_bindings=getattr(agent, "_apx_remote_leaf_bindings", {}),
         platform_tools=None if platform_tools is None else dict(platform_tools),
         tenant_mode=tenant_cfg is not None,

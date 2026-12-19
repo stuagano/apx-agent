@@ -15,12 +15,16 @@ from ._a2a_models import data_parts
 NATIVE_ARTIFACTS_KEY = "apx_native_artifacts"
 
 
-def validate_input_declaration(schema: type[BaseModel] | None, key: str | None) -> None:
+def validate_input_declaration(schema: type[BaseModel] | str | None, key: str | None) -> None:
     if schema is None and key is None:
         return
-    if (not isinstance(schema, type) or not issubclass(schema, BaseModel)
-            or schema.model_config.get("extra") != "forbid" or schema.model_json_schema().get("type") != "object"):
-        raise ValueError("input_schema requires an object BaseModel with extra='forbid'")
+    # A str is a contract ref (agent:<id> / tool:<id>); its shape is checked
+    # when the composite resolves it (#1466).
+    if (not isinstance(schema, str)
+            and (not isinstance(schema, type) or not issubclass(schema, BaseModel)
+                 or schema.model_config.get("extra") != "forbid"
+                 or schema.model_json_schema().get("type") != "object")):
+        raise ValueError("input_schema requires an object BaseModel with extra='forbid' or a contract ref")
     if (not isinstance(key, str) or re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,63}", key) is None
             or key in {NATIVE_ARTIFACTS_KEY, "messages", "state", "auth", "session_id", "invocation_id", "principal", "headers", "session_tokens", "session_usd"}):
         raise ValueError("input_key must be a non-reserved domain state slot")

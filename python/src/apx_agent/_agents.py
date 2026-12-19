@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from typing_extensions import TypedDict, Unpack
 
-from ._contracts import check_contract_edge, resolve_contract_switches
+from ._contracts import check_contract_edge, resolve_contract_refs, resolve_contract_switches
 from ._models import (
     AfterAgentCallback,
     AfterModelHook,
@@ -443,8 +443,8 @@ class LlmAgent(BaseAgent):
         output_key: str | None = None,
         session_budget: dict[str, int | float] | None = None,
         tool_loading: str = "eager",
-        output_schema: type[BaseModel] | None = None,
-        input_schema: type[BaseModel] | None = None,
+        output_schema: type[BaseModel] | str | None = None,
+        input_schema: type[BaseModel] | str | None = None,
         input_key: str | None = None,
         input_preparation: Callable[[dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]] | None = None,
         output_tool: str | None = None,
@@ -454,6 +454,7 @@ class LlmAgent(BaseAgent):
         output_replies_path: tuple[str, ...] | None = None,
         output_table_path: tuple[str, ...] | None = None,
         output_slots_path: tuple[str, ...] | None = None,
+        grounded: bool = False,
         **settings: Unpack[AgentSettings],
     ) -> None:
         # tools is optional (#449): an orchestrator whose only capabilities are
@@ -480,13 +481,16 @@ class LlmAgent(BaseAgent):
         # G3: when set, the agent's final text is written to the shared state
         # channel under this key (readable by later steps via {key} templating).
         self._output_key = output_key
-        if output_schema is not None and (
+        # A str output_schema is a contract ref (agent:<id> / tool:<id>),
+        # resolved against sibling steps at composite construction (#1466).
+        self._output_schema_ref: str | None = output_schema if isinstance(output_schema, str) else None
+        if self._output_schema_ref is None and output_schema is not None and (
             not isinstance(output_schema, type)
             or not issubclass(output_schema, BaseModel)
             or output_schema is BaseModel
         ):
-            raise TypeError("output_schema must be a Pydantic BaseModel subclass")
-        self._output_schema = output_schema
+            raise TypeError("output_schema must be a Pydantic BaseModel subclass or a contract ref 'agent:<id>'/'tool:<id>'")
+        self._output_schema = None if isinstance(output_schema, str) else output_schema
         from ._native_input import NATIVE_ARTIFACTS_KEY, validate_input_declaration
 
         validate_input_declaration(input_schema, input_key)
@@ -514,8 +518,11 @@ class LlmAgent(BaseAgent):
         for label, path in decorations:
             if path is not None and output_message_path is None:
                 raise ValueError(f"{label} requires output_message_path")
-        self._input_schema = input_schema
+        self._input_schema_ref: str | None = input_schema if isinstance(input_schema, str) else None
+        self._input_schema = None if isinstance(input_schema, str) else input_schema
         self._input_key = input_key
+        # grounded=True appends quote-only-input-figures to the system message (#1466).
+        self._grounded = grounded
         self._input_preparation = input_preparation
         self._output_tool = output_tool
         self._output_status_path = output_status_path
@@ -1090,7 +1097,9 @@ class SequentialAgent(BaseAgent):
         self._set_settings(settings)
         if not agents:
             raise ValueError("SequentialAgent requires at least one agent")
-        self._agents = resolve_contract_switches(list(agents))
+        steps = list(agents)
+        resolve_contract_refs(steps)
+        self._agents = resolve_contract_switches(steps)
         for i in range(len(self._agents) - 1):
             producer, consumer = self._agents[i], self._agents[i + 1]
             check_contract_edge(
@@ -1459,10 +1468,13 @@ class HandoffAgent(BaseAgent):
         start: str | None = None,
         max_handoffs: int = 5,
         transfer_ends_turn: bool = True,
+        handoffs: dict[str, list[str]] | None = None,
+        route: Callable[[list[Any], Any], str | None] | None = None,
         **settings: Unpack[CompositeSettings],
     ) -> None:
         self._set_settings(settings)
         agents_dict = _normalize_handoff_agents(agents)
+        resolve_contract_refs(list(agents_dict.values()))
         if start is None:
             start = next(iter(agents_dict))
         if start not in agents_dict:
@@ -1474,13 +1486,42 @@ class HandoffAgent(BaseAgent):
         # return_direct so a member's loop stops right after it transfers
         # (#1449); False keeps the legacy plain-tool-call behavior.
         self._transfer_ends_turn = transfer_ends_turn
-        # Every member can transfer to every other member; check each edge.
+        # Per-member transfer allowlist (#1452): None lets every member
+        # transfer to every other member; a dict restricts each member to its
+        # listed targets (a member missing from the dict gets none).
+        if handoffs is None:
+            self._handoffs: dict[str, frozenset[str]] | None = None
+        else:
+            for source_name, targets in handoffs.items():
+                if source_name not in agents_dict:
+                    raise ValueError(
+                        f"HandoffAgent handoffs key '{source_name}' is not a member of the agents dict"
+                    )
+                for target_name in targets:
+                    if target_name not in agents_dict:
+                        raise ValueError(
+                            f"HandoffAgent handoffs['{source_name}'] target '{target_name}' "
+                            "is not a member of the agents dict"
+                        )
+                    if target_name == source_name:
+                        raise ValueError(
+                            f"HandoffAgent handoffs['{source_name}'] cannot include the member itself"
+                        )
+            self._handoffs = {name: frozenset(handoffs.get(name, ())) for name in agents_dict}
+        # Direct-routing hook (#1452): picks the first member of a turn without
+        # a model call; None (or an unknown name) starts at `start`.
+        self._route = route
+        # Member contracts are checked along the transfers that can happen:
+        # every edge without an allowlist, allowed edges only with one.
         for source_name, source in agents_dict.items():
             for target_name, target in agents_dict.items():
-                if source_name != target_name:
+                if source_name != target_name and (
+                    self._handoffs is None or target_name in self._handoffs[source_name]
+                ):
                     check_contract_edge(source_name, source, target_name, target, check_keys=False)
 
     def _transfer_tools_for(self, current_name: str) -> list[AgentTool]:
+        allowed = None if self._handoffs is None else self._handoffs[current_name]
         return [
             AgentTool(
                 name=f"{self.TRANSFER_PREFIX}{name}",
@@ -1497,7 +1538,7 @@ class HandoffAgent(BaseAgent):
                 },
             )
             for name, sub in self._agents.items()
-            if name != current_name
+            if name != current_name and (allowed is None or name in allowed)
         ]
 
     def get_tool_routers(self) -> list[APIRouter]:

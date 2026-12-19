@@ -355,3 +355,145 @@ def test_enriched_handoff_input_helper() -> None:
 
     plain = _build_subagent_input_messages(messages, "analyst", "writer")
     assert plain[-1].content == "[Routed from analyst to writer] Please help with the request above."
+
+
+# ---------------------------------------------------------------------------
+# Contract refs (#1466)
+# ---------------------------------------------------------------------------
+
+
+def test_agent_ref_adopts_the_referenced_output_contract() -> None:
+    pipeline = SequentialAgent([
+        Agent(name="extract", output_schema=Finding, output_key="finding"),
+        Agent(name="review", input_schema="agent:extract", input_key="finding"),
+    ])
+    assert pipeline._agents[1]._input_schema is Finding
+
+
+def test_tool_ref_adopts_the_tool_input_model() -> None:
+    def load_records(record_id: int) -> str:
+        """Load one record."""
+        return "ok"
+
+    pipeline = SequentialAgent([
+        Agent(name="extract", tools=[load_records], output_schema="tool:load_records", output_key="record"),
+        Agent(name="review", input_schema="tool:load_records", input_key="record"),
+    ])
+    schema = pipeline._agents[0]._output_schema
+    assert schema is not None
+    assert schema.model_validate({"record_id": 42}).record_id == 42
+    assert pipeline._agents[1]._input_schema is schema
+
+
+def test_handoff_ref_resolves() -> None:
+    handoff = HandoffAgent(agents={
+        "analyst": Agent(name="analyst", output_schema=Finding),
+        "reviewer": Agent(name="reviewer", input_schema="agent:analyst", input_key="finding"),
+    })
+    assert handoff._agents["reviewer"]._input_schema is Finding
+
+
+def test_unknown_contract_ref_names_the_ref() -> None:
+    with pytest.raises(ValueError, match="'agent:ghost'"):
+        SequentialAgent([Agent(name="extract", output_schema="agent:ghost", output_key="finding")])
+
+
+def test_circular_contract_ref_names_the_ref() -> None:
+    extract = Agent(name="extract", output_schema="agent:review")
+    review = Agent(name="review", output_schema="agent:extract")
+    with pytest.raises(ValueError, match="circular contract ref 'agent:review'"):
+        SequentialAgent([extract, review])
+
+
+def test_unresolved_ref_fails_at_compile() -> None:
+    agent = Agent(name="lone", output_schema="agent:nowhere")
+    with pytest.raises(ValueError, match="'agent:nowhere'"):
+        compile_to_langgraph(agent, ws=None, model="fake")
+
+
+@pytest.mark.asyncio
+async def test_ref_declared_pipeline_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    _model(monkeypatch, [AIMessage(content=json.dumps(FINDING)), AIMessage(content="reviewed")])
+    pipeline = SequentialAgent([
+        Agent(name="extract", output_schema=Finding, output_key="finding"),
+        Agent(name="review", input_schema="agent:extract", input_key="finding"),
+    ])
+    graph = compile_to_langgraph(pipeline, ws=None, model="fake")
+    result = await graph.ainvoke({"messages": [HumanMessage(content="find")]})
+    assert result["messages"][-1].content == "reviewed"
+    assert result["state"]["finding"] == FINDING
+
+
+# ---------------------------------------------------------------------------
+# Tolerant typed-output parsing (#1466)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_trailing_extra_brace_recovered(monkeypatch: pytest.MonkeyPatch) -> None:
+    _model(monkeypatch, [AIMessage(content=json.dumps(FINDING) + "}")])
+    pipeline = SequentialAgent([Agent(name="extract", output_schema=Finding, output_key="finding")])
+    graph = compile_to_langgraph(pipeline, ws=None, model="fake")
+    result = await graph.ainvoke({"messages": [HumanMessage(content="find")]})
+    assert result["state"]["finding"] == FINDING
+
+
+@pytest.mark.asyncio
+async def test_markdown_fence_recovered(monkeypatch: pytest.MonkeyPatch) -> None:
+    _model(monkeypatch, [AIMessage(content=f"```json\n{json.dumps(FINDING)}\n```")])
+    pipeline = SequentialAgent([Agent(name="extract", output_schema=Finding, output_key="finding")])
+    graph = compile_to_langgraph(pipeline, ws=None, model="fake")
+    result = await graph.ainvoke({"messages": [HumanMessage(content="find")]})
+    assert result["state"]["finding"] == FINDING
+
+
+@pytest.mark.asyncio
+async def test_other_invalid_json_still_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    _model(monkeypatch, [AIMessage(content='{"record_id": 42, "evidence": ["record 42"],}')])
+    pipeline = SequentialAgent([Agent(name="extract", output_schema=Finding, output_key="finding")])
+    graph = compile_to_langgraph(pipeline, ws=None, model="fake")
+    with pytest.raises(OutputValidationError):
+        await graph.ainvoke({"messages": [HumanMessage(content="find")]})
+
+
+# ---------------------------------------------------------------------------
+# Grounded figures (#1466)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_grounded_instruction_injected(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _model(monkeypatch, [AIMessage(content=json.dumps(FINDING))])
+    pipeline = SequentialAgent([
+        Agent(name="extract", instructions="Extract.", output_schema=Finding, output_key="finding", grounded=True),
+    ])
+    graph = compile_to_langgraph(pipeline, ws=None, model="fake")
+    await graph.ainvoke({"messages": [HumanMessage(content="find")]})
+    prompt = "\n".join(str(m.content) for m in model.seen[0])
+    assert "Quote only figures present in your input" in prompt
+
+
+@pytest.mark.asyncio
+async def test_grounding_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _model(monkeypatch, [AIMessage(content=json.dumps(FINDING))])
+    pipeline = SequentialAgent([
+        Agent(name="extract", instructions="Extract.", output_schema=Finding, output_key="finding"),
+    ])
+    graph = compile_to_langgraph(pipeline, ws=None, model="fake")
+    await graph.ainvoke({"messages": [HumanMessage(content="find")]})
+    prompt = "\n".join(str(m.content) for m in model.seen[0])
+    assert "Quote only figures" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# Own-findings check helper (#1466)
+# ---------------------------------------------------------------------------
+
+
+def test_nested_upstream_outputs_flags_copies() -> None:
+    from apx_agent._contracts import nested_upstream_outputs
+
+    upstream = {"finding": dict(FINDING), "intake": {"case_id": 7}}
+    assert nested_upstream_outputs({"verdict": "sound"}, upstream) == []
+    assert nested_upstream_outputs({"verdict": "sound", "detail": {"record": dict(FINDING)}}, upstream) == ["finding"]
+    assert nested_upstream_outputs(dict(FINDING), upstream) == ["finding"]

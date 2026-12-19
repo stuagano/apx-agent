@@ -9,6 +9,7 @@ compiled runtime validates outputs before they are passed on.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Union, get_args, get_origin
 
 from pydantic import BaseModel
@@ -93,3 +94,75 @@ def resolve_contract_switches(agents: list[Any]) -> list[Any]:
             )
         resolved.append(step[match])
     return resolved
+
+
+def resolve_contract_refs(steps: list[Any]) -> None:
+    """Replace ``agent:<id>`` / ``tool:<id>`` contract refs with the referenced
+    contract, in place, before the edge checks run (#1466).
+
+    ``agent:<id>`` names a sibling step's published output contract;
+    ``tool:<id>`` names a Python tool declared on a sibling step, whose
+    published contract is its input model. Refs resolve against the sibling
+    steps of the declaring composite only. Unknown and circular refs raise
+    ``ValueError`` naming the ref.
+    """
+    agents: dict[str, Any] = {}
+    tools: dict[str, type[BaseModel]] = {}
+    for step in steps:
+        name = getattr(step, "_name", None)
+        if isinstance(name, str):
+            agents.setdefault(name, step)
+        for fn, _plain, _deps, input_model in getattr(step, "_analyzed", []) or []:
+            if isinstance(input_model, type) and issubclass(input_model, BaseModel):
+                tools.setdefault(fn.__name__, input_model)
+
+    def resolve(ref: str, visiting: frozenset[str]) -> type[BaseModel]:
+        if ref in visiting:
+            raise ValueError(f"circular contract ref {ref!r}")
+        kind, sep, ident = ref.partition(":")
+        target: Any = None
+        if sep and ident:
+            if kind == "agent":
+                step = agents.get(ident)
+                if step is not None:
+                    target = getattr(step, "_output_schema", None)
+                    if target is None:
+                        target = getattr(step, "_output_schema_ref", None)
+            elif kind == "tool":
+                target = tools.get(ident)
+        if isinstance(target, str):
+            return resolve(target, visiting | {ref})
+        if not (isinstance(target, type) and issubclass(target, BaseModel)):
+            raise ValueError(
+                f"unknown contract ref {ref!r}: no sibling agent publishes an output "
+                f"contract and no sibling tool declares an input model named {ident!r}"
+            )
+        return target
+
+    for step in steps:
+        for slot in ("_output_schema", "_input_schema"):
+            ref = getattr(step, f"{slot}_ref", None)
+            if isinstance(ref, str):
+                setattr(step, slot, resolve(ref, frozenset()))
+                setattr(step, f"{slot}_ref", None)
+
+
+def nested_upstream_outputs(output: Any, upstream: Mapping[str, Any]) -> list[str]:
+    """Keyed slots whose earlier output ``output`` nests a copy of (#1466).
+
+    A step's output carries only its own findings — the framework forwards
+    earlier outputs — so a nested copy duplicates data that can drift from it.
+    """
+    def copies(node: Any, target: dict[str, Any], depth: int) -> bool:
+        if depth > 8:
+            return False
+        if isinstance(node, dict):
+            return node == target or any(copies(child, target, depth + 1) for child in node.values())
+        if isinstance(node, list):
+            return any(copies(child, target, depth + 1) for child in node)
+        return False
+
+    return sorted(
+        key for key, value in upstream.items()
+        if isinstance(value, dict) and copies(output, value, 0)
+    )
