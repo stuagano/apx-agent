@@ -259,6 +259,51 @@ schema-failure packets. No automatic retry or repair is added.
 
 See the [implementation contract](../design/sequential-escalation.md).
 
+### A HandoffAgent stage in a fixed pipeline
+
+Mix fixed and model-routed stages by nesting a `HandoffAgent` as one step of a
+`SequentialAgent`. The sequence owns the order; inside the handoff stage the
+members' models choose the routing, as in a standalone
+[HandoffAgent](routing.md#handoffagent--peer-handoff-mid-conversation).
+
+```python
+from apx_agent import Agent, HandoffAgent, SequentialAgent
+
+pipeline = SequentialAgent([
+    Agent(name="intake", instructions="Summarize the incoming request."),
+    HandoffAgent(
+        agents={
+            "analyst": Agent(name="analyst", instructions="Analyze the request."),
+            "reviewer": Agent(name="reviewer", instructions="Review the analysis."),
+        },
+        start="analyst",
+    ),
+    Agent(name="writer", instructions="Write the final response."),
+])
+```
+
+The composition is dependable on both the direct `run()` path and the compiled
+runtime:
+
+- A member that receives a transfer also receives the outputs of the earlier
+  sequence steps — the conversation the handoff stage started with — not just
+  the original user query. Typed step outputs published to an `output_key`
+  arrive as keyed state as well (see
+  [contracts between members](routing.md#contracts-between-members)).
+- A transfer is consumed once: after control moves, the receiving member runs
+  once and its answer ends the handoff stage unless it transfers again. The
+  earlier transfer's tool call never re-runs a member up to `max_handoffs`.
+- The next sequence step receives the handoff stage's final answer once, with
+  no repeated member outputs mixed in.
+
+The reverse nesting is not supported: a `SequentialAgent` cannot be a
+`HandoffAgent` member, and compiling one fails with a `ValueError` naming the
+member (construction stays permissive because remote-leaf binding resolution
+builds such trees before compile). Choose the nesting by who owns the order: a
+plain `SequentialAgent` of `LlmAgent` steps when the whole path is fixed, a
+sequence with handoff stages when one stage routes between specialists, and a
+top-level `HandoffAgent` when the model owns the entire route.
+
 ## ParallelAgent
 
 Use parallel composition for independent work that can run concurrently.
