@@ -12518,13 +12518,20 @@ def publish_tools_cmd(
 
     Also registers each tool as a standalone entry in the org tools registry
     (``<workspace default catalog>.apx.agent_tools`` by default) so they are discoverable by any
-    agent without being tied to a specific agent deployment. A registry-write
+    agent without being tied to a specific agent deployment. That registry
+    write is deprecated (#1430) — the Tool Registry source of truth is the
+    published Unity Catalog objects themselves — and prints a deprecation
+    notice; set APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1 to restore the previous
+    silent behavior for one release. A registry-write
     failure is reported but still fails the command's exit code (like
     ``agents deploy``'s step ledger) — it never fails silently while still
     exiting 0.
     """
     from apx_agent import publish_tools_to_uc
-    from apx_agent._publish import publish_standalone_tools_to_registry
+    from apx_agent._publish import (
+        publish_standalone_tools_to_registry,
+        standalone_tools_registry_notice,
+    )
     from apx_agent._resources import _iter_tool_fns
     from apx_agent._tool import get_tool_metadata
 
@@ -12574,6 +12581,7 @@ def publish_tools_cmd(
                     registry_summary = {"table": tools_table, "count": n}
                     if not json_output:
                         click.echo(click.style(f"  ✓ Tools registry updated ({n} standalone tools → {tools_table})", fg="green"))
+                        click.echo(click.style(f"  ⚠ {standalone_tools_registry_notice()}", fg="yellow"))
                 except Exception as exc:
                     registry_error = str(exc)
                     if not json_output:

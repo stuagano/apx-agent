@@ -1219,6 +1219,35 @@ def _insert_tool_row(
         return 0
 
 
+STANDALONE_TOOLS_REGISTRY_ENV = "APX_ALLOW_STANDALONE_TOOLS_REGISTRY"
+"""Set to 1 to keep publishing standalone rows to ``agent_tools`` without the
+deprecation warning (#1430). The write path is frozen for one release; the Tool
+Registry source of truth is the Unity Catalog objects themselves."""
+
+
+def standalone_tools_registry_notice() -> str:
+    """The deprecation notice for standalone writes to the ``agent_tools`` table."""
+    return (
+        "Writing standalone tool rows to the agent_tools table is deprecated "
+        "(#1430): the Tool Registry source of truth is the Unity Catalog objects "
+        "themselves — UC functions, UC MCP services and Genie spaces reached "
+        "through Unity Gateway. Publish UC functions with 'apx-agent uc publish' "
+        "and list every governed kind with 'apx-agent tools list'; see "
+        "docs/design/tool-registry-source-of-truth.md for the migration. Existing "
+        "agent_tools rows stay readable. To keep publishing standalone rows for "
+        f"one more release, set {STANDALONE_TOOLS_REGISTRY_ENV}=1."
+    )
+
+
+def _warn_standalone_tools_registry() -> None:
+    import os  # noqa: PLC0415 — matches this module's lazy-import style
+    import warnings  # noqa: PLC0415
+
+    if os.environ.get(STANDALONE_TOOLS_REGISTRY_ENV):
+        return
+    warnings.warn(standalone_tools_registry_notice(), DeprecationWarning, stacklevel=3)
+
+
 def publish_standalone_tools_to_registry(
     *,
     tool_fns: list[Any],
@@ -1233,6 +1262,13 @@ def publish_standalone_tools_to_registry(
     live in Unity Catalog independently and shouldn't be tied to a single
     agent. Rows are written with ``agent_id = NULL``.
 
+    Deprecated (#1430): the Tool Registry source of truth is the Unity Catalog
+    objects themselves (UC functions, UC MCP services and Genie spaces through
+    Unity Gateway). This write emits a ``DeprecationWarning`` and is removed in
+    a future release; reads of ``agent_tools`` are unaffected. Set
+    ``APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1`` to restore the previous silent
+    behavior for one release.
+
     Args:
         tool_fns: List of tool callables decorated with ``@tool(uc=...)``.
         uc_names: Optional override map ``{function_name: uc_fqn}`` for cases
@@ -1244,6 +1280,7 @@ def publish_standalone_tools_to_registry(
     Returns:
         Number of tool rows written.
     """
+    _warn_standalone_tools_registry()
     import time
 
     from ._data_governance import apply_default_agent_tags

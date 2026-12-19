@@ -576,6 +576,70 @@ def test_publish_standalone_tools_to_registry_applies_default_tags() -> None:
     assert "'apx_agent_kind' = 'tools'" in ddl
 
 
+def test_publish_standalone_tools_to_registry_warns_deprecation() -> None:
+    # Issue #1430: standalone agent_tools writes are frozen behind a
+    # deprecation warning that names the Unity Catalog replacement.
+    import warnings
+
+    from apx_agent._publish import publish_standalone_tools_to_registry
+
+    def ping_tool(x: str) -> str:
+        """Ping."""
+        return x
+
+    calls: list[str] = []
+    with (
+        patch("apx_agent._sql.run_sql", side_effect=_capture_run_sql(calls)),
+        patch(
+            "apx_agent._data_governance.run_sql",
+            side_effect=_capture_run_sql([]),
+        ),
+        pytest.warns(DeprecationWarning, match="Unity Catalog"),
+    ):
+        publish_standalone_tools_to_registry(
+            tool_fns=[ping_tool],
+            ws=MagicMock(),
+            warehouse_id="wh", tools_table="main.apx.agent_tools"
+        )
+    # The write itself still happens this release — reads and writes keep
+    # working; only the notice is new.
+    assert any("INSERT INTO" in s for s in calls)
+
+
+def test_publish_standalone_tools_flag_restores_previous_behavior(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import warnings
+
+    from apx_agent._publish import (
+        STANDALONE_TOOLS_REGISTRY_ENV,
+        publish_standalone_tools_to_registry,
+    )
+
+    def ping_tool(x: str) -> str:
+        """Ping."""
+        return x
+
+    monkeypatch.setenv(STANDALONE_TOOLS_REGISTRY_ENV, "1")
+    calls: list[str] = []
+    with (
+        patch("apx_agent._sql.run_sql", side_effect=_capture_run_sql(calls)),
+        patch(
+            "apx_agent._data_governance.run_sql",
+            side_effect=_capture_run_sql([]),
+        ),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        publish_standalone_tools_to_registry(
+            tool_fns=[ping_tool],
+            ws=MagicMock(),
+            warehouse_id="wh", tools_table="main.apx.agent_tools"
+        )
+    assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+    assert any("INSERT INTO" in s for s in calls)
+
+
 def test_publish_to_registry_continues_when_tagging_fails() -> None:
     from apx_agent._publish import publish_to_registry
 

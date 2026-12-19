@@ -14,6 +14,15 @@ Each entry names the PR that made the change and, where one exists, the option
 that restores the earlier behavior. `docs/agents/routing.md` (The compiled
 handoff graph) describes the current graph and how wrappers should adapt.
 
+- **Standalone writes to `agent_tools` are deprecated (#1430).** The Tool
+  Registry source of truth is the Unity Catalog objects themselves (UC
+  functions, UC MCP services and Genie spaces through Unity Gateway), so
+  `publish_standalone_tools_to_registry` — the registry step of
+  `apx-agent uc publish` — now emits a `DeprecationWarning` (and the command
+  prints a notice) while still writing this release. Reads of `agent_tools`
+  are unchanged. Set `APX_ALLOW_STANDALONE_TOOLS_REGISTRY=1` to restore the
+  previous silent behavior for one release; see
+  `docs/design/tool-registry-source-of-truth.md` for the migration.
 - **Every handoff member runs through a member-node wrapper (#1460).** In the
   compiled graph, the start member's node used to be its compiled ReAct
   runnable directly; now every member, the start member included, is a private
