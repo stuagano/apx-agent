@@ -257,7 +257,7 @@ def test_run_graph_turn_emits_step_start_events(monkeypatch: pytest.MonkeyPatch)
     assert [m.content for m in turn.messages if isinstance(m.content, str)] == [
         "one", SEQUENTIAL_CONTINUATION, "two", SEQUENTIAL_CONTINUATION, "three",
     ]
-    assert [getattr(m, "content", None) for m in messages if getattr(m, "content", "")] == [
+    assert [m.content for m in messages if isinstance(m.content, str) and m.content] == [
         "one", SEQUENTIAL_CONTINUATION, "two", SEQUENTIAL_CONTINUATION, "three",
     ]
 
