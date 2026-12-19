@@ -59,9 +59,10 @@ def _make_fake_graph(final_text: str = "done") -> MagicMock:
     def _invoke(state: dict[str, Any]) -> dict[str, Any]:
         return {"messages": [*state["messages"], AIMessage(content=final_text)]}
 
-    def _stream(state: dict[str, Any], stream_mode: str = "updates"):
-        # Emit one "node update" with one new AI message.
-        yield {"reporter": {"messages": [AIMessage(content=final_text)]}}
+    def _stream(state: dict[str, Any], stream_mode: str = "updates", subgraphs: bool = False):
+        # Emit one "node update" with one new AI message. With subgraphs=True
+        # (#1450) the real graph yields (namespace, chunk) — mirror that here.
+        yield ((), {"reporter": {"messages": [AIMessage(content=final_text)]}})
 
     graph.invoke.side_effect = _invoke
     graph.stream.side_effect = _stream

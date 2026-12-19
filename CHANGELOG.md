@@ -30,6 +30,20 @@ All notable changes to apx-agent. Format loosely follows
   as platform gaps, and `docs/design/workflow-spec.md` documents how the Tool
   Registry (Unity Catalog through Unity Gateway) and the Agent Registry would
   resolve them at runtime. The expense-approval example declares one of each.
+- **Composite agents stream member tokens and tool events live (#1450).**
+  All four streaming paths — `run_graph_turn`, the ResponsesAgent handler, the
+  ChatAgent handler, and `LangGraphExecutor` — now stream with
+  `subgraphs=True`, so a `HandoffAgent` (or any nested composite) delivers
+  each member's tokens and tool events while the member is still running
+  instead of buffering them until the member finishes. Framework control-flow
+  messages (`transfer_to_*` / `finish_loop` calls and their `HANDOFF:` /
+  `LOOP_FINISHED` sentinel results) never surface as client-visible text, and
+  the outer graph's per-member completion replay is emitted once, not twice.
+  A single non-composite agent's streamed output is unchanged, as are approval
+  interrupts, budget accounting, final state, and `values` handling.
+  Contract-protected agents (typed output, step policy) keep the previous
+  streaming shape: their outer validating node rewrites the final message, so
+  raw unvalidated text must never stream.
 - **Input/output contracts between composed agents (#1451).** Agents in a
   `SequentialAgent` or `HandoffAgent` — handoff members included — can declare
   an input contract (`input_schema`/`input_key`) and an output contract

@@ -152,7 +152,8 @@ class TestRunViaCompile:
         # path is astream(stream_mode="updates").  Mock it to yield one final
         # AIMessage node update.
         async def _fake_astream(*args: Any, **kwargs: Any) -> Any:
-            yield {"agent": {"messages": [AIMessage(content="hello!")]}}
+            # With subgraphs=True (#1450) the executor unpacks (namespace, chunk).
+            yield ((), {"agent": {"messages": [AIMessage(content="hello!")]}})
 
         fake_graph = MagicMock()
         fake_graph.astream = _fake_astream
@@ -214,7 +215,7 @@ class TestRunViaCompile:
 
         async def _fake_astream(*args: Any, **kwargs: Any) -> Any:
             for chunk in chunks_to_yield:
-                yield chunk
+                yield ((), chunk)  # (namespace, chunk) — subgraphs=True (#1450)
 
         fake_graph = MagicMock()
         fake_graph.astream = _fake_astream
@@ -272,7 +273,7 @@ class TestStreamViaCompile:
 
         async def _fake_astream(*args: Any, **kwargs: Any) -> Any:
             for chunk in chunks_to_yield:
-                yield chunk
+                yield ((), chunk)  # (namespace, chunk) — subgraphs=True (#1450)
 
         fake_graph = MagicMock()
         fake_graph.astream = _fake_astream
@@ -308,7 +309,8 @@ class TestAgentRunIntegratesCompile:
         req = _fake_request()
 
         async def _fake_astream(*args: Any, **kwargs: Any) -> Any:
-            yield {"agent": {"messages": [AIMessage(content="answer")]}}
+            # With subgraphs=True (#1450) the executor unpacks (namespace, chunk).
+            yield ((), {"agent": {"messages": [AIMessage(content="answer")]}})
 
         fake_graph = MagicMock()
         fake_graph.astream = _fake_astream
