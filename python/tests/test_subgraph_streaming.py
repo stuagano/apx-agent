@@ -60,12 +60,13 @@ def _tc(name: str, args: dict[str, Any], call_id: str) -> dict[str, Any]:
     return {"name": name, "args": args, "id": call_id, "type": "tool_call"}
 
 
-# member a: real tool call, transfer, closing text. member b: five answers
-# (the routing check keeps re-reading a's transfer call until max_handoffs=5).
+# member a: real tool call, then a transfer — return_direct ends a's turn
+# right there (#1449), so there is no closing text to script. member b: five
+# answers (the routing check keeps re-reading a's transfer call until
+# max_handoffs=5).
 HANDOFF_SCRIPT = [
     AIMessage(content="", id="a1", tool_calls=[_tc("lookup", {"query": "x"}, "c1")]),
     AIMessage(content="", id="a2", tool_calls=[_tc("transfer_to_b", {"context": "go"}, "c2")]),
-    AIMessage(content="a done", id="a3"),
     *[AIMessage(content=f"b answer {i}", id=f"b{i}") for i in range(1, 6)],
 ]
 
@@ -183,7 +184,7 @@ def test_run_graph_turn_streams_member_events_live(monkeypatch: pytest.MonkeyPat
     calls = itertools.count()
 
     def _on_call() -> None:
-        if next(calls) == 2:  # a's closing call — member a still running
+        if next(calls) == 1:  # a's transfer call — member a still running
             assert gate.wait(10), "member events were buffered until the member finished"
 
     _install_model(monkeypatch, HANDOFF_SCRIPT, on_call=_on_call)
@@ -196,14 +197,15 @@ def test_run_graph_turn_streams_member_events_live(monkeypatch: pytest.MonkeyPat
     )
 
     contents = [m.content for m in emitted]
-    assert "a done" in contents and "b answer 1" in contents
+    assert "result:x" in contents and "b answer 1" in contents
     assert not any(isinstance(c, str) and "HANDOFF" in c for c in contents)
     assert not any(
         n.startswith("transfer_to_") for m in emitted for n in _tool_call_names(m)
     )
-    # Final state is the outer graph's, unchanged: input + 10 produced messages.
-    assert len(turn.values["messages"]) == 11
-    assert len(turn.messages) == 10
+    # Final state is the outer graph's, unchanged: input + 9 produced messages
+    # (a's tool call, result, transfer call and HANDOFF sentinel; b's five).
+    assert len(turn.values["messages"]) == 10
+    assert len(turn.messages) == 9
 
 
 def test_run_graph_turn_single_agent_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,15 +250,15 @@ def test_chat_stream_handoff_live_filtered_no_echo(monkeypatch: pytest.MonkeyPat
 
     # Member tool events and tokens arrive; control-flow messages never do.
     assert "result:x" in contents
-    assert "a done" in contents and "b answer 1" in contents
+    assert "b answer 1" in contents and "b answer 5" in contents
     assert not any("HANDOFF" in c for c in contents if c)
     assert not any(
         tc.function.name.startswith("transfer_to_")
         for d in deltas for tc in (d.tool_calls or [])
     )
     # The per-member completion replay is not double-emitted.
-    assert contents.count("a done") == 1
     assert contents.count("b answer 1") == 1
+    assert contents.count("b answer 5") == 1
     # The real tool call streams as an assistant delta with tool_calls.
     assert any(
         any(tc.function.name == "lookup" for tc in (d.tool_calls or []))
@@ -291,7 +293,7 @@ def test_responses_stream_handoff_live_filtered_no_echo(monkeypatch: pytest.Monk
     events = _stream_responses(_handoff())
 
     deltas = [e.model_dump()["delta"] for e in events if e.type == "response.output_text.delta"]
-    assert "a done" in deltas and "b answer 1" in deltas
+    assert "b answer 1" in deltas and "b answer 5" in deltas
     assert not any("HANDOFF" in d for d in deltas)
 
     items = [e.model_dump()["item"] for e in events if e.type == "response.output_item.done"]
@@ -300,8 +302,8 @@ def test_responses_stream_handoff_live_filtered_no_echo(monkeypatch: pytest.Monk
     texts = [t for i in items if i.get("type") == "message" for t in [i["content"][0]["text"]]]
     assert [c["name"] for c in calls] == ["lookup"]  # no transfer_to_b function_call
     assert [o["output"] for o in outputs] == ["result:x"]  # no HANDOFF sentinel output
-    assert "a done" in texts and "b answer 1" in texts
-    assert texts.count("a done") == 1 and texts.count("b answer 1") == 1
+    assert "b answer 1" in texts and "b answer 5" in texts
+    assert texts.count("b answer 1") == 1 and texts.count("b answer 5") == 1
     assert events[-1].type == "response.completed"
 
 
@@ -332,7 +334,7 @@ async def test_executor_streams_handoff_live_no_echo(monkeypatch: pytest.MonkeyP
     events = await _run_executor(_handoff())
 
     texts = [e.text for e in events if isinstance(e, TextChunk)]
-    assert texts == ["a done", *[f"b answer {i}" for i in range(1, 6)]]
+    assert texts == [f"b answer {i}" for i in range(1, 6)]
     complete = events[-1]
     assert isinstance(complete, TurnComplete)
     assert complete.response == "b answer 5"

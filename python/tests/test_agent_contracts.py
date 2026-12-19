@@ -142,11 +142,11 @@ def test_compatible_contracts_construct() -> None:
 
 @pytest.mark.asyncio
 async def test_three_hop_handoff_delivers_contracts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # transfer_ends_turn (#1449): a member stops right after its transfer
+    # call, so there is no closing reply to script after each transfer.
     model = _model(monkeypatch, [
         AIMessage(content=json.dumps(FINDING), tool_calls=[_transfer("reviewer", "finding ready", "t1")]),
-        AIMessage(content=""),
         AIMessage(content=json.dumps(REVIEW), tool_calls=[_transfer("writer", "review done", "t2")]),
-        AIMessage(content=""),
         AIMessage(content="report written"),
     ])
     handoff = HandoffAgent(
@@ -184,7 +184,6 @@ async def test_three_hop_handoff_delivers_contracts(monkeypatch: pytest.MonkeyPa
 async def test_invalid_member_output_stops_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     model = _model(monkeypatch, [
         AIMessage(content="not json", tool_calls=[_transfer("reviewer", "", "t1")]),
-        AIMessage(content=""),
     ])
     handoff = HandoffAgent(
         agents={
@@ -198,8 +197,10 @@ async def test_invalid_member_output_stops_chain(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(OutputValidationError) as error:
         await graph.ainvoke({"messages": [HumanMessage(content="check record 42")]})
     assert error.value.agent_name == "analyst"
-    # The invalid output was not delivered: the reviewer never ran.
-    assert len(model.seen) == 2
+    # The invalid output was not delivered: the reviewer never ran. The
+    # transfer ends the analyst's turn (#1449), so its transfer call is its
+    # only model call.
+    assert len(model.seen) == 1
 
 
 @pytest.mark.asyncio
@@ -210,7 +211,6 @@ async def test_receiver_input_contract_validated(monkeypatch: pytest.MonkeyPatch
             content=json.dumps({"record_id": 42, "evidence": []}),
             tool_calls=[_transfer("reviewer", "", "t1")],
         ),
-        AIMessage(content=""),
     ])
     handoff = HandoffAgent(
         agents={
@@ -224,14 +224,15 @@ async def test_receiver_input_contract_validated(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(OutputValidationError) as error:
         await graph.ainvoke({"messages": [HumanMessage(content="check record 42")]})
     assert error.value.agent_name == "reviewer"
-    assert len(model.seen) == 2
+    # The transfer ends the analyst's turn (#1449): one model call, and the
+    # receiver's contract rejects the payload before the reviewer ever runs.
+    assert len(model.seen) == 1
 
 
 @pytest.mark.asyncio
 async def test_untyped_handoff_keeps_plain_input_with_real_sender(monkeypatch: pytest.MonkeyPatch) -> None:
     model = _model(monkeypatch, [
         AIMessage(content="", tool_calls=[_transfer("billing", "", "t1")]),
-        AIMessage(content=""),
         AIMessage(content="done"),
     ])
     handoff = HandoffAgent(
@@ -256,7 +257,6 @@ async def test_nested_handoff_receives_earlier_sequence_outputs(monkeypatch: pyt
     model = _model(monkeypatch, [
         AIMessage(content=json.dumps({"case_id": 7})),
         AIMessage(content=json.dumps(FINDING), tool_calls=[_transfer("reviewer", "", "t1")]),
-        AIMessage(content=""),
         AIMessage(content="reviewed"),
         AIMessage(content="final"),
     ])
