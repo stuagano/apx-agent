@@ -11,9 +11,9 @@ from __future__ import annotations
 import copy
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, TypeVar
 
+from .._clock import _now
 from .engine import (
     RunFilter,
     RunSnapshot,
@@ -25,10 +25,6 @@ from .engine import (
 )
 
 T = TypeVar("T")
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 class _MutableRun:

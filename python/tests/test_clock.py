@@ -1,0 +1,34 @@
+"""Tests for the shared _now/_new_id helpers (#1507)."""
+
+import re
+from datetime import datetime
+
+import apx_agent._a2a as a2a
+import apx_agent._sub_agent_tasks as sub_agent_tasks
+import apx_agent.workflow.engine_delta as engine_delta
+import apx_agent.workflow.engine_memory as engine_memory
+from apx_agent import _clock
+from apx_agent._clock import _new_id, _now
+
+
+def test_now_is_parseable_utc_isoformat() -> None:
+    value = _now()
+    parsed = datetime.fromisoformat(value)
+    assert parsed.tzinfo is not None
+    assert parsed.utcoffset().total_seconds() == 0
+    assert value.endswith("+00:00")
+
+
+def test_new_id_is_32_lowercase_hex_chars() -> None:
+    assert re.fullmatch(r"[0-9a-f]{32}", _new_id())
+
+
+def test_new_ids_are_unique() -> None:
+    assert len({_new_id() for _ in range(64)}) == 64
+
+
+def test_modules_import_the_shared_helpers() -> None:
+    for module in (a2a, sub_agent_tasks, engine_delta, engine_memory):
+        assert module._now is _clock._now
+    for module in (a2a, sub_agent_tasks):
+        assert module._new_id is _clock._new_id
