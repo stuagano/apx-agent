@@ -6,6 +6,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Per-step start events in a `SequentialAgent` stream (#1468).** Each step
+  now announces itself when it begins — `{"type": "step_started", "sequence",
+  "step", "index", "path"}` — so a client can show every step as its own agent
+  row, including steps after the first and steps with an `output_schema`,
+  whose output is otherwise buffered until completion. The event surfaces as a
+  `response.apx_step_started` event on the Responses streaming path, as an
+  empty-delta chunk with `custom_outputs["step_started"]` on the ChatAgent
+  path, and through the new `emit_event` callback on `run_graph_turn`; the
+  compiled graph also emits it on LangGraph's `"custom"` stream mode. Text,
+  ordering, approvals and budget accounting are unchanged — clients that
+  ignore the event see exactly what they saw before. Framework nodes
+  (`_continue_<i>`, the internal start markers) announce nothing.
+  `docs/agents/composition.md` documents the shape and the paths that carry
+  it.
 - **Agent contract gaps closed: refs, tolerant parsing, own findings,
   grounding (#1466).** `output_schema` / `input_schema` accept contract refs:
   `agent:<id>` resolves to a sibling step's published output contract and
