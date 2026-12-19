@@ -9,7 +9,7 @@ from typing import Any
 
 from .._resources import require_user_api_scopes
 from .._tool_factory import build_tool
-from .builder import Graph, get_graph
+from .builder import Graph, get_graph, _brief
 from .schema import Node
 
 _LIST_CAP = 50
@@ -26,10 +26,6 @@ SCOPES = [
     "apps",
     "sql",  # lineage: system.access.table_lineage, queried as the caller
 ]
-
-
-def _brief(n: Node) -> dict[str, str]:
-    return {"id": n.id, "type": n.type, "name": n.name, "fqn": n.fqn}
 
 
 def _capped(nodes: list[Node]) -> dict[str, Any]:
