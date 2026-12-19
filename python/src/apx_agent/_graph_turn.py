@@ -149,13 +149,23 @@ def run_graph_turn(
             result = graph.invoke(graph_input, **({"config": config} if config else {}), **_graph_context(agent))
         else:
             result = None
-            for mode, value in graph.stream(
-                graph_input, stream_mode=["messages", "values"],
+            from ._stream import is_control_flow_message, streams_live, turn_event
+
+            # subgraphs=True (#1450): nested composite members stream their
+            # tokens and tool events live, namespaced, instead of bursting when
+            # the member finishes. Only the outer graph's (empty-namespace)
+            # values close the turn — subgraphs echo their own values channels.
+            subgraphs = streams_live(agent)
+            for item in graph.stream(
+                graph_input, stream_mode=["messages", "values"], subgraphs=subgraphs,
                 **({"config": config} if config else {}), **_graph_context(agent),
             ):
+                namespace, mode, value = turn_event(item, subgraphs)
                 if mode == "messages":
-                    emit_message(value[0])
-                elif mode == "values":
+                    message = value[0]
+                    if not is_control_flow_message(message):
+                        emit_message(message)
+                elif mode == "values" and not namespace:
                     result = value
             if result is None:
                 raise RuntimeError("Graph stream completed without a state result")

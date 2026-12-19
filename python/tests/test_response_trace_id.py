@@ -48,14 +48,15 @@ def _make_fake_graph(final_text: str = "done") -> MagicMock:
     def _invoke(state: dict[str, Any]) -> dict[str, Any]:
         return {"messages": [*state["messages"], AIMessage(content=final_text)]}
 
-    def _stream(state: dict[str, Any], stream_mode: Any = "updates"):
+    def _stream(state: dict[str, Any], stream_mode: Any = "updates", subgraphs: bool = False):
         from langchain_core.messages import AIMessageChunk
 
+        # With subgraphs=True (#1450) the real graph yields (namespace, mode, data).
         words = final_text.split(" ")
         for i, word in enumerate(words):
             piece = word if i == 0 else " " + word
-            yield ("messages", (AIMessageChunk(content=piece, id="ai-1"), {"langgraph_node": "agent"}))
-        yield ("updates", {"agent": {"messages": [AIMessage(content=final_text, id="ai-1")]}})
+            yield ((), "messages", (AIMessageChunk(content=piece, id="ai-1"), {"langgraph_node": "agent"}))
+        yield ((), "updates", {"agent": {"messages": [AIMessage(content=final_text, id="ai-1")]}})
 
     graph.invoke.side_effect = _invoke
     graph.stream.side_effect = _stream

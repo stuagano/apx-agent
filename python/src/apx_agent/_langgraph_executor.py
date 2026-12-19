@@ -23,6 +23,7 @@ from ._executor import (
     TurnComplete,
     content_to_text,
 )
+from ._stream import is_completion_echo, note_namespace, update_event
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
@@ -65,16 +66,25 @@ def _final_text_from_messages(messages: list[Any]) -> str:
     return ""
 
 
-def _texts_from_chunk(chunk: Any) -> list[str]:
+def _texts_from_chunk(
+    chunk: Any,
+    echoes: list[tuple[str, ...]],
+    namespace: tuple[str, ...],
+) -> list[str]:
     """Extract user-visible text deltas from one ``stream_mode='updates'`` chunk.
 
     Each chunk is a ``dict`` keyed by LangGraph node name.  Each value is a
     ``dict`` with a ``"messages"`` key holding a list of LangChain
     ``BaseMessage`` objects.  Only :class:`~langchain_core.messages.AIMessage`
-    objects without ``tool_calls`` are considered user-visible.
+    objects without ``tool_calls`` are considered user-visible.  A node whose
+    subgraph already streamed its messages live is skipped — the outer graph's
+    completion echo must not double the text (#1450).
 
     :param chunk: A single chunk from a LangGraph ``astream(..., stream_mode='updates')``
         call.  Non-dict values are silently ignored.
+    :param echoes: Namespaces seen so far in the stream (see
+        :func:`apx_agent._stream.note_namespace`).
+    :param namespace: The chunk's own namespace — empty for the outer graph.
     :returns: A list of non-empty text strings extracted from the chunk.  May
         be empty if the chunk contains only tool-call messages or non-message
         content.
@@ -87,8 +97,10 @@ def _texts_from_chunk(chunk: Any) -> list[str]:
     texts: list[str] = []
     if not isinstance(chunk, dict):
         return texts
-    for _node_name, node_output in chunk.items():
+    for node_name, node_output in chunk.items():
         if not isinstance(node_output, dict):
+            continue
+        if is_completion_echo(echoes, namespace, node_name):
             continue
         for msg in node_output.get("messages", []) or []:
             if not isinstance(msg, AIMessage):
@@ -314,10 +326,20 @@ class LangGraphExecutor:
             collected_texts: list[str] = []
 
             try:
-                async for chunk in compiled.astream(
-                    {"messages": lc_messages}, stream_mode="updates", config=lg_config, **graph_context
+                # subgraphs=True (#1450): nested composite members stream their
+                # texts live under their own namespace instead of bursting when
+                # the member finishes; per-member completion echoes are skipped.
+                # Contract-protected runs keep the old shape — their outer
+                # validating node rewrites the final message (never stream raw).
+                subgraphs = not protected_run
+                echoes: list[tuple[str, ...]] = []
+                async for item in compiled.astream(
+                    {"messages": lc_messages}, stream_mode="updates", subgraphs=subgraphs,
+                    config=lg_config, **graph_context
                 ):
-                    for text in _texts_from_chunk(chunk):
+                    namespace, chunk = update_event(item, subgraphs)
+                    note_namespace(echoes, namespace)
+                    for text in _texts_from_chunk(chunk, echoes, namespace):
                         collected_texts.append(text)
                         yield TextChunk(text=text)
                 streamed_ok = True
