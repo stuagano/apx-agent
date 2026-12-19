@@ -1474,6 +1474,18 @@ handoff graph) describes the current graph and how wrappers should adapt.
   code stays zero. MCP service and Genie space rows keep their tags as
   before. `docs/tools/overview.md` documents the source and the limitation.
 
+- **The durable host accepts `request_context` over HTTP (#1486).** HTTP
+  admission on `POST /api/invocations` ran the native-input check before the
+  handler had removed the request context, so `input.request_context` was
+  refused as an unknown key with 422 and tools on the durable host could never
+  receive per-request context (#1454). Admission now skips the
+  `request_context` key exactly as the handler does; the handler still
+  validates it — identity fields inside it fail the invocation before the turn
+  runs — and every other unknown `input` key is still refused with 422, a
+  rejected id never reserved. The ChatAgent and ResponsesAgent hosts are
+  unchanged. The `examples/request-context` README curl now shows the real
+  native envelope (`id`, `input.messages`, `request_context` inside `input`).
+
 ## [0.7.3] — 2026-11-08
 
 Headline: declared agent memory does real work (context-window trim,
