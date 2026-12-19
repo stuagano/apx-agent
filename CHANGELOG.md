@@ -6,6 +6,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **Read-only migration preflight (`apx-agent migrate preflight`, #1522).**
+  Before exporting a deprecated Supervisor Agent, the new command checks
+  auth, access to the supervisor and each of its tools, and the Apps, SQL
+  warehouse and model-service prerequisites, printing a status and a fix for
+  each check. Only when every check passes does it write a filled-in
+  coding-agent prompt for the rest of the migration. Every probe is a read,
+  so checking a production supervisor never modifies it.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that
@@ -1508,6 +1518,13 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One tool-name `_slug` helper for HTTP and MCP tools (#1511).** The
+  identical tool-name slugifier copied into `http_tools.py` and
+  `mcp_consume.py` now lives once in a private `_tool_slug.py` that takes the
+  empty-slug fallback as a parameter; each caller keeps its own
+  (`http_request` / `mcp_tool`), and `mcp_consume._slug` stays importable
+  with one argument for `_unity_gateway_mcp`. No behavior or public API
+  change.
 - **One `_brief` node helper for the workspace graph (#1510).** The identical
   `_brief(n)` node-summary helper copied into `workspace_graph/builder.py` and
   `workspace_graph/tools.py` now lives once in `builder.py`; `tools.py`
@@ -1557,6 +1574,17 @@ handoff graph) describes the current graph and how wrappers should adapt.
   any other method). Library logic lives in the new `apx_agent.migrate`
   package; the export format is documented in
   `docs/design/migrate-export-format.md`.
+- **`apx-agent migrate export-ka` (#1515).** New `migrate` command group, first
+  command: a read-only export of an Agent Bricks Knowledge Assistant — its
+  description, instructions, examples and knowledge sources as normalized
+  JSON, either standalone (`--ka <id-or-display-name>`) or as the Knowledge
+  Assistant tool attached to a Supervisor Agent (`--supervisor`, with
+  `--tool` when several are attached). Every knowledge source is classified
+  as `files` (a UC volume path), `index`, or `file_table` so later migrate
+  steps can map each source without re-reading the API. Only GET calls are
+  made; the source agent is never modified. The same export is a library
+  function, `apx_agent.migrate.export_knowledge_assistant(ws, ...)`, so the
+  Supervisor Agent export can reuse it.
 - **Unity Gateway-first tracing, linked to MLflow span trees (#1483).**
   Every gateway model call now sends the active turn's W3C `traceparent` —
   the chat client from `get_llm` (sync, async and streaming) and

@@ -1118,45 +1118,6 @@ def workflow_compile(spec_path: Path, output: Path | None) -> None:
     click.echo(json.dumps(report, indent=2))
 
 
-@main.group(cls=_ApxGroup)
-def migrate() -> None:
-    """Migrate Agent Bricks Supervisor Agents and Knowledge Assistants to apx-agent projects."""
-
-
-@migrate.command("export-supervisor")
-@click.argument("supervisor_agent_id")
-@click.option("--profile", default=None,
-              help="Databricks CLI profile to read the definition with.")
-@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
-              help="Where to write the export JSON (default: supervisor-<id>.export.json).")
-def migrate_export_supervisor(supervisor_agent_id: str, profile: str | None, output: Path | None) -> None:
-    """Export a Supervisor Agent definition as normalized JSON (read-only) (#1514).
-
-    Makes GET calls only: the Supervisor Agent, its tools, its routing
-    examples and the knowledge sources of any Knowledge Assistant it uses.
-    The export is the input to later `migrate` steps and carries a
-    `format_version` field. Part of epic #1513.
-    """
-    from databricks.sdk.errors import NotFound
-
-    from .migrate._supervisor import export_supervisor, supervisor_id
-
-    ws = _require_sdk(profile)
-    sid = supervisor_id(supervisor_agent_id)
-    try:
-        export = export_supervisor(ws.api_client, sid)
-    except NotFound as exc:
-        raise click.ClickException(
-            f"Supervisor Agent {sid} not found — check the id and --profile.") from exc
-    path = output if output is not None else Path(f"supervisor-{sid}.export.json")
-    path.write_text(json.dumps(export, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    unreadable = sum(1 for entry in export["knowledge_assistant_sources"].values() if "error" in entry)
-    click.echo(
-        f"wrote {path}: {len(export['tools'])} tools, {len(export['examples'])} examples"
-        f", {len(export['knowledge_assistant_sources'])} knowledge assistant(s)"
-        + (f", {unreadable} with unreadable sources" if unreadable else ""))
-
-
 # ---------------------------------------------------------------------------
 # version
 # ---------------------------------------------------------------------------
@@ -19497,6 +19458,111 @@ def sandbox_forward(spec: str | None, local_port: int, profile: str | None) -> N
         pass
     finally:
         handle.close()
+
+
+@main.group(cls=_ApxGroup)
+def migrate() -> None:
+    """Migrate Agent Bricks Supervisor Agents and Knowledge Assistants to apx-agent projects."""
+
+
+@migrate.command("export-supervisor")
+@click.argument("supervisor_agent_id")
+@click.option("--profile", default=None,
+              help="Databricks CLI profile to read the definition with.")
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Where to write the export JSON (default: supervisor-<id>.export.json).")
+def migrate_export_supervisor(supervisor_agent_id: str, profile: str | None, output: Path | None) -> None:
+    """Export a Supervisor Agent definition as normalized JSON (read-only) (#1514).
+
+    Makes GET calls only: the Supervisor Agent, its tools, its routing
+    examples and the knowledge sources of any Knowledge Assistant it uses.
+    The export is the input to later `migrate` steps and carries a
+    `format_version` field. Part of epic #1513.
+    """
+    from databricks.sdk.errors import NotFound
+
+    from .migrate._supervisor import export_supervisor, supervisor_id
+
+    ws = _require_sdk(profile)
+    sid = supervisor_id(supervisor_agent_id)
+    try:
+        export = export_supervisor(ws.api_client, sid)
+    except NotFound as exc:
+        raise click.ClickException(
+            f"Supervisor Agent {sid} not found — check the id and --profile.") from exc
+    path = output if output is not None else Path(f"supervisor-{sid}.export.json")
+    path.write_text(json.dumps(export, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    unreadable = sum(1 for entry in export["knowledge_assistant_sources"].values() if "error" in entry)
+    click.echo(
+        f"wrote {path}: {len(export['tools'])} tools, {len(export['examples'])} examples"
+        f", {len(export['knowledge_assistant_sources'])} knowledge assistant(s)"
+        + (f", {unreadable} with unreadable sources" if unreadable else ""))
+
+@migrate.command("export-ka")
+@click.option("--ka", "ka_ref", default=None,
+              help="Knowledge Assistant id, resource name (knowledge-assistants/<id>), or display name.")
+@click.option("--supervisor", "supervisor_ref", default=None,
+              help="Supervisor Agent id, resource name, or display name: export the Knowledge Assistant tool attached to it.")
+@click.option("--tool", "tool_id", default=None,
+              help="With --supervisor: the supervisor tool id, when several Knowledge Assistant tools exist.")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Write the JSON export to this path (default: stdout).")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace.")
+def migrate_export_ka(ka_ref: str | None, supervisor_ref: str | None, tool_id: str | None,
+                      output: Path | None, profile: str | None) -> None:
+    """Export a Knowledge Assistant's definition as normalized JSON (read-only).
+
+    Captures the description, instructions, examples and knowledge sources of a
+    standalone Knowledge Assistant (--ka) or of one attached to a Supervisor
+    Agent (--supervisor, optionally --tool). Every knowledge source is
+    classified as files (a UC volume), index, or file_table. Only GET calls are
+    made; the source agent is never modified.
+    """
+    if (ka_ref is None) == (supervisor_ref is None):
+        raise click.UsageError("pass exactly one of --ka or --supervisor")
+    from .migrate import export_knowledge_assistant
+
+    ws = _require_sdk(profile)
+    try:
+        export = export_knowledge_assistant(ws, ka=ka_ref, supervisor=supervisor_ref, tool_id=tool_id)
+    except (ValueError, LookupError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    payload = json.dumps(export, indent=2) + "\n"
+    if output is None:
+        click.echo(payload, nl=False)
+        return
+    output.write_text(payload)
+    click.echo(f"Wrote {output}")
+
+
+@migrate.command("preflight")
+@click.argument("supervisor")
+@click.option("--model", default="databricks-claude-sonnet-4-6", show_default=True,
+              help="Chat model the migrated agent will declare; preflight checks its Unity Gateway service.")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Prompt path (default: migrate-preflight-prompt.md in the current directory).")
+def migrate_preflight(supervisor: str, model: str, output: Path | None) -> None:
+    """Read-only preflight for migrating a Supervisor Agent (#1522).
+
+    SUPERVISOR is the supervisor's bare id or its full supervisor-agents/{id}
+    name. Checks auth, access to the supervisor and each of its tools, and the
+    Apps, warehouse and model prerequisites; each check prints its status and,
+    on a failure, how to fix it. When everything passes, a filled-in
+    coding-agent prompt is written. Nothing in the workspace is modified.
+    """
+    from .migrate.preflight import PROMPT_FILENAME, run_preflight
+
+    try:
+        report = run_preflight(supervisor, model=model, output=output or Path(PROMPT_FILENAME))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    for check in report.checks:
+        click.echo(f"{check.status.value:<5}{check.name}: {check.detail}")
+        if check.fix:
+            click.echo(f"      fix: {check.fix}")
+    if not report.ok:
+        sys.exit(1)
+    click.echo(f"\nwrote {report.prompt_path}")
 
 
 # Names the navigation tests import. ``main`` is the real Click root.

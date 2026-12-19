@@ -32,6 +32,8 @@ from datetime import timedelta
 from typing import Any
 from urllib.parse import urlparse
 
+from ._tool_slug import _slug as _shared_slug
+
 logger = logging.getLogger(__name__)
 
 # Per-call ceiling for a remote MCP tool. Slow servers (Genie One, long scorers)
@@ -40,11 +42,8 @@ DEFAULT_TIMEOUT_S = 30.0
 
 
 def _slug(text: str) -> str:
-    """Slugify ``text`` into a safe tool name."""
-    import re
-
-    s = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower()
-    return s or "mcp_tool"
+    """Slugify ``text`` into a safe tool name, falling back to ``mcp_tool``."""
+    return _shared_slug(text, "mcp_tool")
 
 
 def _run_sync(coro: Any) -> Any:
