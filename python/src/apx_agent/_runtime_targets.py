@@ -66,6 +66,32 @@ class SessionStoreConflict(ValueError):
     """A bound session store differs from the explicitly declared one."""
 
 
+def _omnigent_report(agent: BaseAgent, requirements: RuntimeRequirements) -> TargetReport:
+    """Capability report for the managed-Omnigent target (spike).
+
+    Omnigent owns the session, schedule and Sandbox host; the apx workflow
+    layer (engine replay + PolicyGate/ApprovalStore) rides inside the
+    bundle's runtime shim. What is lost versus ``durable_agent_server`` is
+    per-hop user identity: every hop acts as the session owner.
+    """
+    from ._resources import _iter_sub_agents
+
+    capabilities = {
+        "user_identity": TargetCapability(False, "Omnigent sessions run as the session owner; per-hop user OBO narrowing is unavailable, so every hop acts as the owner."),
+        "approvals": TargetCapability(True, "ASK gates pause the session on an elicitation; PolicyGate/ApprovalStore stay authoritative in the bundle's runtime shim. Approver identity (decided_by) survives only if the elicitation response carries it — unverified on managed Omnigent."),
+        "sessions": TargetCapability(True, "Managed Omnigent sessions are server-side and resumable; a stopped session relaunches on the next message."),
+        "long_term_memory": TargetCapability(False, "No managed memory binding on Omnigent; durable workflow state lives in the engine's Delta tables."),
+        "recovery": TargetCapability(True, "Session resume plus WorkflowEngine step replay re-executes only uncompleted steps."),
+        "streaming": TargetCapability(True, "Session events stream over SSE."),
+    }
+    unsatisfied = []
+    if requirements.user_identity or bool(list(_iter_sub_agents(agent))):
+        unsatisfied.append("user_identity")
+    if requirements.long_term_memory:
+        unsatisfied.append("long_term_memory")
+    return TargetReport(target="omnigent", capabilities=capabilities, unsatisfied=unsatisfied)
+
+
 def inspect_target(
     agent: BaseAgent,
     *,
@@ -100,8 +126,8 @@ def inspect_target(
         session_store = session_store if session_store is not None and derived_only else effective_session.store_name
     if config is not None and config.session is not None and config.session.type == "managed" and checkpointer is not None:
         raise ValueError("Declared managed sessions cannot be combined with an explicit checkpointer")
-    if target not in ("responses_agent", "durable_agent_server"):
-        raise ValueError(f"Unknown compilation target {target!r}; choose responses_agent or durable_agent_server")
+    if target not in ("responses_agent", "durable_agent_server", "omnigent"):
+        raise ValueError(f"Unknown compilation target {target!r}; choose responses_agent, durable_agent_server or omnigent")
     requirements = requirements or RuntimeRequirements()
     if session_store is not None:
         if not isinstance(session_store, str) or not session_store.strip():
@@ -110,6 +136,8 @@ def inspect_target(
             raise ValueError("session_store requires durable_agent_server and cannot be combined with checkpointer")
         if not isinstance(agent, (LlmAgent, GraphAgent)) and not getattr(agent, "_session_keys", ()):
             raise ValueError("session_store currently requires LlmAgent, GraphAgent, or a composite declaring session_keys")
+    if target == "omnigent":
+        return _omnigent_report(agent, requirements)
     from ._apps_authorization import infer_operation_authorization
     from ._resources import _iter_tool_fns, _iter_sub_agents
     from ._topology import _iter_child_agents
@@ -252,6 +280,12 @@ def compile_agent(
         conversation_store=conversation_store, session_store=session_store,
     )
     report.require_compatible()
+    if target == "omnigent":
+        raise ValueError(
+            "target='omnigent' compiles to an Omnigent custom-agent bundle, not an in-process "
+            "server; run `apx agents deploy --target omnigent` to emit it "
+            "(docs/running/runtime-targets.md)."
+        )
     if target == "responses_agent":
         from ._mlflow_model import ApxResponsesAgent
 
