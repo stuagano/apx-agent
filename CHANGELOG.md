@@ -1508,6 +1508,11 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One `_percentile` helper (#1506).** The identical nearest-rank latency
+  percentile helper copied into `_canary_apps.py` and `_eval_sweep.py` now
+  lives once in a private `_percentile.py`; both import it, as do the
+  `_dev.py` and `_handoff_compare.py` callers that reached it through
+  `_eval_sweep`, which stays importable. No behavior or public API change.
 - **One SQLAlchemy import helper for the Lakebase modules (#1503).** The
   import-and-raise `_require_sqlalchemy` copied into `_conversation_lakebase.py`,
   `_lakebase_engine.py` and `_memory_lakebase.py` now shares

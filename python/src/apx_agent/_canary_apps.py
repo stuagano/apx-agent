@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from ._percentile import _percentile
+
 if TYPE_CHECKING:
     pass
 
@@ -318,17 +320,6 @@ def _trace_latency_ms(t: Any) -> int | None:
         return int(val)
     except (TypeError, ValueError):
         return None
-
-
-def _percentile(values: list[int], percentile: int) -> int | None:
-    if not values:
-        return None
-    if percentile <= 0:
-        return values[0]
-    if percentile >= 100:
-        return values[-1]
-    idx = max(0, min(len(values) - 1, int(round(len(values) * percentile / 100)) - 1))
-    return values[idx]
 
 
 def analyze_canary_app(
