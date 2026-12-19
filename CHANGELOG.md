@@ -1515,6 +1515,10 @@ handoff graph) describes the current graph and how wrappers should adapt.
   (`http_request` / `mcp_tool`), and `mcp_consume._slug` stays importable
   with one argument for `_unity_gateway_mcp`. No behavior or public API
   change.
+- **One `_brief` node helper for the workspace graph (#1510).** The identical
+  `_brief(n)` node-summary helper copied into `workspace_graph/builder.py` and
+  `workspace_graph/tools.py` now lives once in `builder.py`; `tools.py`
+  imports it beside `Graph` and `get_graph`. No behavior or public API change.
 - **One `_percentile` helper (#1506).** The identical nearest-rank latency
   percentile helper copied into `_canary_apps.py` and `_eval_sweep.py` now
   lives once in a private `_percentile.py`; both import it, as do the
