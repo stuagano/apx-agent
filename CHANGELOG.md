@@ -1461,6 +1461,19 @@ handoff graph) describes the current graph and how wrappers should adapt.
   and keeps the truthiness filter that drops the empty-string chunks the
   streamed path emits. No source or behavior change.
 
+- **`tools list` reads UC function tags, and marks them unavailable when it
+  can't (#1484).** Function rows now carry the function's real UC tags as
+  `key=value` strings, read from the UC entity tag-assignment API (one
+  read-only call per listed function — the functions list/get responses have
+  no `tags` field, so function rows always showed an empty list). An empty
+  `tags` list now means the function genuinely has no tags; when the tag read
+  is refused or fails — including if the API rejects `functions` as an entity
+  type, which the API reference does not document — the row's `tags` is
+  `null` in JSON, distinct from `[]`, and the listing gains one
+  `function_tags` status carrying the reason. Tools still list and the exit
+  code stays zero. MCP service and Genie space rows keep their tags as
+  before. `docs/tools/overview.md` documents the source and the limitation.
+
 ## [0.7.3] — 2026-11-08
 
 Headline: declared agent memory does real work (context-window trim,

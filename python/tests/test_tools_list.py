@@ -31,12 +31,18 @@ def _ws() -> MagicMock:
         SimpleNamespace(name="information_schema"),
     ]
     ws.functions.list.return_value = [
+        # Real FunctionInfo carries no tags field — tags come from the
+        # entity tag-assignment API below.
         SimpleNamespace(
             name="classify_intent",
             full_name=FUNC,
             comment="Classify a query",
-            tags=["team=support"],
         )
+    ]
+    # Mirrors EntityTagAssignment (tag_key/tag_value) from
+    # ws.entity_tag_assignments.list("functions", <full_name>).
+    ws.entity_tag_assignments.list.return_value = [
+        SimpleNamespace(tag_key="team", tag_value="support")
     ]
     ws.api_client.do.return_value = {
         "mcp_services": [{"name": f"mcp-services/{MCP}", "comment": "Lookup service"}]
@@ -81,7 +87,8 @@ def _invoke(args: list[str], ws: MagicMock):
 
 
 def test_lists_all_three_kinds_with_grants():
-    listing = list_tools(_ws())
+    ws = _ws()
+    listing = list_tools(ws)
 
     by_kind = {entry.kind: entry for entry in listing.tools}
     assert set(by_kind) == {"function", "mcp_service", "genie_space"}
@@ -89,21 +96,25 @@ def test_lists_all_three_kinds_with_grants():
     function = by_kind["function"]
     assert function.name == FUNC
     assert function.description == "Classify a query"
-    assert function.tags == ["team=support"]
+    assert function.tags == ["team=support"]  # rendered from tag_key/tag_value
     assert function.grants == ["EXECUTE"]
     assert function.space_id is None
+    ws.entity_tag_assignments.list.assert_called_once_with("functions", FUNC)
 
     mcp = by_kind["mcp_service"]
     assert mcp.name == MCP  # the mcp-services/ prefix is stripped
     assert mcp.description == "Lookup service"
+    assert mcp.tags == []
     assert mcp.grants == ["EXECUTE"]
 
     genie = by_kind["genie_space"]
     assert genie.name == "Sales analytics"
     assert genie.space_id == "space-1"
     assert genie.description == "Ask sales questions"
+    assert genie.tags == []
     assert genie.grants == ["CAN_RUN"]
 
+    # A successful tag read adds no status — the tags themselves say so.
     assert [s.status for s in listing.statuses] == ["ok", "ok", "ok"]
 
 
@@ -237,6 +248,57 @@ def test_failed_catalog_scan_marks_both_uc_kinds():
 
 
 # ---------------------------------------------------------------------------
+# Function tags (#1484): real when readable, unavailable otherwise
+# ---------------------------------------------------------------------------
+
+
+def test_function_with_no_tags_reads_as_empty_not_unavailable():
+    ws = _ws()
+    ws.entity_tag_assignments.list.return_value = []
+
+    listing = list_tools(ws)
+
+    function = next(e for e in listing.tools if e.kind == "function")
+    assert function.tags == []
+    assert [s.kind for s in listing.statuses] == ["function", "mcp_service", "genie_space"]
+
+
+def test_refused_function_tag_read_is_unavailable_not_empty():
+    ws = _ws()
+    ws.entity_tag_assignments.list.side_effect = PermissionDenied("no APPLY TAG grant")
+
+    listing = list_tools(ws)
+
+    function = next(e for e in listing.tools if e.kind == "function")
+    assert function.tags is None  # unavailable, not "no tags"
+    assert function.name == FUNC  # the tool still lists
+    assert function.grants == ["EXECUTE"]  # the grant read is unaffected
+    status = {s.kind: s for s in listing.statuses}["function_tags"]
+    assert status.status == "refused"
+    assert status.detail is not None and FUNC in status.detail
+    assert [s.status for s in listing.statuses if s.kind != "function_tags"] == [
+        "ok",
+        "ok",
+        "ok",
+    ]
+
+
+def test_failed_function_tag_read_is_unavailable_not_empty():
+    ws = _ws()
+    ws.entity_tag_assignments.list.side_effect = RuntimeError(
+        "entity type 'functions' is not supported"
+    )
+
+    listing = list_tools(ws)
+
+    function = next(e for e in listing.tools if e.kind == "function")
+    assert function.tags is None
+    status = {s.kind: s for s in listing.statuses}["function_tags"]
+    assert status.status == "unavailable"
+    assert status.detail is not None and "not supported" in status.detail
+
+
+# ---------------------------------------------------------------------------
 # Read-only
 # ---------------------------------------------------------------------------
 
@@ -252,6 +314,8 @@ def test_listing_is_read_only():
     ws.grants.update.assert_not_called()
     ws.permissions.set.assert_not_called()
     ws.genie.create_space.assert_not_called()
+    ws.entity_tag_assignments.create.assert_not_called()
+    ws.entity_tag_assignments.delete.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +363,33 @@ def test_cli_refused_kind_is_reported_and_exit_stays_zero():
     assert result.exit_code == 0, result.output
     assert "refused: genie_space" in result.output
     assert FUNC in result.output  # the other kinds still list
+
+
+def test_cli_json_marks_unavailable_function_tags_as_null():
+    ws = _ws()
+    ws.entity_tag_assignments.list.side_effect = PermissionDenied("no APPLY TAG grant")
+
+    result = _invoke(["tools", "list", "--format", "json"], ws)
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    by_kind = {t["kind"]: t for t in payload["tools"]}
+    assert by_kind["function"]["tags"] is None  # unavailable, not []
+    assert by_kind["mcp_service"]["tags"] == []
+    status = {s["kind"]: s for s in payload["statuses"]}["function_tags"]
+    assert status["status"] == "refused"
+    assert status["detail"] is not None and FUNC in status["detail"]
+
+
+def test_cli_text_reports_unavailable_function_tags_and_exit_stays_zero():
+    ws = _ws()
+    ws.entity_tag_assignments.list.side_effect = RuntimeError("unsupported entity type")
+
+    result = _invoke(["tools", "list"], ws)
+
+    assert result.exit_code == 0, result.output
+    assert "unavailable: function_tags" in result.output
+    assert FUNC in result.output  # the tools still list
 
 
 def test_cli_schema_requires_catalog():
