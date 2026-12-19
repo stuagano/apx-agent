@@ -393,26 +393,67 @@ def valid_conversation_id(value: Any) -> str | None:
     return stripped if _CONVERSATION_ID_RE.fullmatch(stripped) else None
 
 
+def _span_traceparent(span: Any) -> str | None:
+    """W3C ``traceparent`` from a live MLflow span's ids; None when unreadable.
+
+    ``LiveSpan.trace_id`` is ``tr-<32hex>`` and ``.span_id`` is 16 hex — MLflow
+    runs its OTel provider isolated from the global OTel context, so the span
+    itself is the source of truth. Never raises.
+    """
+    try:
+        trace_hex = str(span.trace_id).removeprefix("tr-").lower()
+        span_hex = str(span.span_id).lower()
+        if _TRACE_ID_HEX_RE.match(trace_hex) and _SPAN_ID_HEX_RE.match(span_hex):
+            return f"00-{trace_hex}-{span_hex}-01"
+    except Exception:  # pragma: no cover — unexpected span shape
+        logger.debug("traceparent: could not read active span ids", exc_info=True)
+    return None
+
+
 def build_traceparent() -> str:
     """Build a W3C ``traceparent`` value for an outbound agent-to-agent hop.
 
     When an MLflow span is active, the header carries the caller's live
-    trace-id/span-id (``LiveSpan.trace_id`` is ``tr-<32hex>``, ``.span_id``
-    is 16 hex — MLflow runs its OTel provider isolated from the global OTel
-    context, so the span itself is the source of truth). Otherwise fresh
-    random ids are generated (16-byte trace-id / 8-byte span-id, sampled
-    flag). Stdlib only; never raises.
+    trace-id/span-id. Otherwise fresh random ids are generated (16-byte
+    trace-id / 8-byte span-id, sampled flag). Stdlib only; never raises.
     """
     span = current_active_span()
     if span is not None:
-        try:
-            trace_hex = str(span.trace_id).removeprefix("tr-").lower()
-            span_hex = str(span.span_id).lower()
-            if _TRACE_ID_HEX_RE.match(trace_hex) and _SPAN_ID_HEX_RE.match(span_hex):
-                return f"00-{trace_hex}-{span_hex}-01"
-        except Exception:  # pragma: no cover — unexpected span shape
-            logger.debug("build_traceparent: could not read active span ids", exc_info=True)
+        derived = _span_traceparent(span)
+        if derived is not None:
+            return derived
     return f"00-{os.urandom(16).hex()}-{os.urandom(8).hex()}-01"
+
+
+# Values of ``APX_AGENT_TRACEPARENT`` that turn gateway trace-context
+# propagation off (#1483). Unset or any other value keeps it on.
+_TRACEPARENT_OFF = frozenset({"0", "false", "no"})
+
+
+def gateway_traceparent() -> str | None:
+    """W3C ``traceparent`` of the active trace, for outbound gateway calls.
+
+    Every apx-agent model call goes through Unity Gateway; sending the active
+    span's trace context lets the gateway (with gateway trace linking enabled)
+    record the call under the same trace id as the turn's MLflow span tree, so
+    the governed gateway rows join the in-app detail. Returns ``None`` — send
+    no header — when propagation is off (``APX_AGENT_TRACEPARENT=0``), MLflow
+    is absent, or no span is active: unlike ``build_traceparent`` (agent-to-agent
+    hops, which fabricate ids so a receiver can correlate), a gateway call with
+    no trace has nothing to link to. Never raises — a failure to build the
+    header is debug-logged and the call goes out without it.
+    """
+    try:
+        raw = os.environ.get("APX_AGENT_TRACEPARENT")
+        if raw is not None and raw.strip().lower() in _TRACEPARENT_OFF:
+            return None
+        span = current_active_span()
+        if span is None:
+            return None
+        return _span_traceparent(span)
+    except Exception:  # pragma: no cover — defensive; tracing never breaks a call
+        logger.debug("gateway_traceparent: could not build header", exc_info=True)
+        return None
 
 
 def traceparent_trace_id(traceparent: str) -> str | None:

@@ -396,20 +396,48 @@ nested runs streamed with `subgraphs=True` (the default for sequences without
 step contracts), the stream namespace carries the outer ancestry on top of
 `path`.
 
-Where the event surfaces:
+Each step also announces when it ends, so a client can mark its row done and
+show how long the step took. A matching `step_completed` event is emitted just
+after the step finishes, with the same identity fields:
 
-- **Responses streaming**: a `response.apx_step_started` event with the
-  payload under `step_started`. Clients that ignore the unknown event type see
-  exactly the text, items and ordering they saw before.
+```json
+{
+  "type": "step_completed",
+  "sequence": "pipeline",
+  "step": "analyze",
+  "index": 1,
+  "path": ["pipeline", "analyze"],
+  "status": "completed",
+  "duration_s": 1.204
+}
+```
+
+`status` is `completed` when the step finished normally, `halted` when its
+declared status is one of the sequence's `halt_statuses` (the sequence ends
+there), and `escalated` when the step failed and the sequence is escalating
+(`on_failure="escalate"`). `duration_s` is wall-clock seconds from the step's
+start event to its completion — it includes any approval wait if the step
+paused mid-flight — and is omitted when unknown (a turn resumed from a
+checkpoint written before this event existed). Completed events stream in
+completion order: a nested sequence's internal steps complete before the
+outer sequence's marker for that sequence step.
+
+Where the events surface (both types, on every streaming path):
+
+- **Responses streaming**: `response.apx_step_started` and
+  `response.apx_step_completed` events with the payload under `step_started` /
+  `step_completed`. Clients that ignore the unknown event types see exactly
+  the text, items and ordering they saw before.
 - **ChatAgent streaming** (`predict_stream`): a chunk with an empty delta and
-  the payload under `custom_outputs["step_started"]` — the same convention as
+  the payload under `custom_outputs["step_started"]` /
+  `custom_outputs["step_completed"]` — the same convention as
   `approval_required`.
-- **`run_graph_turn`**: pass `emit_event=<callback>` and the payload arrives
+- **`run_graph_turn`**: pass `emit_event=<callback>` and each payload arrives
   as a dict; without it the events are dropped.
 - **The compiled graph directly**: stream with `stream_mode` including
-  `"custom"` and read the payload from the `"custom"` items.
+  `"custom"` and read the payloads from the `"custom"` items.
 
-Paths that do not carry it: the non-streaming `invoke`/`predict` paths (no
+Paths that do not carry them: the non-streaming `invoke`/`predict` paths (no
 stream), the `LangGraphExecutor` (text-only surface), and runs whose root
 agent is contract-protected with `subgraphs=False` streaming — there, only the
 root sequence's own steps announce (nested sequences' internals do not stream,

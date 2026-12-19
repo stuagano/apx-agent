@@ -284,6 +284,14 @@ def _run_checks(cwd: Path, *, online: bool, durable: bool) -> list[tuple[str, li
     trace_grants_check = check_trace_table_grants(cwd, auth_ok=auth.status is Status.OK, online=online)
     if trace_grants_check is not None:
         project.append(trace_grants_check)
+    gateway_tracing_check = check_gateway_tracing(
+        cwd, auth_ok=auth.status is Status.OK, online=online
+    )
+    if gateway_tracing_check is not None:
+        project.append(gateway_tracing_check)
+    mlflow_tracing_check = check_mlflow_tracing_config(cwd)
+    if mlflow_tracing_check is not None:
+        project.append(mlflow_tracing_check)
     provenance_check = check_deploy_provenance(
         cwd, auth_ok=auth.status is Status.OK
     )
@@ -1118,6 +1126,117 @@ def check_trace_table_grants(cwd: Path, *, auth_ok: bool, online: bool) -> Check
             f"could not verify trace table grants ({str(exc)[:120]})",
             f"Confirm experiment {experiment_id} exists and this identity can read it.",
         )
+
+
+def _looks_denied(exc: Exception) -> bool:
+    """True when an exception reads as access-denied (doctor style: denied is
+    FAIL; an unavailable or unverifiable result is WARN)."""
+    lower = str(exc).lower()
+    return "permission" in lower or "denied" in lower or "403" in lower
+
+
+def check_gateway_tracing(cwd: Path, *, auth_ok: bool, online: bool) -> Check | None:
+    """Unity Gateway tracing baseline (#1483): routing + usage readability.
+
+    Every apx-agent model call routes through Unity Gateway by construction
+    (``get_llm`` always sets ``use_ai_gateway=True``), so the check reports
+    that routing and verifies the governed record is readable: a one-row probe
+    of ``system.ai_gateway.usage``. Denied → FAIL (the baseline cannot be
+    read); offline, no warehouse, or otherwise unverifiable → WARN; readable →
+    OK. Returns None outside an apx project or when no chat model is declared.
+    """
+    if not _is_apx_project(cwd):
+        return None
+    settings = _declared_settings(cwd)
+    if isinstance(settings, Check):
+        return None  # an import failure is reported once, by check_model_endpoint
+    if not settings.get("model"):
+        return None
+    label = "Unity Gateway tracing"
+    if not auth_ok or not online:
+        reason = "fix Databricks auth first" if not auth_ok else "run doctor --online to verify"
+        return Check(
+            label, Status.WARN,
+            "chat model calls route through Unity Gateway (/ai-gateway/mlflow/v1) "
+            f"by construction; usage readability unverifiable — {reason}",
+            "Run `apx-agent doctor --online` to verify this identity can read "
+            "system.ai_gateway.usage, the governed baseline for model calls.",
+        )
+    from ._defaults import _make_workspace_client  # noqa: PLC0415
+    from ._sql import run_sql  # noqa: PLC0415
+
+    try:
+        ws = _make_workspace_client()
+    except Exception as exc:
+        return Check(label, Status.WARN, f"workspace client unavailable ({str(exc)[:120]})", None)
+    try:
+        run_sql(
+            ws, "SELECT request_id FROM system.ai_gateway.usage LIMIT 1",
+            warm_up=False, poll_timeout_s=10.0,
+        )
+    except Exception as exc:
+        if _looks_denied(exc):
+            return Check(
+                label, Status.FAIL,
+                f"denied reading system.ai_gateway.usage ({str(exc)[:160]}) — the "
+                "governed record of every model call is not readable by this identity",
+                "A metastore admin can grant it: GRANT SELECT ON TABLE "
+                "system.ai_gateway.usage TO `<principal>`.",
+            )
+        return Check(
+            label, Status.WARN,
+            f"could not verify gateway usage readability ({str(exc)[:120]})",
+            "Confirm a SQL warehouse is reachable and system.ai_gateway.usage "
+            "is readable. Unity Gateway tracing: docs/running/tracing.md.",
+        )
+    return Check(
+        label, Status.OK,
+        "chat model calls route through Unity Gateway and system.ai_gateway.usage "
+        "is readable; gateway rows join the MLflow span tree by trace id when the "
+        "unified trace table and gateway trace linking are enabled (admin, Beta)",
+        None,
+    )
+
+
+def check_mlflow_tracing_config(cwd: Path) -> Check | None:
+    """MLflow in-app spans, the detail layer for what the gateway cannot see.
+
+    Reports the layer's configuration: MLflow installed and an experiment
+    bound. UC trace-table grants have their own check
+    (``check_trace_table_grants``). Not installed or no experiment → WARN;
+    configured → OK. Returns None outside an apx project.
+    """
+    if not _is_apx_project(cwd):
+        return None
+    label = "MLflow tracing"
+    from ._mlflow_tracing import is_mlflow_available  # noqa: PLC0415
+
+    if not is_mlflow_available():
+        return Check(
+            label, Status.WARN,
+            "MLflow is not installed — no in-app detail spans (tools, chains, "
+            "handoffs); the Unity Gateway record still covers every model call",
+            "Install the eval extra: pip install 'apx-agent[eval]'.",
+        )
+    experiment: str | None = None
+    try:
+        import tomllib  # noqa: PLC0415
+
+        with (cwd / "pyproject.toml").open("rb") as f:
+            experiment = tomllib.load(f).get("tool", {}).get("apx", {}).get("experiment")
+    except Exception:
+        pass  # an unreadable pyproject is the project-layout check's to report
+    if not experiment:
+        experiment = _local_experiment_id()
+    if not experiment:
+        return Check(
+            label, Status.WARN,
+            "MLflow installed but no experiment is configured — traces go to "
+            "MLflow's currently-active experiment, which may not be the shared one",
+            "Set [tool.apx] experiment = \"/Shared/<your-experiment>\" in "
+            "pyproject.toml (or MLFLOW_EXPERIMENT_ID in the environment).",
+        )
+    return Check(label, Status.OK, f"MLflow installed; experiment {experiment}", None)
 
 
 def check_sub_agents(cwd: Path) -> Check | None:

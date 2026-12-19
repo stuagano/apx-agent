@@ -61,6 +61,22 @@ handoff graph) describes the current graph and how wrappers should adapt.
   `docs/agents/composition.md` documents the shape and the paths that carry
   it.
 
+- **Per-step completed events in a `SequentialAgent` stream (#1480).** Each
+  step now also announces when it ends — `{"type": "step_completed",
+  "sequence", "step", "index", "path", "status", "duration_s"}` — just after
+  it finishes, so a client can mark a step done and show how long it took.
+  `status` is `completed`, `halted` (the step's declared status is one of the
+  sequence's `halt_statuses`) or `escalated` (the step failed in an
+  escalating sequence); `duration_s` is wall-clock seconds from the step's
+  start event, omitted when unknown (a turn resumed from an older
+  checkpoint). The event surfaces on the same paths as `step_started`:
+  `response.apx_step_completed` on the Responses streaming path, an
+  empty-delta chunk with `custom_outputs["step_completed"]` on the ChatAgent
+  path, the `emit_event` callback on `run_graph_turn`, and LangGraph's
+  `"custom"` stream mode on the compiled graph. Text, ordering, start events,
+  approvals and budget accounting are unchanged — clients that ignore the
+  event see exactly what they saw before. Framework nodes announce nothing.
+
 - **Composition registry follow-ups: prebuilt leaves, per-use leaf
   configuration, shared ids, handoff options (#1473).**
   `build_from_registry` takes `agents={id: agent}` to supply prebuilt
@@ -1461,6 +1477,25 @@ handoff graph) describes the current graph and how wrappers should adapt.
   and keeps the truthiness filter that drops the empty-string chunks the
   streamed path emits. No source or behavior change.
 
+### Added
+
+- **Unity Gateway-first tracing, linked to MLflow span trees (#1483).**
+  Every gateway model call now sends the active turn's W3C `traceparent` —
+  the chat client from `get_llm` (sync, async and streaming) and
+  `foundation_model_tool` — so with gateway trace linking enabled (Beta, per
+  workspace) the gateway's span and usage rows carry the same trace id as the
+  MLflow span tree and the governed gateway record joins the in-app detail in
+  plain SQL. A call with no active trace sends no header; a failure to build
+  or attach the header is debug-logged and never fails the model call; set
+  `APX_AGENT_TRACEPARENT=0` to turn propagation off. `apx-agent doctor` gains
+  two checks: `Unity Gateway tracing` (chat calls route through the gateway
+  and `system.ai_gateway.usage` is readable — denied is FAIL, unverifiable is
+  WARN) and `MLflow tracing` (MLflow installed and an experiment bound — WARN
+  when not).
+  [docs/running/tracing.md](docs/running/tracing.md) now leads with Unity
+  Gateway tracing as the default baseline and MLflow spans as the detail
+  layer, including the admin-enabled pieces (unified trace table, gateway
+  trace linking) and a SQL join example.
 - **`tools list` reads UC function tags, and marks them unavailable when it
   can't (#1484).** Function rows now carry the function's real UC tags as
   `key=value` strings, read from the UC entity tag-assignment API (one

@@ -1,11 +1,41 @@
 # Tracing
 
+apx-agent traces in two layers. **Unity Gateway tracing is the default baseline**: every model call apx-agent makes goes through Unity Gateway, and the gateway records each one — governed, admin-visible, no in-app setup. **MLflow in-app spans are the detail layer**: tools, chains, handoffs and the `apx.*` attributes the gateway cannot see. The two join on the W3C trace id (below).
+
+## Unity Gateway: the governed baseline for model calls
+
+Every model call apx-agent makes routes through Unity Gateway (`/ai-gateway/mlflow/v1`) — `get_llm` always sets `use_ai_gateway=True`, and `foundation_model_tool` posts to the gateway directly. The gateway records each request in the `system.ai_gateway.usage` system table (tokens, latency, status, requester, `request_id` / `invocation_id`). When a metastore admin also configures the **unified trace table** (Beta — enable Enhanced Unity Gateway in the account console Previews, then Unity Gateway → Observability → Traces → Configure tracing), the gateway writes one OpenTelemetry span per request to that Unity Catalog table, with `trace_id`, `span_id`, `service_name` and the request's OTel attributes.
+
+### How gateway rows join to MLflow span trees
+
+apx-agent sends the active turn's W3C `traceparent` header on **every gateway model call** — the chat model from `get_llm` (sync, async and streaming) and every `foundation_model_tool` call. With **gateway trace linking** (Beta, enabled per workspace — contact your Databricks account team), the gateway adopts the incoming trace context for Unity Catalog model services and MCP requests, so the gateway's span and usage row carry the same trace id as the turn's MLflow span tree. The gateway does not forward the trace context to the upstream model provider. Where trace linking is not enabled, the header is ignored and nothing breaks.
+
+- **A call with no active trace sends no header** — there is no trace to link to.
+- **Opt out with one setting**: set `APX_AGENT_TRACEPARENT=0` to stop sending the header entirely. Existing configs need no change; propagation is on by default.
+- **Propagation never fails a model call**: a failure to build or attach the header is logged at debug level and the call goes out without it.
+
+Joining is plain SQL on the shared trace id. MLflow records the id as `tr-<hex>` (same 32-hex value as the OTel `trace_id`), so:
+
+```sql
+-- Gateway request spans next to the application's MLflow spans for one trace.
+-- The unified trace table is clustered by `time`; filter on it.
+SELECT g.trace_id, g.span_id, g.service_name, g.name AS gateway_span,
+       s.span_id AS mlflow_span, s.name AS mlflow_span_name
+FROM <catalog>.<schema>.unity_gateway_otel_spans g
+JOIN <mlflow_catalog>.<mlflow_schema>.<table_prefix>_otel_spans s
+  ON s.trace_id = g.trace_id
+WHERE g.time > now() - INTERVAL 1 DAY
+  AND g.trace_id = '<32-hex-trace-id>';  -- MLflow's tr-<hex>, prefix stripped
+```
+
+The parts an admin must enable: the unified trace table (metastore admin, Beta) and gateway trace linking (per workspace, Beta). Everything else needs no setup. Usage rows do **not** carry a top-level trace id — the documented place one can appear is `invocation_metadata.trace_id`, populated when tracing context was available for the request and NULL otherwise. `apx-agent doctor` checks both layers: gateway routing and usage readability (denied → FAIL, unverifiable → WARN) and the MLflow detail layer's configuration.
+
+## MLflow in-app spans: the detail layer
+
 Every apx-agent run is traced automatically. No configuration required — when MLflow is installed, spans are emitted for every agent invocation, tool call, and model call. Traces flow into the dev UI during local development and into Databricks Managed MLflow when deployed.
 
 > **Coming from OpenAI Agents SDK or ADK?**
 > This is equivalent to OpenAI Agents SDK's tracing (OpenAI backend → MLflow) and ADK's built-in Cloud Trace integration. Same mental model: automatic, per-request, structured.
-
-## How tracing works
 
 apx-agent emits MLflow spans at three levels for every request:
 

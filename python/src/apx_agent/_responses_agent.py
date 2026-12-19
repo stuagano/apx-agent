@@ -1615,12 +1615,17 @@ def compile_to_responses_agent(
                             )
                         continue
                     if mode == "custom":
-                        # Per-step agent-start events (#1468): a new event type
-                        # clients that ignore it never see.
+                        # Per-step agent start/completed events (#1468, #1480):
+                        # new event types clients that ignore them never see.
                         if isinstance(data, dict):
-                            yield ResponsesAgentStreamEvent.model_validate(
-                                {"type": "response.apx_step_started", "step_started": data}
-                            )
+                            if data.get("type") == "step_completed":
+                                yield ResponsesAgentStreamEvent.model_validate(
+                                    {"type": "response.apx_step_completed", "step_completed": data}
+                                )
+                            else:
+                                yield ResponsesAgentStreamEvent.model_validate(
+                                    {"type": "response.apx_step_started", "step_started": data}
+                                )
                         continue
                     if not isinstance(data, dict):
                         continue
