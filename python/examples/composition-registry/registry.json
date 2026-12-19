@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "agents": {
+    "classify": {
+      "prompt_file": "prompts/classify.md",
+      "description": "Classifies an incoming support ticket.",
+      "output": {
+        "type": "object",
+        "properties": {
+          "category": {"type": "string", "description": "The ticket area, e.g. billing, technical or account."},
+          "urgency": {"type": "string", "description": "low or high."},
+          "summary": {"type": "string", "description": "One sentence restating the ticket."}
+        },
+        "required": ["category", "urgency", "summary"]
+      },
+      "output_key": "triage"
+    },
+    "draft": {
+      "prompt_file": "prompts/draft.md",
+      "description": "Drafts the reply for a classified ticket.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "category": {"type": "string"},
+          "urgency": {"type": "string"},
+          "summary": {"type": "string"}
+        },
+        "required": ["category", "summary"]
+      },
+      "input_key": "triage"
+    },
+    "pipeline": {
+      "sequence": ["classify", "draft"]
+    },
+    "support_team": {
+      "handoff": {"start": "classify", "members": ["classify", "draft"]}
+    }
+  }
+}

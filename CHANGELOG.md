@@ -6,6 +6,28 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Declarative composition registry: build `LlmAgent`, `SequentialAgent` and
+  `HandoffAgent` from JSON or YAML (#1465).** A registry names agents and
+  composes them by id — agent entries (`prompt` or `prompt_file`, `tools`,
+  `input`/`output` contracts with their state keys), `{"sequence": [ids]}`
+  entries and `{"handoff": {"start": id, "members": [ids]}}` entries — and
+  one builder, `build_from_registry`, turns it into the agents by calling the
+  existing constructors, so the construction-time contract checks (#1451)
+  apply unchanged and adding an agent is a registry entry plus a prompt, with
+  no Python agent classes. Tool declarations reuse the workflow spec's
+  `ToolSpec` vocabulary (`python` entrypoints, `uc_function`, `genie_space`
+  and `mcp_service` with its allowlist, all built offline) and a
+  caller-supplied tool mapping takes precedence; an unknown tool id fails
+  with an error naming the entry and the tool. Validation fails closed on
+  unknown fields, unknown ids, duplicate ids, cycles and a handoff `start`
+  outside its members, with every error naming the entry and field. Contract
+  schemas are inline JSON Schema compiled to Pydantic models (shared per
+  schema text, so identical declarations check as the same type). The format
+  ships a checked-in JSON Schema
+  (`schemas/composition_registry_v1.schema.json`), docs in
+  `docs/agents/composition.md` and a runnable
+  `python/examples/composition-registry/` app whose only Python is the
+  loader call.
 - **A `HandoffAgent` step inside a `SequentialAgent` is reliable (#1453).**
   Fixed pipelines can mix fixed and model-routed stages — `SequentialAgent`
   owns the order and a nested `HandoffAgent` routes between its members. A
