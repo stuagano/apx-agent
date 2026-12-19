@@ -44,6 +44,11 @@ tools:
     kind: genie_space
     space_id: <genie-space-id>
     description: Answers questions about the spend policy (limits, allowed categories).
+  receipt-archive:
+    kind: mcp_service
+    name: <catalog>.<schema>.receipt_archive
+    description: MCP service over the receipt archive; only the allowlisted tools are in scope.
+    tools: [find_receipt, get_receipt_image]
 
 policies:
   reimbursement-needs-approval:
@@ -54,7 +59,8 @@ policies:
 steps:
   - id: fetch_expenses
     name: Fetch expenses
-    tools: [expenses-by-employee]
+    agent: <agent-name>
+    tools: [expenses-by-employee, receipt-archive]
     goal: |
       Call the `expenses-by-employee` UC function for the employee named in
       the run's inputs and return the raw expense rows unchanged.
