@@ -6,6 +6,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+- **Workflow specs declare UC MCP services and registered agents (#1435).**
+  The declarative workflow spec v1 gains a `mcp_service` tool kind — a
+  three-part Unity Catalog MCP service name plus an optional `tools`
+  allowlist of the service's tools — and a per-step `agent` field that
+  references a registered agent by name instead of a URL or an inline
+  definition. Validation rejects malformed service names and unknown kinds
+  with errors that name the field and the offending value; existing v1 specs
+  validate unchanged. Resolution stays declarative: the compiler reports both
+  as platform gaps, and `docs/design/workflow-spec.md` documents how the Tool
+  Registry (Unity Catalog through Unity Gateway) and the Agent Registry would
+  resolve them at runtime. The expense-approval example declares one of each.
 - **`apx-agent tools list` discovers governed tools in one place (#1431).**
   The read-only command extends `uc tools` (Unity Catalog functions only) to
   every kind the Tool Registry governs through Unity Gateway: Unity Catalog

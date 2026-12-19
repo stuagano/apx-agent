@@ -186,8 +186,21 @@
     },
     "StepSpec": {
       "additionalProperties": false,
-      "description": "One workflow step: the platform graph fields plus apx declarations.\n\n``id``/``name``/``goal``/``depends_on`` map to the platform step format;\n``tools``/``gate``/``output`` are declarations the compiler reports as\nunrepresentable on the platform today.",
+      "description": "One workflow step: the platform graph fields plus apx declarations.\n\n``id``/``name``/``goal``/``depends_on`` map to the platform step format;\n``tools``/``gate``/``output``/``agent`` are declarations the compiler\nreports as unrepresentable on the platform today. ``agent`` names a\nregistered agent (Agent Registry) to run the step, resolved at runtime.",
       "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent"
+        },
         "depends_on": {
           "items": {
             "type": "string"
@@ -257,7 +270,7 @@
     },
     "ToolSpec": {
       "additionalProperties": false,
-      "description": "A declared tool: a UC function, a Genie space, or a Python entrypoint.\n\nEach kind takes exactly one locator field: ``name`` (three-part UC name),\n``space_id`` (Genie space) or ``entrypoint`` (``module:function``).",
+      "description": "A declared tool: a UC function, a UC MCP service, a Genie space, or a\nPython entrypoint.\n\nEach kind takes exactly one locator field: ``name`` (three-part UC name),\n``space_id`` (Genie space) or ``entrypoint`` (``module:function``). A\n``mcp_service`` also takes an optional ``tools`` allowlist naming which of\nthe service's tools the workflow may call.",
       "properties": {
         "description": {
           "anyOf": [
@@ -287,7 +300,8 @@
           "enum": [
             "uc_function",
             "genie_space",
-            "python"
+            "python",
+            "mcp_service"
           ],
           "title": "Kind",
           "type": "string"
@@ -315,6 +329,21 @@
           ],
           "default": null,
           "title": "Space Id"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tools"
         }
       },
       "required": [

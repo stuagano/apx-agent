@@ -45,6 +45,10 @@
       "reason": "a saved workflow declares no tools; the executing agent picks tools itself"
     },
     {
+      "path": "tools.receipt-archive",
+      "reason": "a saved workflow declares no tools; the executing agent picks tools itself"
+    },
+    {
       "path": "policies.reimbursement-needs-approval",
       "reason": "the platform has no policy declarations on saved workflows"
     },
@@ -55,6 +59,10 @@
     {
       "path": "steps[0].output",
       "reason": "a platform step has no typed output declaration"
+    },
+    {
+      "path": "steps[0].agent",
+      "reason": "a platform step has no agent binding; the named agent is resolved from the Agent Registry when the workflow runs"
     },
     {
       "path": "steps[1].tools",
