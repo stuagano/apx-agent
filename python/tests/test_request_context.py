@@ -245,11 +245,12 @@ def test_request_context_reaches_the_receiving_member_after_handoff(
     chat: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: list[dict[str, Any]] = []
+    # transfer_ends_turn=True: triage's turn ends at the transfer, so the next
+    # model call is billing's (the receiving member).
     model = _ScriptedModel(scripted=[
         AIMessage(content="", tool_calls=[
             {"name": "transfer_to_billing", "args": {}, "id": "tc-1"},
         ]),
-        AIMessage(content="triaged"),  # triage's react loop ends; __check__ routes
         _capture_call(),               # billing's first action after the handoff
         AIMessage(content="done"),
     ])
