@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One blank-string check for the three service policy validators (#1608).**
+  The identical blank rejection copied into `ServicePolicy._non_empty`,
+  `ServicePolicyTarget._target_must_be_non_empty` and
+  `ServicePolicyAttachment._non_empty` now lives once in a private
+  `_require_non_blank` helper in `_service_policies.py`; each validator keeps
+
 - **One durable-target compatibility check for the Apps API deploy and doctor
   preflight (#1607).** The identical `inspect_target(..., target="durable_agent_server")`,
   declared-memory test and conditional `require_compatible()` copied into
