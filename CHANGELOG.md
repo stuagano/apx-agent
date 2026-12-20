@@ -1771,6 +1771,14 @@ handoff graph) describes the current graph and how wrappers should adapt.
   `$(uuidgen)` — the envelope model requires a UUID, and a fresh one per
   invocation, since resubmitting the same id is treated as a retry. Docs only.
 
+### Removed
+
+- **The strands-migration example README (#1501).** Its invoke examples sent
+  the literal placeholder `"<uuid>"` as the envelope `id` and `session_id`, so
+  a reader copying them unchanged sent the text `<uuid>` where a UUID is
+  required. The walkthrough is removed rather than fixed; the example itself —
+  `before/`, `after/` and `MIGRATION.patch` — is unchanged.
+
 ## [0.7.3] — 2026-11-08
 
 Headline: declared agent memory does real work (context-window trim,
