@@ -320,7 +320,7 @@ from ._tool_scope import ScopeDenied, ScopeGuard, ToolScope
 
 # Event sink for validated step outputs (#1467); registry-declared
 # subscriptions and their dispatcher (#1541)
-from ._event_dispatch import EventDispatcher, registry_subscribers
+from ._event_dispatch import DedupeStore, EventDispatcher, registry_subscribers
 from ._event_sink import EVENT_SINK, EventSink
 
 # Policies — ALLOW / ASK / DENY governance with human-in-the-loop approvals
@@ -522,6 +522,7 @@ __all__ = [
     "load_composition_registry",
     "parse_composition_registry",
     "registry_subscribers",
+    "DedupeStore",
     "PlatformOperation",
     "declare_platform_operations",
     "generate_platform_client",
