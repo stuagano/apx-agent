@@ -173,6 +173,14 @@ def _require_profile(profile: str) -> None:
         raise ValueError("an explicit Databricks profile is required; pass --profile <name>")
 
 
+def _require_executable_plan(profile: str, plan: NativePolicyPlan) -> None:
+    """Fail closed on a blank profile or unsupported operations before any transport call."""
+
+    _require_profile(profile)
+    if plan.unsupported:
+        raise ServicePolicyCapabilityError("; ".join(plan.unsupported))
+
+
 def apply_native_policy_plan(
     plan: NativePolicyPlan,
     *,
@@ -181,9 +189,7 @@ def apply_native_policy_plan(
 ) -> NativePolicyApplyReceipt:
     """Apply supported operations and fail closed on any transport error."""
 
-    _require_profile(profile)
-    if plan.unsupported:
-        raise ServicePolicyCapabilityError("; ".join(plan.unsupported))
+    _require_executable_plan(profile, plan)
     applied: list[dict[str, Any]] = []
     for operation in plan.operations:
         response = transport.apply(operation, profile=profile)
@@ -205,9 +211,7 @@ def verify_native_policy_plan(
 ) -> NativePolicyVerification:
     """Read back each operation and distinguish observed/mismatch state."""
 
-    _require_profile(profile)
-    if plan.unsupported:
-        raise ServicePolicyCapabilityError("; ".join(plan.unsupported))
+    _require_executable_plan(profile, plan)
     statuses: list[dict[str, Any]] = []
     for operation in plan.operations:
         response = transport.read(operation, profile=profile)

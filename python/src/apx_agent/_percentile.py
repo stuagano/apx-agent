@@ -1,4 +1,4 @@
-"""Shared nearest-rank latency percentile helper used by eval sweeps, canary analysis, the dev UI and handoff comparison."""
+"""Shared nearest-rank latency percentile and pass-rate formatting helpers used by eval sweeps, canary analysis, the dev UI and handoff comparison."""
 
 from __future__ import annotations
 
@@ -14,3 +14,9 @@ def _percentile(values: list[int], percentile: int) -> int | None:
     # Nearest-rank — fine for the small samples (~hundreds) we expect.
     idx = max(0, min(len(values) - 1, int(round(len(values) * percentile / 100)) - 1))
     return values[idx]
+
+
+def _pct(rate: float | None) -> str:
+    if rate is None:
+        return "n/a"
+    return f"{rate * 100:.0f}%"

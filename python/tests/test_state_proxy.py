@@ -1,5 +1,8 @@
 import logging
 
+import pytest
+
+from apx_agent._native_input import NATIVE_ARTIFACTS_KEY
 from apx_agent._session_state import _warned_scoped_keys
 from apx_agent._state_proxy import StateProxy
 
@@ -62,3 +65,31 @@ def test_none_source_behaves_as_empty():
     assert p.get("a") is None
     p["a"] = 1
     assert p.delta == {"a": 1}
+
+
+def test_reserved_native_artifact_key_rejected_on_write_and_delete():
+    p = StateProxy({NATIVE_ARTIFACTS_KEY: {"a": 1}})
+    with pytest.raises(
+        ValueError, match="Native artifact state is reserved for the framework"
+    ):
+        p[NATIVE_ARTIFACTS_KEY] = {"a": 2}
+    with pytest.raises(
+        ValueError, match="Native artifact state is reserved for the framework"
+    ):
+        del p[NATIVE_ARTIFACTS_KEY]
+    assert p.dirty is False
+
+
+def test_app_scoped_key_rejected_on_write_and_delete():
+    p = StateProxy({"app:name": "x"})
+    with pytest.raises(ValueError, match="cannot be written at runtime"):
+        p["app:name"] = "y"
+    with pytest.raises(ValueError, match="cannot be written at runtime"):
+        del p["app:name"]
+
+
+def test_ordinary_key_write_and_delete_recorded():
+    p = StateProxy({"a": 1})
+    p["b"] = 2
+    del p["a"]
+    assert p.delta == {"b": 2, "a": None}

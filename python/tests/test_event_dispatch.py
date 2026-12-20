@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -24,6 +25,28 @@ from apx_agent._event_dispatch import (
     EventDispatcher,
     registry_subscribers,
 )
+
+
+@pytest.fixture(autouse=True)
+def _close_dispatchers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Close every dispatcher's background loop thread after each test.
+
+    Each :class:`EventDispatcher` runs its own asyncio loop thread; left
+    open, this file leaks one thread (and loop) per test, which starves the
+    xdist workers on CI — the same leftover-threads failure mode that
+    disabled MLflow autolog in conftest.
+    """
+    created: list[EventDispatcher] = []
+    init = EventDispatcher.__init__
+
+    def tracking_init(self: EventDispatcher, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(EventDispatcher, "__init__", tracking_init)
+    yield
+    for dispatcher in created:
+        dispatcher.close()
 
 
 def _leaf(**extra: Any) -> dict[str, Any]:
@@ -746,3 +769,21 @@ def test_custom_skip_event_types_are_never_dispatched() -> None:
     dispatcher.emit(_event("source", {}, type_="watcher.skipped", request_id="r1"))
     dispatcher.drain()
     assert calls == []  # diagnostics never match, whatever they are named
+
+
+def test_close_stops_the_loop_thread_and_a_later_emit_still_works() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}))
+    dispatcher.emit(_event("source", {"n": 1}, request_id="r1"))
+    thread = dispatcher._thread
+    assert thread is not None and thread.is_alive()
+    dispatcher.close()
+    assert not thread.is_alive()
+    assert dispatcher._loop is None
+    dispatcher.emit(_event("source", {"n": 2}, request_id="r2"))  # starts a fresh loop
+    dispatcher.drain()
+    # close let the pre-close dispatch finish; the post-close emit ran too
+    assert [call["payload"]["n"] for call in calls] == [1, 2]
+    dispatcher.close()  # idempotent
+    assert dispatcher._loop is None

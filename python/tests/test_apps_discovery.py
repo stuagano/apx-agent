@@ -16,7 +16,11 @@ import pytest
 from click.testing import CliRunner
 
 from apx_agent import _apps_discovery
-from apx_agent._apps_discovery import AppAgentInfo, discover_app_agents
+from apx_agent._apps_discovery import (
+    AppAgentInfo,
+    _collect_candidates,
+    discover_app_agents,
+)
 from apx_agent.cli import main
 
 
@@ -110,6 +114,54 @@ def test_env_seed_rejects_non_apps_http_prefix(monkeypatch):
         "meta=http://169.254.169.254/,bad=https://evil.example/",
     )
     assert _apps_discovery._env_app_candidates() == []
+
+
+def test_duplicate_workspace_urls_are_listed_once(monkeypatch):
+    monkeypatch.setattr(_apps_discovery, "_env_app_candidates", lambda: [])
+    ws = _ws([
+        _app("first", "https://dup.example", "RUNNING"),
+        _app("second", "https://dup.example", "STOPPED"),
+    ])
+    assert _collect_candidates(ws) == [("first", "https://dup.example")]
+
+
+def test_workspace_app_wins_over_env_duplicate(monkeypatch):
+    monkeypatch.setattr(
+        _apps_discovery,
+        "_env_app_candidates",
+        lambda: [("env-name", "https://shared.example")],
+    )
+    ws = _ws([_app("ws-name", "https://shared.example", "RUNNING")])
+    assert _collect_candidates(ws) == [("ws-name", "https://shared.example")]
+
+
+def test_trailing_slash_does_not_duplicate(monkeypatch):
+    monkeypatch.setattr(_apps_discovery, "_env_app_candidates", lambda: [])
+    ws = _ws([
+        _app("plain", "https://slash.example", "RUNNING"),
+        _app("slashed", "https://slash.example/", "RUNNING"),
+    ])
+    assert _collect_candidates(ws) == [("plain", "https://slash.example")]
+
+
+def test_candidate_order_workspaces_first_then_env(monkeypatch):
+    monkeypatch.setattr(
+        _apps_discovery,
+        "_env_app_candidates",
+        lambda: [("env-a", "https://env-a.example"), ("env-b", "https://env-b.example")],
+    )
+    ws = _ws([
+        _app("ws-b", "https://ws-b.example", "RUNNING"),
+        SimpleNamespace(url="https://noname.example"),  # no name attr → "?"
+        _app("ws-a", "https://ws-a.example", "RUNNING"),
+    ])
+    assert _collect_candidates(ws) == [
+        ("ws-b", "https://ws-b.example"),
+        ("?", "https://noname.example"),
+        ("ws-a", "https://ws-a.example"),
+        ("env-a", "https://env-a.example"),
+        ("env-b", "https://env-b.example"),
+    ]
 
 
 def test_probe_card_blocks_off_allowlist_before_http(monkeypatch):
