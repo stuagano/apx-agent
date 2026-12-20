@@ -165,18 +165,14 @@ def capture_caller_identity(headers: "DatabricksAppsHeaders | None") -> CallerId
     cannot be resolved fails before any work starts rather than falling back to
     the app service principal (same fail-closed posture as the sync path, G2).
     """
-    from ._obo import resolve_no_obo_or_raise
+    from ._obo import resolve_caller_token, resolve_no_obo_or_raise
 
     if headers is None:
         # Local dev / compile path without request headers: no-op outside
         # Apps; raises ApxIdentityError inside Apps without an opt-out.
         resolve_no_obo_or_raise()
         return CallerIdentity(owner=None, token=None, host=None)
-    token = headers.token.get_secret_value() if headers.token is not None else None
-    if token is None and headers.auth_headers is not None:
-        # Durable host: resolve the request-user token NOW; a closed request
-        # context raises here — fail closed, nothing is spawned.
-        token = headers.auth_headers()["Authorization"].removeprefix("Bearer ")
+    token = resolve_caller_token(headers)
     if token is None:
         resolve_no_obo_or_raise()
     return CallerIdentity(owner=headers.user_id, token=token, host=headers.host)

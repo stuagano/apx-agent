@@ -288,6 +288,57 @@ def test_caller_traceparent_wins_over_propagation(_no_traceparent_env, monkeypat
     assert captured["extra_headers"]["traceparent"] == caller_tp
 
 
+def test_get_llm_sends_active_traceparent_on_astream(_no_traceparent_env, monkeypatch):
+    """``_astream`` stays an async generator under the wrapper (#1572): the
+    streamed chunks come through and the header still rides the request."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from openai.types.chat import ChatCompletionChunk
+    from openai.types.chat.chat_completion_chunk import Choice, ChoiceDelta
+
+    def _chunk(text: str) -> ChatCompletionChunk:
+        return ChatCompletionChunk(
+            id="chatcmpl-test",
+            model="system.ai.claude-sonnet-4-6",
+            object="chat.completion.chunk",
+            created=1,
+            choices=[
+                Choice(index=0, delta=ChoiceDelta(role="assistant", content=text))
+            ],
+        )
+
+    _activate_span(monkeypatch)
+    llm = get_llm("databricks-claude-sonnet-4-6")
+    captured = {}
+
+    async def fake_create(**kwargs):
+        captured.update(kwargs)
+
+        async def _stream():
+            for text in ("hel", "lo"):
+                yield _chunk(text)
+
+        return _stream()
+
+    client = MagicMock()
+    client.chat.completions.create = fake_create
+    object.__setattr__(llm, "async_client", client)
+
+    from langchain_core.messages import HumanMessage
+
+    async def _collect():
+        return [
+            chunk.message.content
+            async for chunk in llm._astream(messages=[HumanMessage(content="hi")])
+        ]
+
+    chunks = asyncio.run(_collect())
+
+    assert chunks == ["hel", "lo"]
+    assert captured["extra_headers"]["traceparent"] == TP
+
+
 def test_get_llm_sends_active_traceparent_on_agenerate(_no_traceparent_env, monkeypatch):
     """Async model calls (``ainvoke``/``astream``) propagate the same header."""
     import asyncio
@@ -315,6 +366,12 @@ def test_get_llm_sends_active_traceparent_on_agenerate(_no_traceparent_env, monk
 
 def test_get_llm_wraps_all_four_call_paths(_no_traceparent_env):
     """Sync, async and streaming funnels all carry the per-request injection."""
+    import inspect
+
     llm = get_llm("databricks-claude-sonnet-4-6")
     for name in ("_generate", "_stream", "_agenerate", "_astream"):
         assert name in llm.__dict__, f"{name} is not wrapped per-instance"
+    # The wrapper keeps each path's shape: coroutines stay coroutines and the
+    # async generator stays an async generator (#1572).
+    assert inspect.iscoroutinefunction(llm.__dict__["_agenerate"])
+    assert inspect.isasyncgenfunction(llm.__dict__["_astream"])
