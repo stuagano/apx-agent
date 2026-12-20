@@ -110,6 +110,13 @@ All notable changes to apx-agent. Format loosely follows
   digest in a private `_resource_digest` helper; both callers keep their own
   fallback, kind suffix and truncation. No behavior or public API change.
 
+- **One `apx.apps.app_name` tag key for the Apps registry and the fleet
+  resolver (#1552).** The `APP_NAME_TAG` constant defined twice, in
+  `_apps_registry.py` and `_fleet.py`, now lives once in `_apps_registry`;
+  `_fleet` imports it and keeps `_fleet.APP_NAME_TAG` importable. No behavior
+  or public API change.
+
+
 - **One status-entry content-field lookup in the Omnigent conformance kit
   (#1589).** The identical lookup copied into `_step_state` and `_content_text`
   (`_omnigent_conformance.py`) — reading `entry.get("content")` and returning
