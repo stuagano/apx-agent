@@ -31,6 +31,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One attribute-or-dict-key lookup for the tool list and the Genie trace
+  reader (#1545).** The identical `_attr` / `_field` helper copied into
+  `_tools_list.py` and `genie_trace.py` now lives once in a private
+  `_attr_lookup.py`; both import it and keep their old private names
+  importable. No behavior or public API change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
