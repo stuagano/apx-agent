@@ -18,6 +18,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One Databricks Apps URL to app-name parser for remote resolution and
+  LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
+  into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
+  `_app_url.py`; both import it and keep their old private names importable.
+  No behavior or public API change.
+
 - **One static `ResourceSpec` identifier reader for the preview providers
   (#1532).** The identical `_uc_table_identifiers` /
   `_lakebase_instance_identifiers` reader copied into `_preview_uc.py` and
