@@ -8,6 +8,30 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration guide and coding-agent skill (#1521).** The documented path for
+  moving a Supervisor Agent or Knowledge Assistant to an apx-agent project:
+  `docs/get-started/migrate-agent-bricks.md` covers preflight, export, plan
+  and blockers, build, deploy with approval, parity, and cutover or rollback,
+  plus the known pitfalls (turn limits, app request timeouts, grounding, user
+  auth, version pins), the request-shape change for callers, and the
+  standalone Knowledge Assistant to Genie Agent path (`migrate ka-to-genie`).
+  A coding-agent skill ships with the package at
+  `apx_agent/_skills/migrate-agent-bricks/SKILL.md`, and the
+  `migrate preflight` prompt points at it.
+
+- **Event dispatcher adapter extensions (#1571).** Conditions take a dotted
+  `field` path into nested payloads and the comparators `eq`, `ne`, `gt`,
+  `gte`, `lt`, `lte`, `in`, `exists` and `truthy` (the existing `equals`,
+  `is_true`, `greater_than` stay as aliases, one comparator per condition);
+  `EventDispatcher` accepts a pluggable `dedupe_store=` (`has`/`add`) so
+  fingerprints persist across restarts, `scope_field=` to take the dedupe
+  scope from an event/request-context field, and `fingerprint_excludes=` to
+  keep named payload keys out of the fingerprint. Subscriptions may rename
+  their skip event per subscriber (`skipped_event_type`, e.g.
+  `<subscriber>.skipped`), and the registry's top-level `subscriptions` list
+  declares specs that name their subscriber — dispatched like per-leaf ones.
+  All defaults unchanged.
+
 - **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
   migration-parity mode compares a source Supervisor Agent with the migrated
   apx-agent app or local dev server (`--current-url`, or `--current-callable`
@@ -86,6 +110,320 @@ All notable changes to apx-agent. Format loosely follows
   `search_traces_kwargs` helper in `_mlflow_tracing.py`; each caller keeps its
   own base arguments (`include_spans` only for the harvest). No behavior or
   public API change.
+
+
+- **One JSON-object body check for the optimize and promote instruction routes
+  (#1614).** The identical `await request.json()` plus "must be a JSON object"
+  422 check copied into `optimize_instructions` and `promote_instructions`
+  (`_dev_routes/edit.py`) now lives once in a private `_json_object_body`
+  helper; both handlers call it and keep their later field validation. No
+  behavior or public API change.
+
+
+- **One trusted-principal gate and namespace-prefix rule for managed memory
+  list and recall (#1613).** The identical check and prefix shaping copied
+  into `ManagedMemoryStore.list` and `ManagedMemoryStore.recall`
+  (`_memory_managed.py`) — a blank `principal_id` raises the trusted-principal
+  `ValueError`, and the namespace becomes `/memories/<namespace>/` or `None` —
+  now live once in private `_require_trusted_principal` and
+  `_namespace_prefix` helpers; both methods call them. No behavior or public
+  API change.
+
+- **One enforced-deny loop for the local input and model Service Policy checks
+  (#1612).** The identical `_check` body copied into
+  `LocalServicePolicyAdapter.for_input` and `for_model`
+  (`_service_policies_local.py`) — the disabled check, the
+  `json.dumps(..., default=str)` content serialization, and the per-attachment
+  `ON_CALL` evaluation that stops at the first enforced deny — now lives once
+  in a private `_call_deny_message` method; `for_input` returns the message
+  and `for_model` raises it as `PermissionError`, each keeping its own default
+  message. No behavior or public API change.
+
+- **One owner check for the A2A task store's `get` and `get_inflight` lookups
+  (#1611).** The identical lookup-and-owner-check copied into `TaskStore.get`
+  and `TaskStore.get_inflight` (`_a2a.py`) — a missing id and a mismatched
+  owner both return `None` so callers cannot probe other users' task ids, and
+  a `None` owner matches only a `None` caller — now lives once in a private
+  `TaskStore._owner_matched` helper; both lookups call it, still under the
+  same lock. No behavior or public API change.
+
+- **One stripped-text check for the gateway refusal text helpers (#1610).** The
+  identical string check, strip and empty check copied into `_short_text` and
+  `_reason_text` (`_gateway_refusal.py`) now lives once in `_reason_text`;
+  `_short_text` calls it and keeps its own limit and newline checks on the
+  stripped text. No behavior or public API change.
+
+- **One candidate-key string lookup for assessment names and rationales
+  (#1609).** The identical key walk and first-match return copied into
+  `_assessment_name` and `_assessment_rationale` (`_labeling.py`) now lives
+  once in a private `_first_usable_string` helper; each caller keeps its own
+  candidate keys and emptiness test (a whitespace-only name is still
+  returned, a whitespace-only rationale is skipped, and a returned rationale
+  keeps its surrounding whitespace). No behavior or public API change.
+
+- **One blank-string check for the three service policy validators (#1608).**
+  The identical blank rejection copied into `ServicePolicy._non_empty`,
+  `ServicePolicyTarget._target_must_be_non_empty` and
+  `ServicePolicyAttachment._non_empty` now lives once in a private
+  `_require_non_blank` helper in `_service_policies.py`; each validator keeps
+
+- **One durable-target compatibility check for the Apps API deploy and doctor
+  preflight (#1607).** The identical `inspect_target(..., target="durable_agent_server")`,
+  declared-memory test and conditional `require_compatible()` copied into
+  `deploy_apps_api` and `preflight_apps_api` (`_apps_api_deploy.py`) now lives
+  once in a private `_require_durable_target_compatible` helper; both call it,
+  and the declared-memory `long_term_memory` exception is unchanged. No
+  behavior or public API change.
+
+
+- **One pass-rate formatter for the handoff comparison verdict and the
+  migration parity report (#1606).** The identical `_pct` copied into
+  `_handoff_compare.py` and `migrate/parity.py` — `"n/a"` for a missing rate,
+  otherwise `f"{rate * 100:.0f}%"` — now lives once as a private helper in
+  `_percentile.py`; both modules import it. No behavior or public API change.
+
+- **One `Annotated` marker scan for the FastAPI and state dependency checks
+  (#1605).** The identical `get_origin(annotation) is Annotated` gate and
+  `get_args` scan copied into `_is_fastapi_dependency` and
+  `_is_state_dependency` (`_inspection.py`) now lives once in a private
+  `_annotated_args` helper; each checker keeps its own metadata test
+  (`isinstance` vs identity). No behavior or public API change.
+
+- **One per-request executor setup for the compile run and stream entry
+  points (#1604).** The identical setup copied into `run_via_compile` and
+  `stream_via_compile` (`_compile_run.py`) — resolving the model, the OBO
+  user client and the service client, then building the `LangGraphExecutor`
+  — now lives once in a private `_request_executor` helper; both entry points
+  call it and keep their own event loops. No behavior or public API change.
+
+- **One cancellation-token lifecycle for the sync and async `cancellable`
+  wrappers (#1603).** The identical setup and cleanup copied into `_wrapper`
+  and `_async_wrapper` (`_cancellation.py`) — creating the `CancelToken`,
+  registering it when a registry is given, injecting it as `cancel_token` for
+  cooperative targets via `setdefault`, and unregistering it in `finally` —
+  now lives once in a private `_token_lifecycle` context manager; both
+  wrappers run their supervised call inside it. No behavior or public API
+  change.
+
+
+- **One recall and remember body for the dep-injected and resolver memory
+  tools (#1602).** The identical post-principal bodies copied into
+  `_recall_dep` / `_recall_resolver` and `_remember_dep` /
+  `_remember_resolver` in `_memory_tools.py` — the `NO_PRINCIPAL` guard,
+  the `RecallOptions` call with the namespace and tag defaults and the
+  markdown formatting, and the `store.add` + saved-id message — now live
+  once in private `_recall_shared` / `_remember_shared` helpers; each tool
+  version passes its own principal provider (a zero-arg callable, so
+  `remember` still validates `importance` before any resolver runs). The
+  `forget` tools are unchanged. No behavior or public API change.
+
+- **One Genie binding-call tagging rule for the sync and async wrappers
+  (#1601).** The identical time-and-tag body copied into `tagged_func` and
+  `tagged_coroutine` in `_tag_genie_bindings` (`_platform_tools.py`) — timing
+  the call from `time.monotonic()`, tagging the error with the binding mode,
+  space id and latency then re-raising, or tagging the result with the tool
+  name and latency and returning it — now lives once in a private
+  `_tagged_binding` context manager; both wrappers run their call inside it.
+  No behavior or public API change.
+
+
+- **One `_session_budget` cap lookup for `cap_for` and `usd_cap_for` (#1600).**
+  The identical lookup copied into both readers in `_budget.py` — read
+  `getattr(agent, "_session_budget", None)`, return `None` when there is no
+  budget or the key is missing — now lives once in a private `_budget_value`
+  helper; both readers call it and keep their own conversions (`cap_for`
+  returns the stored token value unchanged, `usd_cap_for` still wraps in
+  `float`). No behavior or public API change.
+
+- **One suggest-then-create tool flow for the setup and wizard dev UI routes
+  (#1599).** The identical description-to-tool chain copied into
+  `setup_create_tool` and `wizard_generate_tools` (`_dev_routes/setup.py`) —
+  stripping the description, the 400 on a blank one, and the
+  `/_apx/tools/suggest` then `/_apx/tools/new` calls over the ASGI transport —
+  now lives once in a private `_suggest_then_create_tool` helper; both routes
+  call it. No behavior or public API change.
+
+- **One explicit-value-or-env default lookup for the bootstrap target and
+  tracking URI (#1598).** The identical defaulting copied into
+  `_resolve_target` and `_resolve_tracking_uri` (`bootstrap.py`) — return the
+  explicit value when truthy, otherwise read the env var at call time, else
+  the module default — now lives once in a private `_resolve_with_env_default`
+  helper; both resolvers call it. No behavior or public API change.
+
+- **One best-effort attribute cleanup for the checkpointer-pool and store-engine
+  shutdown helpers (#1597).** The identical best-effort shape copied into
+  `close_checkpointer` and `dispose_store_engine` (`_memory_wiring.py`) —
+  read a pool-owning attribute, call its `close`/`dispose`, swallow and
+  debug-log any failure — now lives once in a private
+  `_best_effort_attr_cleanup` helper; both helpers keep their names,
+  signatures, docstrings, attribute, method and exact debug message. No
+  behavior or public API change.
+
+
+- **One attachment-field lookup for the two Genie message extractors (#1596).**
+  The identical loop copied into `_extract_text` and `_extract_generated_sql`
+  (`genie.py`) — returning `str(...)` of the first attachment whose field and
+  nested value are both truthy, `""` otherwise — now lives once in a private
+  `_first_attachment_value` helper; both extractors call it with their own
+  field accessors. No behavior or public API change.
+
+- **One regular-expression compile check for the tenant and identity pattern
+  fields (#1595).** The identical `_compiles` field validator copied into
+  `TenantSqlConfig` (on `tenant_pattern`) and `QueryIdentityConfig` (on
+  `claim_pattern`) — try `re.compile(value)`, raise a `ValueError` naming the
+  field on `re.error` — now lives once in a private `_compiling_pattern`
+  helper in `_models.py` that takes the field name; both validators call it.
+  No behavior or public API change.
+
+
+- **One accessor for an agent's tool functions and sub-agent URLs (#1594).**
+  The identical "if it's an `LlmAgent`, copy the attribute, else `[]`" logic in
+  `_agent_tools` and `_agent_sub_agent_urls` (`_topology.py`) now lives once in
+  a private `_agent_list_attr` helper taking the attribute name; both helpers
+  keep their names and signatures. No behavior or public API change.
+
+- **One MCP-lifecycle shutdown for the two MCP mount functions (#1593).** The
+  identical shutdown handler copied into `mount_mcp_endpoints` and
+  `mount_durable_protocol` (`_wiring.py`) — reading the mount's lifecycle off
+  `app.state`, a no-op when absent, awaiting `__aexit__(None, None, None)`,
+  and logging the mount-prefixed warning on failure — now lives once in a
+  private `_close_mcp_lifecycle` helper; both mounts call it with their own
+  state key and mount name. No behavior or public API change.
+
+- **One caller-principal check for the six hub routes (#1592).** The identical
+  `extract_obo_headers` lookup, `user_id`-or-`user_email` fallback and 401
+  written out in each of the register/list/get/deregister/refresh/invoke hub
+  routes (`_dev_routes/hub.py`) now lives once in a private
+  `_hub_caller_principal` helper; all six routes call it, and the invoke route
+  still runs `_ws_prefer_obo` first. No behavior or public API change.
+
+- **One identifier slug and digest for the two resource name helpers (#1591).**
+  The identical slug construction copied into `_slugify` and `_bounded_name`
+  (`_resources.py`) — catalog/schema prefix drop, `_YML_NAME_SAFE` filter,
+  `./: ` → `-`, `-_` strip, `--` collapse — now lives once in a private
+  `_resource_slug` helper, and the 8-character `sha256(f"{kind}:{identifier}")`
+  digest in a private `_resource_digest` helper; both callers keep their own
+  fallback, kind suffix and truncation. No behavior or public API change.
+
+- **One `apx.apps.app_name` tag key for the Apps registry and the fleet
+  resolver (#1552).** The `APP_NAME_TAG` constant defined twice, in
+  `_apps_registry.py` and `_fleet.py`, now lives once in `_apps_registry`;
+  `_fleet` imports it and keeps `_fleet.APP_NAME_TAG` importable. No behavior
+  or public API change.
+
+
+- **One status-entry content-field lookup in the Omnigent conformance kit
+  (#1589).** The identical lookup copied into `_step_state` and `_content_text`
+  (`_omnigent_conformance.py`) — reading `entry.get("content")` and returning
+  `_text(content.get(key))` when it is a `Mapping`, else `None` — now lives
+  once in a private `_content_field` helper that takes the key; both helpers
+  call it with `"status"` and `"text"`. No behavior or public API change.
+
+- **One decision path for the approve and deny approval routes (#1588).** The
+  two dev-UI routes `POST /_apx/approvals/{id}/approve` and `…/deny` —
+  identical apart from the store method they call: store lookup, the
+  no-store and unknown-id 404s, and the `{id, status, decided_by, decided_at}`
+  body — now share one private `_decide_approval` helper in
+  `_dev_routes/approvals.py`; each route keeps its own decorator, docstring
+  and store method. No behavior or public API change.
+
+- **One request-header reading for the two request tenant resolvers
+  (#1587).** The identical header reading copied into
+  `resolve_request_tenant_id` and `resolve_optional_request_tenant_id`
+  (`_tenant_sql.py`) — coercing the request headers, reading the upstream
+  caller from `X-Forwarded-User` / `X-Forwarded-Email`, and the tenant from
+  `cfg.tenant_header` — now lives once in a private `_resolve_request_tenant`
+  helper that receives the strict or optional resolver as an argument. No
+  behavior or public API change.
+
+
+- **One dict-or-instance options coercion for recall and find-similar prompt
+  assembly (#1585).** The identical coercion copied into
+  `_coerce_recall_options` and `_coerce_find_options` (`_prompt_assembly.py`)
+  — instance passthrough, mapping copy, `tags` list-to-tuple normalization,
+  dataclass construction — now lives once in a private `_coerce_options`
+  helper; both call sites call it with their options class. No behavior or
+  public API change.
+
+- **One bundle-deploy failure check for Apps hot-swap and canary promote
+  (#1583).** The identical `returncode` check and `RuntimeError` copied into
+  `hot_swap_apps` (`_hot_swap_apps.py`) and `promote_canary_app`
+  (`_canary_apps.py`) now lives once in a private `_raise_if_deploy_failed`
+  helper in `_canary_apps.py`; each caller keeps its own command description
+  (hot-swap's includes the `--var` override). No behavior or public API change.
+
+- **One HTML-escape `esc` helper for the Hub and Probe dev UI pages (#1581).**
+  The identical `const esc = (s) => String(...)` arrow function copied into the
+  Hub (`_ui_hub.py`) and Probe (`_ui_probe.py`) page scripts now lives once as
+  `_ESC_JS` in `_ui_nav.py`; both templates interpolate it, keeping each page's
+  own comment and indentation. No behavior or public API change.
+
+- **One inline `escHtml` helper for the dev UI Setup and Edit pages (#1579).**
+  The identical HTML-escape function embedded in the Setup page template
+  (`_ui_setup.py`) and the Edit page template (`_ui_edit.py`) now lives once
+  in `_ESC_HTML_JS` in `_ui_edit.py`; both templates interpolate it, each page
+  keeping its own comment line above the helper. No behavior or public API
+  change; the rendered pages are byte-for-byte unchanged.
+
+- **One human-source conversion for the trace feedback MLflow wrappers
+  (#1577).** The identical string-source-to-`AssessmentSource` conversion in
+  `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
+  `_OBOTraceFeedbackApi.log_feedback` (`_trace_feedback_api.py`) now lives
+  once in a private `_human_source` helper in `_trace_feedback.py`; both
+  wrappers import it and keep their own call paths. No behavior or public API
+  change.
+
+
+- **One caller-OBO-token lookup for the sync delegation path and the sub-agent
+  task snapshot (#1576).** The identical `headers.token` → durable-host
+  `auth_headers()` fallback written out in `_agent_tool.py` and
+  `_sub_agent_tasks.py` now lives once in `_obo.resolve_caller_token`; both
+  call sites use it, each keeping its own no-token / no-headers handling. No
+  behavior or public API change.
+
+- **One Lakebase OAuth token lookup for the checkpointer pool and the SQLAlchemy
+  engine (#1568).** The identical
+  `ws.config.authenticate()["Authorization"].split(" ", 1)[1]` written out in
+  the checkpoint pool's `_mint_token` and the engine's `do_connect` listener now
+  lives once in a private `_lakebase_oauth_token` helper in
+  `_lakebase_engine.py`; both hooks call it and still mint fresh per connection.
+  No behavior or public API change.
+
+- **One tool-name slugifier for publish, HTTP tools and MCP consumption
+  (#1566).** The slug rule duplicated into `_publish.py` now delegates to the
+  shared `_tool_slug._slug` with the same `"tool"` fallback; `_publish._slug`
+  stays importable and callable with one argument. No behavior or public API
+  change.
+
+
+- **One built-page server for the Topology and Discover dev UI routes
+  (#1565).** The identical exists-check / 503 "not built" response /
+  `FileResponse` serving copied into `topology_index` and `discover_ui` now
+  lives once in a private `_built_page.py`; both routes call it with their own
+  page file and UI name. No behavior or public API change.
+
+- **One run-or-offload coroutine runner for the MCP consumer and stateful
+  tools (#1563).** The identical run-in-a-worker-thread-when-a-loop-is-running
+  bridge copied into `_run_sync` (`mcp_consume.py`) and the async-stateful
+  `_sync_bridge` (`_state_tool.py`) now lives once in a private
+  `_coro_runner.py`; both call it and keep the same behavior (current thread
+  with no running loop, one worker thread with its own loop otherwise, and no
+  contextvars copy into the worker). No behavior or public API change.
+
+- **One model-choice and model-client start for the dev UI judge and replay
+  routes (#1562).** The identical model pick, "No model configured" 400 and
+  lazy `databricks_openai` import with its 500 copied into the judge route
+  (`_dev_routes/eval_ui.py`) and the replay route (`_dev_routes/replay.py`)
+  now live once in a private `_model_call.py`; both routes import it. The
+  import still resolves `databricks_openai.AsyncDatabricksOpenAI` at request
+  time. No behavior or public API change.
+
+- **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
+  providers (#1560).** The identical missing-setting and non-blank-string-list
+  validation in `resolve_genie_space_files` (`_preview_genie.py`) and
+  `_uc_include_list` (`_preview_uc.py`) now lives once in a private
+  `_preview_string_list` helper in `_preview_lakebase.py`; each provider keeps
+  its own error message. No behavior or public API change.
 
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
@@ -1841,6 +2179,14 @@ handoff graph) describes the current graph and how wrappers should adapt.
   envelope validation refused the request. The curl now generates the id with
   `$(uuidgen)` — the envelope model requires a UUID, and a fresh one per
   invocation, since resubmitting the same id is treated as a retry. Docs only.
+
+### Removed
+
+- **The strands-migration example README (#1501).** Its invoke examples sent
+  the literal placeholder `"<uuid>"` as the envelope `id` and `session_id`, so
+  a reader copying them unchanged sent the text `<uuid>` where a UUID is
+  required. The walkthrough is removed rather than fixed; the example itself —
+  `before/`, `after/` and `MIGRATION.patch` — is unchanged.
 
 ## [0.7.3] — 2026-11-08
 
