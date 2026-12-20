@@ -8,6 +8,30 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration guide and coding-agent skill (#1521).** The documented path for
+  moving a Supervisor Agent or Knowledge Assistant to an apx-agent project:
+  `docs/get-started/migrate-agent-bricks.md` covers preflight, export, plan
+  and blockers, build, deploy with approval, parity, and cutover or rollback,
+  plus the known pitfalls (turn limits, app request timeouts, grounding, user
+  auth, version pins), the request-shape change for callers, and the
+  standalone Knowledge Assistant to Genie Agent path (`migrate ka-to-genie`).
+  A coding-agent skill ships with the package at
+  `apx_agent/_skills/migrate-agent-bricks/SKILL.md`, and the
+  `migrate preflight` prompt points at it.
+
+- **Event dispatcher adapter extensions (#1571).** Conditions take a dotted
+  `field` path into nested payloads and the comparators `eq`, `ne`, `gt`,
+  `gte`, `lt`, `lte`, `in`, `exists` and `truthy` (the existing `equals`,
+  `is_true`, `greater_than` stay as aliases, one comparator per condition);
+  `EventDispatcher` accepts a pluggable `dedupe_store=` (`has`/`add`) so
+  fingerprints persist across restarts, `scope_field=` to take the dedupe
+  scope from an event/request-context field, and `fingerprint_excludes=` to
+  keep named payload keys out of the fingerprint. Subscriptions may rename
+  their skip event per subscriber (`skipped_event_type`, e.g.
+  `<subscriber>.skipped`), and the registry's top-level `subscriptions` list
+  declares specs that name their subscriber — dispatched like per-leaf ones.
+  All defaults unchanged.
+
 - **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
   migration-parity mode compares a source Supervisor Agent with the migrated
   apx-agent app or local dev server (`--current-url`, or `--current-callable`
@@ -83,6 +107,81 @@ All notable changes to apx-agent. Format loosely follows
   Hub (`_ui_hub.py`) and Probe (`_ui_probe.py`) page scripts now lives once as
   `_ESC_JS` in `_ui_nav.py`; both templates interpolate it, keeping each page's
   own comment and indentation. No behavior or public API change.
+
+- **One human-source conversion for the trace feedback MLflow wrappers
+  (#1577).** The identical string-source-to-`AssessmentSource` conversion in
+  `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
+  `_OBOTraceFeedbackApi.log_feedback` (`_trace_feedback_api.py`) now lives
+  once in a private `_human_source` helper in `_trace_feedback.py`; both
+  wrappers import it and keep their own call paths. No behavior or public API
+  change.
+
+
+- **One caller-OBO-token lookup for the sync delegation path and the sub-agent
+  task snapshot (#1576).** The identical `headers.token` → durable-host
+  `auth_headers()` fallback written out in `_agent_tool.py` and
+  `_sub_agent_tasks.py` now lives once in `_obo.resolve_caller_token`; both
+  call sites use it, each keeping its own no-token / no-headers handling. No
+  behavior or public API change.
+
+- **One Lakebase OAuth token lookup for the checkpointer pool and the SQLAlchemy
+  engine (#1568).** The identical
+  `ws.config.authenticate()["Authorization"].split(" ", 1)[1]` written out in
+  the checkpoint pool's `_mint_token` and the engine's `do_connect` listener now
+  lives once in a private `_lakebase_oauth_token` helper in
+  `_lakebase_engine.py`; both hooks call it and still mint fresh per connection.
+  No behavior or public API change.
+
+- **One tool-name slugifier for publish, HTTP tools and MCP consumption
+  (#1566).** The slug rule duplicated into `_publish.py` now delegates to the
+  shared `_tool_slug._slug` with the same `"tool"` fallback; `_publish._slug`
+  stays importable and callable with one argument. No behavior or public API
+  change.
+
+
+- **One built-page server for the Topology and Discover dev UI routes
+  (#1565).** The identical exists-check / 503 "not built" response /
+  `FileResponse` serving copied into `topology_index` and `discover_ui` now
+  lives once in a private `_built_page.py`; both routes call it with their own
+  page file and UI name. No behavior or public API change.
+
+- **One run-or-offload coroutine runner for the MCP consumer and stateful
+  tools (#1563).** The identical run-in-a-worker-thread-when-a-loop-is-running
+  bridge copied into `_run_sync` (`mcp_consume.py`) and the async-stateful
+  `_sync_bridge` (`_state_tool.py`) now lives once in a private
+  `_coro_runner.py`; both call it and keep the same behavior (current thread
+  with no running loop, one worker thread with its own loop otherwise, and no
+  contextvars copy into the worker). No behavior or public API change.
+
+- **One model-choice and model-client start for the dev UI judge and replay
+  routes (#1562).** The identical model pick, "No model configured" 400 and
+  lazy `databricks_openai` import with its 500 copied into the judge route
+  (`_dev_routes/eval_ui.py`) and the replay route (`_dev_routes/replay.py`)
+  now live once in a private `_model_call.py`; both routes import it. The
+  import still resolves `databricks_openai.AsyncDatabricksOpenAI` at request
+  time. No behavior or public API change.
+
+- **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
+  providers (#1560).** The identical missing-setting and non-blank-string-list
+  validation in `resolve_genie_space_files` (`_preview_genie.py`) and
+  `_uc_include_list` (`_preview_uc.py`) now lives once in a private
+  `_preview_string_list` helper in `_preview_lakebase.py`; each provider keeps
+  its own error message. No behavior or public API change.
+
+- **One cached-step replay rule for the Delta and in-memory workflow engines
+  (#1559).** The identical replay branch copied into `DeltaEngine.step` and
+  `InMemoryEngine.step` — a completed step returns a deep copy of its stored
+  output, any other status raises `StepFailedError` — now lives once in a
+  private `_replay_cached_step` helper in `workflow/engine.py`; both engines
+  call it after their own store lookup. No behavior or public API change.
+
+- **One `information_schema.columns` query for schema introspection and the
+  dev UI tools route (#1556).** The identical statement execution and
+  `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
+  (`_schema.py`) and the tools route's `_fetch_schemas` (`_dev_routes/tools.py`)
+  now lives once in a private `_query_information_schema_columns` helper; each
+  caller keeps its own error handling (swallow vs retry on other warehouses).
+  No behavior or public API change.
 
 - **One OKF bundle folder-and-index setup for the OKF and industry-model
   writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
@@ -167,6 +266,16 @@ All notable changes to apx-agent. Format loosely follows
   `_preview_override.py` helper that takes the environment variable name;
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
+
+### Fixed
+
+- **Async streaming through the gateway chat client works with traceparent
+  propagation on (#1572).** The per-request wrapper `get_llm` attaches wrapped
+  `_astream` as a plain coroutine, so any `async for` over a streamed async
+  call raised `TypeError`. `_astream` is now wrapped as an async generator
+  that yields through to the original — same chunks as without the wrapper —
+  and the `traceparent` header is still built per request from the active
+  span, at first iteration when the request goes out.
 
 ### Migration / behavior changes
 
@@ -1813,6 +1922,14 @@ handoff graph) describes the current graph and how wrappers should adapt.
   envelope validation refused the request. The curl now generates the id with
   `$(uuidgen)` — the envelope model requires a UUID, and a fresh one per
   invocation, since resubmitting the same id is treated as a retry. Docs only.
+
+### Removed
+
+- **The strands-migration example README (#1501).** Its invoke examples sent
+  the literal placeholder `"<uuid>"` as the envelope `id` and `session_id`, so
+  a reader copying them unchanged sent the text `<uuid>` where a UUID is
+  required. The walkthrough is removed rather than fixed; the example itself —
+  `before/`, `after/` and `MIGRATION.patch` — is unchanged.
 
 ## [0.7.3] — 2026-11-08
 
