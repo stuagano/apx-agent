@@ -470,6 +470,33 @@ _DAB_KIND_SUFFIX: dict[str, str] = {
 }
 
 
+def _resource_slug(identifier: str) -> str:
+    """Build the shared identifier slug: prefix drop, safe chars, ``--`` collapse.
+
+    Empty result (identifier slugs to nothing) is returned as ``""``; callers
+    apply their own ``"resource"`` fallback.
+    """
+    ident = identifier or ""
+    # For UC names, drop the catalog/schema prefix so the slug stays compact.
+    short = ident.rsplit(".", 1)[-1] if "." in ident else ident
+    out: list[str] = []
+    for ch in short.lower():
+        if ch in _YML_NAME_SAFE:
+            out.append(ch)
+        elif ch in "./: ":
+            out.append("-")
+        # else drop
+    slug = "".join(out).strip("-_")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    return slug
+
+
+def _resource_digest(kind: str, identifier: str) -> str:
+    """Deterministic 8-char digest of ``kind`` plus the *original* identifier."""
+    return hashlib.sha256(f"{kind}:{identifier}".encode()).hexdigest()[:8]
+
+
 def _slugify(identifier: str, kind: str) -> str:
     """Produce a databricks.yml-safe ``name`` slug for a resource entry.
 
@@ -478,23 +505,9 @@ def _slugify(identifier: str, kind: str) -> str:
     within a single app's resource block, so we suffix the identifier-slug
     with a per-kind disambiguator.
     """
-    ident = identifier or ""
-    # For UC names, drop the catalog/schema prefix so the slug stays compact.
-    short = ident.rsplit(".", 1)[-1] if "." in ident else ident
-    lowered = short.lower()
-    out: list[str] = []
-    for ch in lowered:
-        if ch in _YML_NAME_SAFE:
-            out.append(ch)
-        elif ch in "./: ":
-            out.append("-")
-        # else drop
-    slug = "".join(out).strip("-_") or "resource"
-    while "--" in slug:
-        slug = slug.replace("--", "-")
+    slug = _resource_slug(identifier) or "resource"
     suffix = _DAB_KIND_SUFFIX.get(kind, kind)
-    digest = hashlib.sha256(f"{kind}:{identifier}".encode()).hexdigest()[:8]
-    return f"{slug}-{suffix}-{digest}"
+    return f"{slug}-{suffix}-{_resource_digest(kind, identifier)}"
 
 
 def _bounded_name(identifier: str, kind: str) -> str:
@@ -507,22 +520,9 @@ def _bounded_name(identifier: str, kind: str) -> str:
     entry key — and truncates the slug so ``slug + '-' + digest`` fits 30.
     The 8-char kind+identifier digest keeps it deterministic and unique.
     """
-    ident = identifier or ""
-    short = ident.rsplit(".", 1)[-1] if "." in ident else ident
-    lowered = short.lower()
-    out: list[str] = []
-    for ch in lowered:
-        if ch in _YML_NAME_SAFE:
-            out.append(ch)
-        elif ch in "./: ":
-            out.append("-")
-    slug = "".join(out).strip("-_")
-    while "--" in slug:
-        slug = slug.replace("--", "-")
-    digest = hashlib.sha256(f"{kind}:{identifier}".encode()).hexdigest()[:8]
-    base = slug or "resource"
+    base = _resource_slug(identifier) or "resource"
     # 30 = len(base) + 1 (hyphen) + 8 (digest); cap base at 21.
-    return f"{base[:21]}-{digest}"
+    return f"{base[:21]}-{_resource_digest(kind, identifier)}"
 
 
 def _spec_to_yml_entry(spec: "ResourceSpec") -> dict[str, Any] | None:

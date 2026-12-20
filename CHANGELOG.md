@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One identifier slug and digest for the two resource name helpers (#1591).**
+  The identical slug construction copied into `_slugify` and `_bounded_name`
+  (`_resources.py`) — catalog/schema prefix drop, `_YML_NAME_SAFE` filter,
+  `./: ` → `-`, `-_` strip, `--` collapse — now lives once in a private
+  `_resource_slug` helper, and the 8-character `sha256(f"{kind}:{identifier}")`
+  digest in a private `_resource_digest` helper; both callers keep their own
+  fallback, kind suffix and truncation. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
