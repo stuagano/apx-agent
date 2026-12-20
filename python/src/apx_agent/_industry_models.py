@@ -12,7 +12,7 @@ from typing import Any
 import json
 import re
 
-from ._okf import OKFDocument, OKF_VERSION, dump_schema_cache, okf_manifest
+from ._okf import OKFDocument, _init_okf_bundle, dump_schema_cache, okf_manifest
 
 
 def _text(value: Any) -> str:
@@ -322,9 +322,6 @@ def write_industry_model_okf_bundle(
     if not isinstance(model, dict):
         raise ValueError("model.json must contain a top-level object at key 'model'")
 
-    root = Path(okf_root)
-    (root / "datasets").mkdir(parents=True, exist_ok=True)
-    (root / "tables").mkdir(parents=True, exist_ok=True)
     ts = timestamp or datetime.now(timezone.utc).isoformat()
 
     seen: set[str] = set()
@@ -334,6 +331,8 @@ def write_industry_model_okf_bundle(
         for product in _domain_products(domain):
             table = _dedupe_table_name(_table_name(product), domain_name, seen)
             table_docs.append((table, domain, product))
+
+    root = _init_okf_bundle(okf_root, [name for name, _, _ in table_docs])
 
     industry = _text(model.get("industry_alignment")) or _text(model.get("name")) or schema
     dataset = OKFDocument(
@@ -368,13 +367,6 @@ def write_industry_model_okf_bundle(
         doc.validate()
         (root / "tables" / f"{table}.md").write_text(doc.serialize())
 
-    (root / "tables" / "index.md").write_text(
-        "# Tables\n" + "".join(f"* [{name}]({name}.md)\n" for name, _, _ in table_docs)
-    )
-    (root / "index.md").write_text(
-        f'---\nokf_version: "{OKF_VERSION}"\n---\n\n'
-        "# Subdirectories\n* [datasets](datasets/)\n* [tables](tables/)\n"
-    )
     manifest = okf_manifest(root)
     if manifest is None:
         raise ValueError(f"generated OKF bundle did not parse: {root}")

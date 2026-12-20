@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from ._agent_card import _strip_agent_card_suffix
 from ._models import AgentConfig, QueryIdentityConfig, TenantSqlConfig
 
 if TYPE_CHECKING:
@@ -1280,9 +1281,6 @@ def check_sub_agents(cwd: Path) -> Check | None:
     )
 
 
-_AGENT_CARD_SUFFIX = "/.well-known/agent.json"
-
-
 def _declared_app_peer_urls(cwd: Path) -> list[str] | None:
     """Resolved Databricks App peer URLs from ``sub_agents`` and bindings.
 
@@ -1309,9 +1307,7 @@ def _declared_app_peer_urls(cwd: Path) -> list[str] | None:
         resolved = resolve_env_var(raw)
         if not resolved:
             continue
-        url = resolved.rstrip("/")
-        if url.endswith(_AGENT_CARD_SUFFIX):
-            url = url[: -len(_AGENT_CARD_SUFFIX)]
+        url = _strip_agent_card_suffix(resolved)
         if not _is_apps_https_url(url) or url in seen:
             continue
         seen.add(url)
