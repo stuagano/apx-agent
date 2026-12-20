@@ -17,8 +17,29 @@ from apx_agent._dev import (
 )
 
 
+def _hub_caller_principal(request: Request) -> str:
+    """Resolve the hub caller principal from request headers; 401 without one.
+
+    Defined once so the six hub routes cannot drift on the identity headers
+    or the 401 detail (#1592).
+    """
+    from apx_agent._obo import extract_obo_headers
+
+    obo = extract_obo_headers(custom_inputs={}, headers=request.headers)
+    principal = obo.get("user_id") or obo.get("user_email")
+    if not principal:
+        raise HTTPException(
+            status_code=401,
+            detail="No user identity in request headers",
+        )
+    return principal
+
+
 def register(router: APIRouter, ctx: DevRouteContext) -> None:
     """Attach this family's routes to the guarded dev router."""
+    # mount() rebinds register with apx_agent._dev's globals, so the routes
+    # below reach the helper through this closure cell, not module globals.
+    from apx_agent._dev_routes.hub import _hub_caller_principal
 
 
     @router.get("/_apx/hub", include_in_schema=False)
@@ -42,16 +63,9 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         """
         from apx_agent._hub_models import RegisterRequest, AgentCard, AgentTool
         from apx_agent._hub_store import HUB_STORE
-        from apx_agent._obo import extract_obo_headers
 
         # Resolve caller principal from request headers
-        obo = extract_obo_headers(custom_inputs={}, headers=request.headers)
-        principal = obo.get("user_id") or obo.get("user_email")
-        if not principal:
-            raise HTTPException(
-                status_code=401,
-                detail="No user identity in request headers",
-            )
+        principal = _hub_caller_principal(request)
 
         # Parse and validate the request
         # RegisterRequest validates the URL hostname against the trusted-host allowlist
@@ -111,16 +125,9 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
     async def hub_list_agents(request: Request) -> Any:
         """List the caller's registered agents (caller-scoped)."""
         from apx_agent._hub_store import HUB_STORE
-        from apx_agent._obo import extract_obo_headers
 
         # Resolve caller principal from request headers
-        obo = extract_obo_headers(custom_inputs={}, headers=request.headers)
-        principal = obo.get("user_id") or obo.get("user_email")
-        if not principal:
-            raise HTTPException(
-                status_code=401,
-                detail="No user identity in request headers",
-            )
+        principal = _hub_caller_principal(request)
 
         # Get the caller's agents
         agents = HUB_STORE.list(principal)
@@ -130,16 +137,9 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
     async def hub_get_agent(request: Request, agent_id: str) -> Any:
         """Get a single agent by ID (caller-scoped, 404 if not the caller's)."""
         from apx_agent._hub_store import HUB_STORE
-        from apx_agent._obo import extract_obo_headers
 
         # Resolve caller principal
-        obo = extract_obo_headers(custom_inputs={}, headers=request.headers)
-        principal = obo.get("user_id") or obo.get("user_email")
-        if not principal:
-            raise HTTPException(
-                status_code=401,
-                detail="No user identity in request headers",
-            )
+        principal = _hub_caller_principal(request)
 
         # Get the caller's agent
         agent = HUB_STORE.get(principal, agent_id)
@@ -151,16 +151,9 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
     async def hub_deregister_agent(request: Request, agent_id: str) -> Any:
         """Deregister an agent (caller-scoped, 404 if not the caller's)."""
         from apx_agent._hub_store import HUB_STORE
-        from apx_agent._obo import extract_obo_headers
 
         # Resolve caller principal
-        obo = extract_obo_headers(custom_inputs={}, headers=request.headers)
-        principal = obo.get("user_id") or obo.get("user_email")
-        if not principal:
-            raise HTTPException(
-                status_code=401,
-                detail="No user identity in request headers",
-            )
+        principal = _hub_caller_principal(request)
 
         # Delete from the caller's store
         if not HUB_STORE.delete(principal, agent_id):
@@ -178,16 +171,9 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
 
         from apx_agent._hub_models import AgentTool
         from apx_agent._hub_store import HUB_STORE
-        from apx_agent._obo import extract_obo_headers
 
         # Resolve caller principal
-        obo = extract_obo_headers(custom_inputs={}, headers=request.headers)
-        principal = obo.get("user_id") or obo.get("user_email")
-        if not principal:
-            raise HTTPException(
-                status_code=401,
-                detail="No user identity in request headers",
-            )
+        principal = _hub_caller_principal(request)
 
         # Get the caller's card from the store
         card = HUB_STORE.get(principal, agent_id)
@@ -255,19 +241,13 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         from apx_agent._defaults import _ws_prefer_obo
         from apx_agent._hub_models import InvokeRequest
         from apx_agent._hub_store import HUB_STORE
-        from apx_agent._obo import extract_obo_headers, remote_hop_headers
+        from apx_agent._obo import remote_hop_headers
 
         # Resolve identity via _ws_prefer_obo (fails closed → 401 on deployed App without OBO)
         ws = _ws_prefer_obo(request)
 
         # Resolve caller principal to look up the card in HUB_STORE
-        obo = extract_obo_headers(custom_inputs={}, headers=request.headers)
-        principal = obo.get("user_id") or obo.get("user_email")
-        if not principal:
-            raise HTTPException(
-                status_code=401,
-                detail="No user identity in request headers",
-            )
+        principal = _hub_caller_principal(request)
 
         # Get the caller's card from the store (404 if absent)
         card = HUB_STORE.get(principal, agent_id)

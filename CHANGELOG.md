@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One caller-principal check for the six hub routes (#1592).** The identical
+  `extract_obo_headers` lookup, `user_id`-or-`user_email` fallback and 401
+  written out in each of the register/list/get/deregister/refresh/invoke hub
+  routes (`_dev_routes/hub.py`) now lives once in a private
+  `_hub_caller_principal` helper; all six routes call it, and the invoke route
+  still runs `_ws_prefer_obo` first. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
