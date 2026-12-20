@@ -8,6 +8,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
+  migration-parity mode compares a source Supervisor Agent with the migrated
+  apx-agent app or local dev server (`--current-url`, or `--current-callable`
+  for in-process iteration) on one dataset, read-only toward the source.
+  Cases may be multi-turn (`turns`) and may carry deterministic expectations
+  — `forbidden` text and `expected_tools` — grouped by `route`. The report
+  shows a per-route table with pass rate and p50/p95 latency, the regressed /
+  fixed / both-fail counts, and a per-case diff naming each violated
+  expectation (`--format json` carries the same report). Also reachable as
+  `apx-agent migrate parity`, an alias of the same comparison.
+
 - **Offline plan application (`apx-agent migrate apply`, #1518).** The new
   command writes a reviewed `migrate plan` mapping into an existing apx
   scaffold: the rewritten instructions, generated Knowledge Assistant document
@@ -73,6 +84,51 @@ All notable changes to apx-agent. Format loosely follows
   output, any other status raises `StepFailedError` — now lives once in a
   private `_replay_cached_step` helper in `workflow/engine.py`; both engines
   call it after their own store lookup. No behavior or public API change.
+
+- **One `information_schema.columns` query for schema introspection and the
+  dev UI tools route (#1556).** The identical statement execution and
+  `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
+  (`_schema.py`) and the tools route's `_fetch_schemas` (`_dev_routes/tools.py`)
+  now lives once in a private `_query_information_schema_columns` helper; each
+  caller keeps its own error handling (swallow vs retry on other warehouses).
+  No behavior or public API change.
+
+- **One OKF bundle folder-and-index setup for the OKF and industry-model
+  writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
+  (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —
+  creating `datasets/` and `tables/` and writing `tables/index.md` and the
+  bundle `index.md` — now lives once in a private `_init_okf_bundle` helper in
+  `_okf.py`; both writers call it. No behavior or public API change.
+
+- **One `app:` state-key prefix for the session-state scopes and the declared
+  app state (#1555).** The identical `_APP_PREFIX = "app:"` in
+  `_session_state.py` and `_app_state.py` now lives once in
+  `_session_state.py`; `_app_state.py` imports it. No behavior or public API
+  change.
+
+- **One agent-card URL suffix helper for app authorization and doctor
+  (#1553).** The identical `_AGENT_CARD_SUFFIX` constant and trailing-suffix
+  strip copied into `_apps_authorization.py` and `_doctor.py` now lives once
+  in a private `_agent_card.py` helper; both callers import it. No behavior
+  or public API change.
+
+- **One runtime model-override lookup for the ChatAgent and Responses hosts
+  (#1551).** The identical `_resolve_model` lookup copied into `_chat_agent.py`
+  and `_responses_agent.py` now lives once in a private `_model_override.py`;
+  `_responses_agent._resolve_model` stays importable with the same signature
+  and the `_chat_agent` method delegates to the shared helper. No behavior or
+  public API change.
+
+- **One chat-completion reply-text reader for the dev UI setup route and
+  grounding (#1548).** The identical first-choice message extraction and
+  code-fence stripping written out in the setup route and
+  `generate_column_descriptions` now lives once in a private `_model_reply.py`
+  helper; both call sites use it. No behavior or public API change.
+
+- **One trace-search-result normalization for chain eval and trace export
+  (#1547).** The identical DataFrame-or-list normalization copied into
+  `_collect_chain_cases` and `export_traces` now lives once in a private
+  `_trace_records.py`; both import it. No behavior or public API change.
 
 - **One Lakebase row tags/metadata/embedding parser for the example and
   memory stores (#1546).** The identical column parsing in `_row_to_example`
