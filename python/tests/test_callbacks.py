@@ -194,6 +194,26 @@ def test_after_model_exception_propagates() -> None:
         h.on_llm_end(MagicMock())
 
 
+@pytest.mark.parametrize("event", ["llm", "chat_model"])
+def test_before_model_exception_propagates_with_logged_message(
+    event: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The shared before_model path logs and re-raises from both entry points."""
+
+    def boom(arg: Any) -> None:
+        raise RuntimeError("pre-model check failed")
+
+    h = _AgentCallbackHandler(before_model=boom)
+    with pytest.raises(RuntimeError, match="pre-model check failed"), caplog.at_level(
+        "ERROR", logger="apx_agent._callbacks"
+    ):
+        if event == "llm":
+            h.on_llm_start({}, ["prompt"])
+        else:
+            h.on_chat_model_start({}, [[{"role": "user", "content": "hi"}]])
+    assert "before_model hook raised" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Audit attribute wiring
 # ---------------------------------------------------------------------------

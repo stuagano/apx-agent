@@ -122,6 +122,30 @@ All notable changes to apx-agent. Format loosely follows
   to a PR whose only bead reference is such a `Bead:` line, so the check and
   the merge gate agree.
 
+- **One fail-closed guard for native policy apply and verify (#1639).** The
+  identical `_require_profile(profile)` call plus the
+  `ServicePolicyCapabilityError` on unsupported operations written out at the
+  top of `apply_native_policy_plan` and `verify_native_policy_plan`
+  (`_service_policies_native.py`) now lives once in a private
+  `_require_executable_plan` helper in the same module; both entry points call
+  it and the profile check still runs first, before any transport call. No
+  behavior or public API change.
+
+
+- **One before_model hook check for `on_llm_start` and `on_chat_model_start`
+  (#1637).** The duplicated None check, `_run_hook` call and log-and-reraise
+  in `_callbacks.py` now live once in a private `_fire_before_model` helper;
+  both callbacks call it with their own hook argument (prompts vs messages).
+  No behavior or public API change.
+
+
+- **One HTTP POST + status check for the plain and durable remote paths
+  (#1636).** The identical `AsyncClient(timeout=...)` open, JSON POST with the
+  content-type header and `_reply_error` raise for status `>= 300` written out
+  in `_post_via_http` and `_post_durable` (`_remote.py`) now lives once in a
+  private `_post_json` helper; both methods call it and keep their own response
+  parsing and `_last_http_url` bookkeeping. No behavior or public API change.
+
 - **One install-location suffix for the missing-SHA explanations (#1632).** The
   identical `location = f" from {url_str!r}" if url_str else ""` suffix built
   by both branches of `_explain_missing_vcs` (`_meta.py`) — editable install
