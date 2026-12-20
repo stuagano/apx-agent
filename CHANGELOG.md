@@ -109,6 +109,16 @@ All notable changes to apx-agent. Format loosely follows
   — now lives once in a private `_request_executor` helper; both entry points
   call it and keep their own event loops. No behavior or public API change.
 
+- **One cancellation-token lifecycle for the sync and async `cancellable`
+  wrappers (#1603).** The identical setup and cleanup copied into `_wrapper`
+  and `_async_wrapper` (`_cancellation.py`) — creating the `CancelToken`,
+  registering it when a registry is given, injecting it as `cancel_token` for
+  cooperative targets via `setdefault`, and unregistering it in `finally` —
+  now lives once in a private `_token_lifecycle` context manager; both
+  wrappers run their supervised call inside it. No behavior or public API
+  change.
+
+
 - **One recall and remember body for the dep-injected and resolver memory
   tools (#1602).** The identical post-principal bodies copied into
   `_recall_dep` / `_recall_resolver` and `_remember_dep` /
