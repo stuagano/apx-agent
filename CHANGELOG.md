@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One stripped-text check for the gateway refusal text helpers (#1610).** The
+  identical string check, strip and empty check copied into `_short_text` and
+  `_reason_text` (`_gateway_refusal.py`) now lives once in `_reason_text`;
+  `_short_text` calls it and keeps its own limit and newline checks on the
+  stripped text. No behavior or public API change.
+
 - **One candidate-key string lookup for assessment names and rationales
   (#1609).** The identical key walk and first-match return copied into
   `_assessment_name` and `_assessment_rationale` (`_labeling.py`) now lives
