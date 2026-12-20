@@ -102,6 +102,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One catalog/schema leaf render for the data and coworker graph agents
+  (#1615).** The identical rendering copied into `_render_leaf` for the
+  `{"data", "data_agent"}` and `{"coworker", "coworker_agent"}` kinds — adding
+  the class name to `imports`, popping and requiring `catalog`/`schema`,
+  joining the two reprs with the remaining constructor kwargs, and emitting the
+  assignment — now lives in one branch keyed off the shared `_LEAF_CLASSES`
+  mapping, with the error label derived from the class name. No behavior or
+  generated-output change.
+
 - **One JSON-object body check for the optimize and promote instruction routes
   (#1614).** The identical `await request.json()` plus "must be a JSON object"
   422 check copied into `optimize_instructions` and `promote_instructions`
