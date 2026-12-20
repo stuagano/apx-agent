@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One caller-OBO-token lookup for the sync delegation path and the sub-agent
+  task snapshot (#1576).** The identical `headers.token` → durable-host
+  `auth_headers()` fallback written out in `_agent_tool.py` and
+  `_sub_agent_tasks.py` now lives once in `_obo.resolve_caller_token`; both
+  call sites use it, each keeping its own no-token / no-headers handling. No
+  behavior or public API change.
+
 - **One Lakebase OAuth token lookup for the checkpointer pool and the SQLAlchemy
   engine (#1568).** The identical
   `ws.config.authenticate()["Authorization"].split(" ", 1)[1]` written out in
