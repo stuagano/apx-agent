@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `app:` state-key prefix for the session-state scopes and the declared
+  app state (#1555).** The identical `_APP_PREFIX = "app:"` in
+  `_session_state.py` and `_app_state.py` now lives once in
+  `_session_state.py`; `_app_state.py` imports it. No behavior or public API
+  change.
+
 - **One agent-card URL suffix helper for app authorization and doctor
   (#1553).** The identical `_AGENT_CARD_SUFFIX` constant and trailing-suffix
   strip copied into `_apps_authorization.py` and `_doctor.py` now lives once
