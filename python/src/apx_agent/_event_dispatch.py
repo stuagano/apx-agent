@@ -341,6 +341,7 @@ class EventDispatcher:
         self._fingerprint_excludes = frozenset(fingerprint_excludes or ())
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
         self._pending: set[Future[None]] = set()
         self._sem: asyncio.Semaphore | None = None
 
@@ -377,8 +378,10 @@ class EventDispatcher:
         with self._lock:
             if self._loop is None or self._loop.is_closed():
                 loop = asyncio.new_event_loop()
-                threading.Thread(target=loop.run_forever, name="apx-event-dispatch", daemon=True).start()
+                thread = threading.Thread(target=loop.run_forever, name="apx-event-dispatch", daemon=True)
+                thread.start()
                 self._loop = loop
+                self._thread = thread
             return self._loop
 
     def _schedule(self, coro: Coroutine[Any, Any, None]) -> None:
@@ -397,6 +400,45 @@ class EventDispatcher:
         while self._pending:
             for future in list(self._pending):
                 future.result(max(0.0, deadline - time.monotonic()))
+
+    def close(self) -> None:
+        """Stop the background dispatch loop thread, if one is running.
+
+        Idempotent, for tests and graceful shutdown: lets the loop finish
+        everything already scheduled (chains included — depth and cycles are
+        capped), then stops the thread. A later :meth:`emit` starts a fresh
+        loop. Assumes no concurrent :meth:`emit`.
+        """
+        with self._lock:
+            loop, thread = self._loop, self._thread
+        if loop is None or loop.is_closed():
+            return
+        # Let the loop run out everything scheduled so far, chains included:
+        # every scheduled dispatch tracks a future in _pending, so once it is
+        # empty after a round-trip no task can queue more work (depth-capped).
+        deadline = time.monotonic() + 5
+        while self._pending and time.monotonic() < deadline:
+            idle = threading.Event()
+            try:
+                loop.call_soon_threadsafe(idle.set)
+            except RuntimeError:
+                break  # the loop thread already exited
+            if not idle.wait(timeout=max(0.0, deadline - time.monotonic())):
+                break  # loop stuck; stop it below anyway
+        with self._lock:  # only now: queued tasks still see the same loop in _ensure_loop
+            self._loop = None
+            self._thread = None
+        self._pending.clear()
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except RuntimeError:
+            pass  # the loop thread already exited
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5)
+        try:
+            loop.close()
+        except RuntimeError:
+            pass  # still running; the daemon thread dies with the process
 
     # -- Dispatch -----------------------------------------------------------
 
