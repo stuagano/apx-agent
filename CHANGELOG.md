@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One OKF bundle folder-and-index setup for the OKF and industry-model
+  writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
+  (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —
+  creating `datasets/` and `tables/` and writing `tables/index.md` and the
+  bundle `index.md` — now lives once in a private `_init_okf_bundle` helper in
+  `_okf.py`; both writers call it. No behavior or public API change.
+
 - **One `app:` state-key prefix for the session-state scopes and the declared
   app state (#1555).** The identical `_APP_PREFIX = "app:"` in
   `_session_state.py` and `_app_state.py` now lives once in
