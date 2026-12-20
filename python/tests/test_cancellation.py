@@ -496,6 +496,97 @@ def test_async_exceptions_propagate_and_cooperative_token_is_injected():
     assert asyncio.run(coop()) == "token"
 
 
+# ---------------------------------------------------------------------------
+# Shared token lifecycle — one definition behind both wrappers
+# ---------------------------------------------------------------------------
+
+
+def test_shared_token_lifecycle_registers_for_the_call_and_unregisters_after():
+    import asyncio
+
+    reg = CancellationRegistry()
+    during = []
+
+    @cancellable(registry=reg, poll_interval_s=_POLL_S)
+    def sync_tool() -> str:
+        during.append(reg.active_count)
+        return "ok"
+
+    @cancellable(registry=reg, poll_interval_s=_POLL_S)
+    async def async_tool() -> str:
+        during.append(reg.active_count)
+        return "ok"
+
+    assert sync_tool() == "ok"
+    assert asyncio.run(async_tool()) == "ok"
+    # Exactly one token is registered for the duration of each call.
+    assert during == [1, 1]
+    assert reg.active_count == 0
+
+
+def test_shared_token_lifecycle_unregisters_when_the_call_raises():
+    import asyncio
+
+    reg = CancellationRegistry()
+
+    @cancellable(registry=reg, poll_interval_s=_POLL_S)
+    def sync_boom() -> None:
+        raise ValueError("sync boom")
+
+    @cancellable(registry=reg, poll_interval_s=_POLL_S)
+    async def async_boom() -> None:
+        raise ValueError("async boom")
+
+    with pytest.raises(ValueError, match="sync boom"):
+        sync_boom()
+    with pytest.raises(ValueError, match="async boom"):
+        asyncio.run(async_boom())
+    assert reg.active_count == 0
+
+
+def test_shared_token_lifecycle_keeps_a_caller_supplied_token():
+    import asyncio
+
+    reg = CancellationRegistry()
+    mine = CancelToken()
+    seen: list[CancelToken | None] = []
+
+    @cancellable(registry=reg, poll_interval_s=_POLL_S)
+    def sync_tool(cancel_token: CancelToken | None = None) -> str:
+        seen.append(cancel_token)
+        return "ok"
+
+    @cancellable(registry=reg, poll_interval_s=_POLL_S)
+    async def async_tool(cancel_token: CancelToken | None = None) -> str:
+        seen.append(cancel_token)
+        return "ok"
+
+    assert sync_tool(cancel_token=mine) == "ok"
+    assert asyncio.run(async_tool(cancel_token=mine)) == "ok"
+    # setdefault: the caller's token passes through, never replaced.
+    assert seen == [mine, mine]
+
+
+def test_shared_token_lifecycle_injects_for_cooperative_targets():
+    import asyncio
+
+    seen: list[CancelToken | None] = []
+
+    @cancellable(poll_interval_s=_POLL_S)
+    def sync_tool(cancel_token: CancelToken | None = None) -> str:
+        seen.append(cancel_token)
+        return "ok"
+
+    @cancellable(poll_interval_s=_POLL_S)
+    async def async_tool(cancel_token: CancelToken | None = None) -> str:
+        seen.append(cancel_token)
+        return "ok"
+
+    assert sync_tool() == "ok"
+    assert asyncio.run(async_tool()) == "ok"
+    assert all(isinstance(t, CancelToken) for t in seen)
+
+
 def test_async_cancellable_compiles_to_a_coroutine_tool_whose_timeout_is_contained():
     """Through the real compile seam: async tool → coroutine StructuredTool; its timeout raises
     ToolCancelled, which the governance middleware turns into an error ToolMessage (not a 500)."""

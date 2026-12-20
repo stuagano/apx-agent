@@ -553,7 +553,9 @@ Safety rules, all enforced by the dispatcher:
   chain is not invoked again (reasons `max_depth` and `cycle`).
 - **Async, bounded**: invocations run on a private background event loop, at
   most `max_concurrency` (default 4) at once, never inside the step that
-  produced the event.
+  produced the event. `dispatcher.close()` stops that loop's thread
+  (idempotent; a later `emit` starts a fresh one) — for tests and graceful
+  shutdown.
 - **Failure isolation**: an input/output contract rejection or an invocation
   error emits a `subscription.failed` event carrying an `error` message and
   never raises into the originating request; a wrapped-sink error is logged

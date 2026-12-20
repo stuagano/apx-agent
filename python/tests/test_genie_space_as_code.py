@@ -357,6 +357,27 @@ def test_push_refuses_invalid_config_before_calling_workspace() -> None:
     ws.genie.list_spaces.assert_not_called()
 
 
+def test_plan_and_push_to_recorded_refuse_invalid_config_before_calling_workspace() -> None:
+    ws = _ws({})
+    broken = _space()
+    broken["version"] = 1
+    invalid = _config(serialized_space=broken, deployments={HOST: "s1"})
+    for call in (lambda: gs.plan(ws, invalid),
+                 lambda: gs.push_to_recorded(ws, invalid)):
+        with pytest.raises(gs.GenieSpaceConfigError) as exc:
+            call()
+        assert str(exc.value) == "invalid Genie Agent config:\n  serialized_space.version: must be 2, got 1"
+    ws.genie.list_spaces.assert_not_called()
+    ws.genie.get_space.assert_not_called()
+
+
+def test_plan_and_push_to_recorded_proceed_with_valid_config() -> None:
+    ws = _ws({"s1": _live("s1", _space())})
+    valid = _config(deployments={HOST: "s1"})
+    assert gs.plan(ws, valid).action == "noop"
+    assert gs.push_to_recorded(ws, valid).action == "noop"
+
+
 def test_push_warehouse_override_for_promotion() -> None:
     ws = _ws({}, host=PROD)
     gs.push(ws, _config(deployments={HOST: "s1"}), warehouse_id="wh-prod")

@@ -289,6 +289,52 @@ def test_render_agent_py_graph_router_with_data_and_agent_leaves() -> None:
     assert ns["contracts"]._sub_agent_urls == ["$CONTRACT_INSPECTOR_URL"]
 
 
+def _catalog_leaf_source(kind: str, leaf: dict[str, Any]) -> str:
+    cfg = AgentConfig(
+        name="leaf_probe",
+        agents={"specialist": {"type": kind, **leaf}},
+        root={"type": "router", "agents": ["specialist"]},
+    )
+    return render_agent_py(cfg)
+
+
+@pytest.mark.parametrize("kind", ["data", "coworker"])
+def test_render_leaf_catalog_fields_without_extra_kwargs(kind: str) -> None:
+    class_name = "DataAgent" if kind == "data" else "CoworkerAgent"
+    src = _catalog_leaf_source(kind, {"catalog": "main", "schema": "sales"})
+
+    assert f"from apx_agent import {class_name}, RouterAgent" in src
+    assert f"specialist = {class_name}('main', 'sales', name='specialist')" in src
+
+
+@pytest.mark.parametrize("kind", ["data", "coworker"])
+def test_render_leaf_catalog_fields_with_extra_kwargs(kind: str) -> None:
+    class_name = "DataAgent" if kind == "data" else "CoworkerAgent"
+    src = _catalog_leaf_source(
+        kind,
+        {"catalog": "main", "schema": "sales", "description": "Specialist leaf."},
+    )
+
+    assert (
+        f"specialist = {class_name}('main', 'sales', "
+        "description='Specialist leaf.', name='specialist')"
+    ) in src
+
+
+@pytest.mark.parametrize("kind", ["data", "coworker"])
+@pytest.mark.parametrize("missing", ["catalog", "schema"])
+def test_render_leaf_catalog_fields_required(kind: str, missing: str) -> None:
+    label = "Data" if kind == "data" else "Coworker"
+    leaf = {"catalog": "main", "schema": "sales"}
+    del leaf[missing]
+
+    with pytest.raises(
+        ValueError,
+        match=rf"{label} graph agent 'specialist' requires catalog and schema",
+    ):
+        _catalog_leaf_source(kind, leaf)
+
+
 def test_generate_project_graph_writes_agent_py_not_root_sub_agents(tmp_path: Path) -> None:
     """Graph specs keep remote sub_agents on leaves, avoiding ignored root config merge."""
     cfg = AgentConfig(

@@ -95,6 +95,29 @@ def test_untagged_trace_without_genie_spans_is_ignored(monkeypatch):
     assert harvest.records == []
 
 
+@pytest.mark.parametrize(
+    ("filter_string", "max_results", "expected"),
+    [
+        (None, None, {}),
+        ("tags.env = 'prod'", None, {"filter_string": "tags.env = 'prod'"}),
+        (None, 10, {"max_results": 10}),
+        ("tags.env = 'prod'", 10, {"filter_string": "tags.env = 'prod'", "max_results": 10}),
+        ("", 10, {"max_results": 10}),
+        ("tags.env = 'prod'", 0, {"filter_string": "tags.env = 'prod'"}),
+    ],
+)
+def test_harvest_search_kwargs_from_filter_and_max_results(monkeypatch, filter_string, max_results, expected):
+    seen: list[dict[str, Any]] = []
+
+    def search(experiment: str, **kwargs: Any) -> pd.DataFrame:
+        seen.append(kwargs)
+        return pd.DataFrame({"trace_id": []})
+
+    monkeypatch.setattr("apx_agent._mlflow_tracing.search_traces_for_experiment", search)
+    genie_turns_for_dataset("42", filter_string=filter_string, max_results=max_results)
+    assert seen == [{"return_type": "pandas", "include_spans": True, **expected}]
+
+
 def test_legacy_query_tool_span_is_harvested_with_masked_sql(monkeypatch):
     span = _span(
         "query_genie",

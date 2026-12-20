@@ -19,6 +19,7 @@ from ._a2a_models import data_parts
 from ._cancellation import ToolCancelled, cancellable
 
 _SCHEMA_ID = "urn:apx:sequential-escalation:v1"
+_CAPABILITY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
 _deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("step_deadline", default=None)
 
 
@@ -30,7 +31,7 @@ class StepUnavailableError(RuntimeError):
     """A structured tool result explicitly reported unavailable."""
 
     def __init__(self, capability: str = "agent") -> None:
-        self.capability = capability if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", capability) else "agent"
+        self.capability = capability if _CAPABILITY.fullmatch(capability) else "agent"
         super().__init__("Step capability unavailable")
 
 
@@ -105,7 +106,7 @@ def check_unavailable(value: Any, capability: str = "agent") -> None:
     """Only the explicit top-level structured signal controls execution."""
     if isinstance(value, dict) and value.get("availability") == "unavailable":
         declared = value.get("capability")
-        if isinstance(declared, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", declared):
+        if isinstance(declared, str) and _CAPABILITY.fullmatch(declared):
             capability = declared
         raise StepUnavailableError(capability)
 
