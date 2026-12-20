@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import textwrap
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -12,7 +13,7 @@ if TYPE_CHECKING:
 
 from ._env import resolve_env_var
 from ._models import AgentContext
-from ._ui_nav import _apx_nav_links, _deploy_overlay_html
+from ._ui_nav import _ESC_JS, _apx_nav_links, _deploy_overlay_html
 from ._ui_setup import _find_env_path, _read_env_file
 from ._ui_theme import apx_theme_style
 
@@ -972,6 +973,8 @@ def _render_probe_ui(
   {cards}
 </section>"""
 
+    # The shared escape helper, indented to sit inside the page's async script.
+    esc_js = textwrap.indent(_ESC_JS, "  ")
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1075,9 +1078,7 @@ def _render_probe_ui(
   const list = document.getElementById('checks-list');
   const dot = (s) => ({{ok:'var(--apx-ok)', warn:'var(--apx-warn)', fail:'var(--apx-err)', skip:'var(--apx-muted)'}})[s] || 'var(--apx-muted)';
   // Escape so server/remote-controlled check name/message/hint can't inject HTML.
-  const esc = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+{esc_js}
   try {{
     const r = await fetch('/_apx/probe/checks');
     const data = await r.json();

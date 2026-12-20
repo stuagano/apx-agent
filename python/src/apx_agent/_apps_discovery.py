@@ -167,6 +167,36 @@ def _env_app_candidates() -> list[tuple[str, str]]:
     return out
 
 
+def _collect_candidates(ws: Any) -> list[tuple[str, str]]:
+    """Candidate ``(name, url)`` pairs: workspace apps first, then env URLs.
+
+    One entry per normalized URL (trailing ``/`` stripped) — the first source
+    to list a URL keeps it, so workspace apps win over env candidates.
+    """
+    candidates: list[tuple[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def add(name: str, url: str) -> None:
+        key = url.rstrip("/")
+        if key in seen_urls:
+            return
+        seen_urls.add(key)
+        candidates.append((name, key))
+
+    try:
+        apps = list(ws.apps.list())
+    except Exception:
+        apps = []
+    for app in apps:
+        url = getattr(app, "url", None)
+        if not url:
+            continue
+        add(getattr(app, "name", "?"), url)
+    for name, url in _env_app_candidates():
+        add(name, url)
+    return candidates
+
+
 def discover_app_agents(
     ws: Any, *, timeout: float = 2.5, max_workers: int = 24
 ) -> list[AppAgentInfo]:
@@ -187,30 +217,7 @@ def discover_app_agents(
     :param max_workers: Max concurrent probes.
     :returns: Discovered app agents (possibly empty); never raises.
     """
-    candidates: list[tuple[str, str]] = []
-    seen_urls: set[str] = set()
-    try:
-        apps = list(ws.apps.list())
-    except Exception:
-        apps = []
-
-    for app in apps:
-        url = getattr(app, "url", None)
-        if not url:
-            continue
-        key = url.rstrip("/")
-        if key in seen_urls:
-            continue
-        seen_urls.add(key)
-        candidates.append((getattr(app, "name", "?"), key))
-
-    for name, url in _env_app_candidates():
-        key = url.rstrip("/")
-        if key in seen_urls:
-            continue
-        seen_urls.add(key)
-        candidates.append((name, key))
-
+    candidates = _collect_candidates(ws)
     if not candidates:
         return []
 
