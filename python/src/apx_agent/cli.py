@@ -19683,6 +19683,50 @@ def migrate_plan(export: Path, warehouse: str | None, output_dir: Path | None) -
         sys.exit(2)
 
 
+@migrate.command("apply")
+@click.argument("mapping", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--project", type=click.Path(file_okay=False, path_type=Path), default=None,
+              help="Target apx-agent project directory (default: the current directory).")
+def migrate_apply(mapping: Path, project: Path | None) -> None:
+    """Apply a reviewed migrate plan to an apx-agent project (#1518).
+
+    Reads mapping.json (written by `migrate plan`, plan format 1) and writes
+    it into an existing apx scaffold: the rewritten instructions, the
+    generated Knowledge Assistant document tools and the turn limit go into
+    agent.py, the platform bindings into agent.toml [[tools]], and the
+    generated Genie Agent into genie-spaces/<name>.json, ready for
+    `apx-agent genie-space push`. Refuses a plan with unresolved blockers.
+    Idempotent: a rerun with the same plan changes nothing, and TOML
+    formatting outside the values being set is preserved. Offline: apply
+    makes no API calls and writes only the target project.
+    """
+    from .migrate.apply import apply_plan
+
+    try:
+        parsed = json.loads(mapping.read_text())
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(f"cannot read {mapping}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise click.ClickException(f"{mapping} is not a `migrate plan` mapping.json object")
+    target = project if project is not None else Path.cwd()
+    try:
+        outcome = apply_plan(parsed, target)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    for change in outcome.changes:
+        click.echo(f"applied: {change}")
+    for note in outcome.pending:
+        click.echo(f"pending: {note}")
+    if not outcome.changes and not outcome.pending:
+        click.echo(f"{target}: already matches the plan; nothing to do")
+    elif outcome.pending:
+        click.echo(
+            f"\n{len(outcome.pending)} pending step(s) above; resolve them and rerun "
+            "`migrate apply`. Verify with `apx-agent doctor` in the project.",
+            err=True,
+        )
+
+
 @migrate.command("check")
 @click.argument("project", type=click.Path(file_okay=False, path_type=Path), default=Path("."), required=False)
 @click.option("--plan", "plan_path", type=click.Path(dir_okay=False, path_type=Path), default=None,
