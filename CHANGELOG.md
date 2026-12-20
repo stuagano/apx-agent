@@ -143,6 +143,16 @@ All notable changes to apx-agent. Format loosely follows
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
 
+### Fixed
+
+- **Async streaming through the gateway chat client works with traceparent
+  propagation on (#1572).** The per-request wrapper `get_llm` attaches wrapped
+  `_astream` as a plain coroutine, so any `async for` over a streamed async
+  call raised `TypeError`. `_astream` is now wrapped as an async generator
+  that yields through to the original — same chunks as without the wrapper —
+  and the `traceparent` header is still built per request from the active
+  span, at first iteration when the request goes out.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that
