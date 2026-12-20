@@ -38,6 +38,7 @@ from apx_agent import (
     rollback_canary_app,
     sanitize_version,
 )
+from apx_agent._canary_apps import _raise_if_deploy_failed
 from apx_agent.cli import main
 
 
@@ -868,3 +869,43 @@ def test_deploy_canary_app_omits_git_sha_tag_when_none(tmp_path: Path) -> None:
     )
     assert seen["tags"] == {"apx.apps.role": "canary"}
     assert "apx.apps.git_sha" not in seen["tags"]
+
+
+# ---------------------------------------------------------------------------
+# _raise_if_deploy_failed — shared bundle deploy failure check
+# ---------------------------------------------------------------------------
+
+
+def test_raise_if_deploy_failed_zero_returncode_continues() -> None:
+    assert _raise_if_deploy_failed(
+        SimpleNamespace(returncode=0, stderr=""), "bundle deploy --target prod",
+    ) is None
+
+
+def test_raise_if_deploy_failed_missing_returncode_continues() -> None:
+    assert _raise_if_deploy_failed(
+        SimpleNamespace(stderr=""), "bundle deploy --target prod",
+    ) is None
+
+
+def test_raise_if_deploy_failed_nonzero_raises_with_stderr_repr() -> None:
+    with pytest.raises(RuntimeError) as excinfo:
+        _raise_if_deploy_failed(
+            SimpleNamespace(returncode=1, stderr="boom"),
+            "bundle deploy --target prod",
+        )
+    assert str(excinfo.value) == (
+        "bundle deploy --target prod failed (exit 1). stderr: 'boom'"
+    )
+
+
+def test_raise_if_deploy_failed_hot_swap_message_shape() -> None:
+    with pytest.raises(RuntimeError) as excinfo:
+        _raise_if_deploy_failed(
+            SimpleNamespace(returncode=2, stderr="nope"),
+            "bundle deploy --target dev --var llm_endpoint_name=<new>",
+        )
+    assert str(excinfo.value) == (
+        "bundle deploy --target dev --var llm_endpoint_name=<new> failed "
+        "(exit 2). stderr: 'nope'"
+    )

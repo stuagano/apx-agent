@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from mlflow.entities import AssessmentSource, AssessmentSourceType
 
 from apx_agent import _trace_feedback
 
@@ -184,3 +185,26 @@ def test_default_mlflow_api_reports_unavailable_dependency() -> None:
             match="requires mlflow",
         ):
             _trace_feedback._default_mlflow_api()
+
+
+@pytest.mark.unit
+def test_human_source_converts_string_to_human_assessment_source() -> None:
+    source = _trace_feedback._human_source("review-app")
+
+    assert source.source_type == AssessmentSourceType.HUMAN
+    assert source.source_id == "review-app"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "source",
+    [
+        None,
+        7,
+        AssessmentSource(
+            source_type=AssessmentSourceType.LLM_JUDGE, source_id="judge"
+        ),
+    ],
+)
+def test_human_source_passes_through_non_string_and_missing(source) -> None:
+    assert _trace_feedback._human_source(source) is source
