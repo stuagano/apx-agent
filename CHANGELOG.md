@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One HTTP POST + status check for the plain and durable remote paths
+  (#1636).** The identical `AsyncClient(timeout=...)` open, JSON POST with the
+  content-type header and `_reply_error` raise for status `>= 300` written out
+  in `_post_via_http` and `_post_durable` (`_remote.py`) now lives once in a
+  private `_post_json` helper; both methods call it and keep their own response
+  parsing and `_last_http_url` bookkeeping. No behavior or public API change.
+
 - **One caller-OBO-token lookup for the sync delegation path and the sub-agent
   task snapshot (#1576).** The identical `headers.token` → durable-host
   `auth_headers()` fallback written out in `_agent_tool.py` and
