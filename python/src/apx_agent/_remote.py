@@ -33,7 +33,7 @@ import os
 import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
 from fastapi import Request
@@ -50,6 +50,9 @@ from ._models import (
     sanitize_tool_schema,
     structured_input_schema,
 )
+
+if TYPE_CHECKING:
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -925,6 +928,29 @@ class RemoteDatabricksAgent(BaseAgent):
     # Internal: direct HTTP path
     # ------------------------------------------------------------------
 
+    async def _post_json(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+    ) -> httpx.Response:
+        """POST ``payload`` as JSON and raise ``_reply_error`` on a bad status.
+
+        The shared request leg of ``_post_via_http`` and ``_post_durable``; each
+        keeps its own response parsing and ``_last_http_url`` bookkeeping.
+        """
+        from httpx import AsyncClient
+
+        async with AsyncClient(timeout=self._timeout) as client:
+            resp = await client.post(
+                url,
+                json=payload,
+                headers={"Content-Type": "application/json", **headers},
+            )
+        if resp.status_code >= 300:
+            raise _reply_error(self.name, resp.status_code, resp.text)
+        return resp
+
     async def _post_via_http(
         self,
         messages: Sequence[Message | dict[str, Any]],
@@ -936,8 +962,6 @@ class RemoteDatabricksAgent(BaseAgent):
         (``_extract_remote_control``) as well as the answer text. ``_call_via_http``
         wraps this for the text-only callers.
         """
-        from httpx import AsyncClient
-
         if self._durable_url is not None:
             return await self._post_durable(messages, headers, self._durable_url)
         payload: dict[str, Any] = {
@@ -948,15 +972,7 @@ class RemoteDatabricksAgent(BaseAgent):
             payload["custom_inputs"] = custom_inputs
         url = f"{self._base_url}/invocations"
 
-        async with AsyncClient(timeout=self._timeout) as client:
-            resp = await client.post(
-                url,
-                json=payload,
-                headers={"Content-Type": "application/json", **headers},
-            )
-        if resp.status_code >= 300:
-            raise _reply_error(self.name, resp.status_code, resp.text)
-
+        resp = await self._post_json(url, payload, headers)
         data = resp.json()
         self._last_http_url = url
         return data
@@ -972,18 +988,13 @@ class RemoteDatabricksAgent(BaseAgent):
         The durable input accepts user text messages only; the peer keeps its own
         history per session, and each delegated call is its own session.
         """
-        from httpx import AsyncClient
-
         user_turns = [
             {"role": "user", "content": item["content"]}
             for item in _responses_input(messages)
             if item.get("role") == "user" and isinstance(item.get("content"), str)
         ]
         payload = {"id": str(uuid.uuid4()), "session_id": uuid.uuid4().hex, "input": user_turns}
-        async with AsyncClient(timeout=self._timeout) as client:
-            resp = await client.post(url, json=payload, headers={"Content-Type": "application/json", **headers})
-        if resp.status_code >= 300:
-            raise _reply_error(self.name, resp.status_code, resp.text)
+        resp = await self._post_json(url, payload, headers)
         self._last_http_url = url
         return _durable_reply(resp.json())
 

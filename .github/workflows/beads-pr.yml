@@ -4,7 +4,8 @@ name: beads
 # the branch (wt/bead/issue/<id>). dependabot[bot], github-actions[bot], and
 # the beads:exempt label skip this check. A PR that closes an issue (Fixes/
 # Closes/Resolves #N) must also carry the graded acceptance-criteria checklist
-# (all items checked) in its body; Refs #N PRs only need the bead id.
+# (all items checked) in its body, with at least as many items as the closed
+# bead has acceptance criteria; Refs #N PRs only need the bead id.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
@@ -18,5 +19,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Install bd
+        run: bash scripts/beads/setup_bd.sh
+
       - name: Require a bead id
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/beads/beads.py check-pr --event "$GITHUB_EVENT_PATH"

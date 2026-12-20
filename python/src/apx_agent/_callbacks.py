@@ -155,19 +155,27 @@ class _AgentCallbackHandler(BaseCallbackHandler):
 
     # -- LLM lifecycle -----------------------------------------------------
 
+    def _fire_before_model(self, arg: Any) -> None:
+        """Run the shared before_model hook check + error handling once.
+
+        The hook argument differs per entry point (prompts vs messages); the
+        None check, the _run_hook call and the log-and-reraise live here.
+        """
+        if self._before_model is None:
+            return
+        try:
+            _run_hook(self._before_model, arg)
+        except Exception:
+            logger.exception("before_model hook raised")
+            raise
+
     def on_llm_start(
         self,
         serialized: dict[str, Any],
         prompts: list[str],
         **kwargs: Any,
     ) -> None:
-        if self._before_model is None:
-            return
-        try:
-            _run_hook(self._before_model, prompts)
-        except Exception:
-            logger.exception("before_model hook raised")
-            raise
+        self._fire_before_model(prompts)
 
     def on_chat_model_start(
         self,
@@ -183,13 +191,7 @@ class _AgentCallbackHandler(BaseCallbackHandler):
             operation="model_call",
             model_input_messages=sum(len(batch) for batch in messages if isinstance(batch, list)),
         )
-        if self._before_model is None:
-            return
-        try:
-            _run_hook(self._before_model, messages)
-        except Exception:
-            logger.exception("before_model hook raised")
-            raise
+        self._fire_before_model(messages)
 
     def on_llm_end(self, response: "LLMResult", **kwargs: Any) -> None:
         # Record token counts on the active span when LangChain attaches
