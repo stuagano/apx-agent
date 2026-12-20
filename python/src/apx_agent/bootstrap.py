@@ -43,11 +43,20 @@ def _resolve_user(user: str | None) -> str:
     return "unknown-user"
 
 
+def _resolve_with_env_default(value: str | None, env_var: str, default: str) -> str:
+    """Explicit ``value`` first; otherwise the env var read at call time, then ``default``.
+
+    Only the explicit value is checked for truthiness: an environment variable
+    set to an empty string is returned as the empty string, per ``os.environ.get``.
+    """
+    if value:
+        return value
+    return os.environ.get(env_var, default)
+
+
 def _resolve_target(target: str | None) -> str:
     """Bundle target — defaults to ``BUNDLE_TARGET`` env, then ``"dev"``."""
-    if target:
-        return target
-    return os.environ.get("BUNDLE_TARGET", _DEFAULT_BUNDLE_TARGET)
+    return _resolve_with_env_default(target, "BUNDLE_TARGET", _DEFAULT_BUNDLE_TARGET)
 
 
 def _resolve_agent_name(agent_name: str | None) -> str:
@@ -59,9 +68,9 @@ def _resolve_agent_name(agent_name: str | None) -> str:
 
 def _resolve_tracking_uri(tracking_uri: str | None) -> str:
     """Tracking URI — defaults to ``MLFLOW_TRACKING_URI`` env, then ``"databricks"``."""
-    if tracking_uri:
-        return tracking_uri
-    return os.environ.get("MLFLOW_TRACKING_URI", _DEFAULT_MLFLOW_TRACKING_URI)
+    return _resolve_with_env_default(
+        tracking_uri, "MLFLOW_TRACKING_URI", _DEFAULT_MLFLOW_TRACKING_URI
+    )
 
 
 def _ensure_experiment(

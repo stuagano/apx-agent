@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sys
 import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -23,6 +24,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from apx_agent.bootstrap import (
+    _DEFAULT_BUNDLE_TARGET,
+    _DEFAULT_MLFLOW_TRACKING_URI,
+    _resolve_target,
+    _resolve_tracking_uri,
     init_apps_experiment,
     provision_lakehouse_observability,
     provision_memory_backends,
@@ -315,3 +320,71 @@ def test_provision_session_only_lakebase_is_not_skipped(
     # No instance is ever created (that path is gone), but the branch fired.
     ws.database.create_database_instance_and_wait.assert_not_called()
     assert any("skip   lakebase" in l for l in lines), lines
+
+
+# ---------------------------------------------------------------------------
+# Shared explicit-value-or-env defaulting: both _resolve_target and
+# _resolve_tracking_uri delegate to one private helper, so both must behave
+# identically — including the asymmetry that only the explicit value is
+# checked for truthiness (an env var set to "" comes back as "").
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("resolver", "env_var", "default"),
+    [
+        (_resolve_target, "BUNDLE_TARGET", _DEFAULT_BUNDLE_TARGET),
+        (_resolve_tracking_uri, "MLFLOW_TRACKING_URI", _DEFAULT_MLFLOW_TRACKING_URI),
+    ],
+    ids=["target", "tracking-uri"],
+)
+class TestSharedEnvDefaulting:
+    def test_explicit_value_wins_over_env(
+        self,
+        resolver: Callable[[str | None], str],
+        env_var: str,
+        default: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(env_var, "from-env")
+        assert resolver("explicit-value") == "explicit-value"
+
+    def test_none_falls_back_to_env(
+        self,
+        resolver: Callable[[str | None], str],
+        env_var: str,
+        default: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(env_var, "from-env")
+        assert resolver(None) == "from-env"
+
+    def test_missing_env_var_gives_default(
+        self,
+        resolver: Callable[[str | None], str],
+        env_var: str,
+        default: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv(env_var, raising=False)
+        assert resolver(None) == default
+
+    def test_empty_explicit_value_falls_back_to_env(
+        self,
+        resolver: Callable[[str | None], str],
+        env_var: str,
+        default: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(env_var, "from-env")
+        assert resolver("") == "from-env"
+
+    def test_env_set_to_empty_string_is_returned_as_is(
+        self,
+        resolver: Callable[[str | None], str],
+        env_var: str,
+        default: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv(env_var, "")
+        assert resolver(None) == ""
