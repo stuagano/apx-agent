@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `_session_budget` cap lookup for `cap_for` and `usd_cap_for` (#1600).**
+  The identical lookup copied into both readers in `_budget.py` — read
+  `getattr(agent, "_session_budget", None)`, return `None` when there is no
+  budget or the key is missing — now lives once in a private `_budget_value`
+  helper; both readers call it and keep their own conversions (`cap_for`
+  returns the stored token value unchanged, `usd_cap_for` still wraps in
+  `float`). No behavior or public API change.
+
 - **One suggest-then-create tool flow for the setup and wizard dev UI routes
   (#1599).** The identical description-to-tool chain copied into
   `setup_create_tool` and `wizard_generate_tools` (`_dev_routes/setup.py`) —
