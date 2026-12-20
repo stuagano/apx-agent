@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One pass-rate formatter for the handoff comparison verdict and the
+  migration parity report (#1606).** The identical `_pct` copied into
+  `_handoff_compare.py` and `migrate/parity.py` — `"n/a"` for a missing rate,
+  otherwise `f"{rate * 100:.0f}%"` — now lives once as a private helper in
+  `_percentile.py`; both modules import it. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored

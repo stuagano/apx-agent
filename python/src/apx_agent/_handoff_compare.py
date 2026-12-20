@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ._eval import _extract_question, endpoint_predict_fn
-from ._percentile import _percentile
+from ._percentile import _percentile, _pct
 
 logger = logging.getLogger(__name__)
 
@@ -561,12 +561,6 @@ def _scorer_summary(name: str, current: ScorerTally, supervisor: ScorerTally) ->
     if small:
         verdict += " — small sample, directional only"
     return ScorerSummary(name, current, supervisor, verdict, small)
-
-
-def _pct(rate: float | None) -> str:
-    if rate is None:
-        return "n/a"
-    return f"{rate * 100:.0f}%"
 
 
 def _regressions(current: TargetSummary, supervisor: TargetSummary) -> list[Regression]:
