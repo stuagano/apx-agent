@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from ._attr_lookup import _attr_lookup as _field
 from ._audit import AuditAttrs
 from ._mlflow_tracing import current_active_span, safe_span, set_span_attribute, set_trace_tags
 
@@ -142,15 +143,6 @@ class GenieTurn:
 # ---------------------------------------------------------------------------
 # Extraction — SDK message objects and as_dict() / AgentKit dicts alike
 # ---------------------------------------------------------------------------
-
-
-def _field(obj: Any, key: str) -> Any:
-    """Attribute-or-key read: SDK dataclasses and ``as_dict()`` dicts both work."""
-    if obj is None:
-        return None
-    if isinstance(obj, dict):
-        return obj.get(key)
-    return getattr(obj, key, None)
 
 
 def _status_text(status: Any) -> str | None:
