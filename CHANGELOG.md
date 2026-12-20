@@ -78,6 +78,11 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One trace-search-result normalization for chain eval and trace export
+  (#1547).** The identical DataFrame-or-list normalization copied into
+  `_collect_chain_cases` and `export_traces` now lives once in a private
+  `_trace_records.py`; both import it. No behavior or public API change.
+
 - **One Lakebase row tags/metadata/embedding parser for the example and
   memory stores (#1546).** The identical column parsing in `_row_to_example`
   (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
