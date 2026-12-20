@@ -537,6 +537,22 @@ def deploy_canary_app(
     )
 
 
+def _raise_if_deploy_failed(proc: Any, command: str) -> None:
+    """Raise the shared ``bundle deploy`` failure error.
+
+    One definition for the Apps deploy paths (hot-swap and canary
+    promote): a zero or missing ``returncode`` continues; a non-zero one
+    raises ``RuntimeError`` with the command description, exit code and
+    stderr repr. ``command`` is the description emitted before ``failed``.
+    """
+    if getattr(proc, "returncode", 0) != 0:
+        raise RuntimeError(
+            f"{command} failed "
+            f"(exit {proc.returncode}). stderr: "
+            f"{getattr(proc, 'stderr', '')!r}"
+        )
+
+
 def promote_canary_app(
     *,
     cwd: Path,
@@ -565,12 +581,7 @@ def promote_canary_app(
             target is left intact so it remains a viable rollback target.
     """
     deploy_proc = run_cmd(["bundle", "deploy", "--target", prod_target], profile=profile)
-    if getattr(deploy_proc, "returncode", 0) != 0:
-        raise RuntimeError(
-            f"bundle deploy --target {prod_target} failed "
-            f"(exit {deploy_proc.returncode}). stderr: "
-            f"{getattr(deploy_proc, 'stderr', '')!r}"
-        )
+    _raise_if_deploy_failed(deploy_proc, f"bundle deploy --target {prod_target}")
     run_proc = run_cmd(
         ["bundle", "run", bundle_key, "--target", prod_target], profile=profile,
     )

@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ._canary_apps import _raise_if_deploy_failed
+
 logger = logging.getLogger(__name__)
 
 
@@ -124,12 +126,9 @@ def hot_swap_apps(
          "--var", f"{var_name}={new_value}"],
         profile=profile,
     )
-    if getattr(deploy_proc, "returncode", 0) != 0:
-        raise RuntimeError(
-            f"bundle deploy --target {bundle_target} --var {var_name}=<new> failed "
-            f"(exit {deploy_proc.returncode}). stderr: "
-            f"{getattr(deploy_proc, 'stderr', '')!r}"
-        )
+    _raise_if_deploy_failed(
+        deploy_proc, f"bundle deploy --target {bundle_target} --var {var_name}=<new>",
+    )
 
     return AppsHotSwapResult(
         app_name=app_name,

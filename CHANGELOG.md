@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One bundle-deploy failure check for Apps hot-swap and canary promote
+  (#1583).** The identical `returncode` check and `RuntimeError` copied into
+  `hot_swap_apps` (`_hot_swap_apps.py`) and `promote_canary_app`
+  (`_canary_apps.py`) now lives once in a private `_raise_if_deploy_failed`
+  helper in `_canary_apps.py`; each caller keeps its own command description
+  (hot-swap's includes the `--var` override). No behavior or public API change.
+
 - **One `information_schema.columns` query for schema introspection and the
   dev UI tools route (#1556).** The identical statement execution and
   `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
