@@ -109,6 +109,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One HTTP POST + status check for the plain and durable remote paths
+  (#1636).** The identical `AsyncClient(timeout=...)` open, JSON POST with the
+  content-type header and `_reply_error` raise for status `>= 300` written out
+  in `_post_via_http` and `_post_durable` (`_remote.py`) now lives once in a
+  private `_post_json` helper; both methods call it and keep their own response
+  parsing and `_last_http_url` bookkeeping. No behavior or public API change.
+
 - **One install-location suffix for the missing-SHA explanations (#1632).** The
   identical `location = f" from {url_str!r}" if url_str else ""` suffix built
   by both branches of `_explain_missing_vcs` (`_meta.py`) — editable install
