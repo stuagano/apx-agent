@@ -32,6 +32,13 @@ All notable changes to apx-agent. Format loosely follows
   declares specs that name their subscriber — dispatched like per-leaf ones.
   All defaults unchanged.
 
+- **`EventDispatcher.close()` (apx-wy7d).** Stops the dispatcher's private
+  background loop thread (idempotent; a later `emit` starts a fresh loop),
+  for tests and graceful shutdown. The dispatcher tests close their
+  dispatchers, so the suite no longer leaks one asyncio loop thread per
+  dispatcher test — the leftover-threads failure mode that has killed xdist
+  workers on CI before.
+
 - **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
   migration-parity mode compares a source Supervisor Agent with the migrated
   apx-agent app or local dev server (`--current-url`, or `--current-callable`
