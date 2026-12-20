@@ -8,6 +8,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration acceptance checks (`apx-agent migrate check`, #1519).** The new
+  command runs the static acceptance checks on a migrated apx-agent project,
+  offline and read-only: every tool in the plan (`mapping.json` from
+  `migrate plan`) is bound in the project, the instructions use the new tool
+  ids instead of the old source names, the user API scopes the bindings need
+  are declared in `agent.toml`, and the runtime version pin is present. It
+  exits 1 on failure and reports items that need a human look as WARN —
+  including a missing optional parity comparison. Unmapped tools fail the
+  check unless they were explicitly accepted in
+  `<project>/migrate-accepted.json`.
+
 - **Event subscriptions and dispatcher (#1541).** A declarative composition
   registry's agent leaves can declare `subscriptions` — pure JSON naming an
   `event_type` and/or `source_agent` plus declarative payload conditions
