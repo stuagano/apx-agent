@@ -1424,6 +1424,17 @@ def _chain_lifespan(
     app.router.lifespan_context = lifespan
 
 
+async def _close_mcp_lifecycle(app: FastAPI, state_key: str, mount: str) -> None:
+    """Shared MCP-mount shutdown: close the stored lifecycle, best-effort."""
+    lifecycle = getattr(app.state, state_key, None)
+    if lifecycle is None:
+        return
+    try:
+        await lifecycle.__aexit__(None, None, None)
+    except Exception as exc:
+        logger.warning("%s: clean shutdown failed: %s", mount, exc)
+
+
 def mount_mcp_endpoints(
     app: FastAPI,
     agent: BaseAgent,
@@ -1540,13 +1551,7 @@ def mount_mcp_endpoints(
         logger.info("mount_mcp_endpoints: /mcp ready (HTTP + SSE)")
 
     async def _apx_mount_shutdown() -> None:
-        lifecycle = getattr(app.state, _state_key, None)
-        if lifecycle is None:
-            return
-        try:
-            await lifecycle.__aexit__(None, None, None)
-        except Exception as exc:  # pragma: no cover — defensive
-            logger.warning("mount_mcp_endpoints: clean shutdown failed: %s", exc)
+        await _close_mcp_lifecycle(app, _state_key, "mount_mcp_endpoints")
 
     _chain_lifespan(app, _apx_mount_startup, _apx_mount_shutdown)
 
@@ -1591,12 +1596,6 @@ def mount_durable_protocol(
         logger.info("mount_durable_protocol: /mcp ready (HTTP + SSE)")
 
     async def _shutdown() -> None:
-        lifecycle = getattr(app.state, _state_key, None)
-        if lifecycle is None:
-            return
-        try:
-            await lifecycle.__aexit__(None, None, None)
-        except Exception as exc:  # pragma: no cover \u2014 defensive
-            logger.warning("mount_durable_protocol: clean shutdown failed: %s", exc)
+        await _close_mcp_lifecycle(app, _state_key, "mount_durable_protocol")
 
     _chain_lifespan(app, _startup, _shutdown)

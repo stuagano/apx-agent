@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One MCP-lifecycle shutdown for the two MCP mount functions (#1593).** The
+  identical shutdown handler copied into `mount_mcp_endpoints` and
+  `mount_durable_protocol` (`_wiring.py`) — reading the mount's lifecycle off
+  `app.state`, a no-op when absent, awaiting `__aexit__(None, None, None)`,
+  and logging the mount-prefixed warning on failure — now lives once in a
+  private `_close_mcp_lifecycle` helper; both mounts call it with their own
+  state key and mount name. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
