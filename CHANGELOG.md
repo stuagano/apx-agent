@@ -91,6 +91,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One explicit-service_ws check for both session-store branches of the
+  durable agent server builder (#1621).** The identical `service_ws is None`
+  check and error copied into the `session_keys` branch and the plain
+  `session_store` branch of `compile_to_durable_agent_server`
+  (`_durable_agent.py`) now lives once in a private `_require_service_ws`
+  helper; both branches call it. No behavior or public API change.
+
 - **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
   providers (#1560).** The identical missing-setting and non-blank-string-list
   validation in `resolve_genie_space_files` (`_preview_genie.py`) and
