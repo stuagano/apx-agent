@@ -109,6 +109,14 @@ All notable changes to apx-agent. Format loosely follows
   call sites use it, each keeping its own no-token / no-headers handling. No
   behavior or public API change.
 
+- **One Lakebase OAuth token lookup for the checkpointer pool and the SQLAlchemy
+  engine (#1568).** The identical
+  `ws.config.authenticate()["Authorization"].split(" ", 1)[1]` written out in
+  the checkpoint pool's `_mint_token` and the engine's `do_connect` listener now
+  lives once in a private `_lakebase_oauth_token` helper in
+  `_lakebase_engine.py`; both hooks call it and still mint fresh per connection.
+  No behavior or public API change.
+
 - **One tool-name slugifier for publish, HTTP tools and MCP consumption
   (#1566).** The slug rule duplicated into `_publish.py` now delegates to the
   shared `_tool_slug._slug` with the same `"tool"` fallback; `_publish._slug`
