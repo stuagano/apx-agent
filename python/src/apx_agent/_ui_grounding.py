@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ._model_reply import _model_reply_text
 from ._okf import apply_uc_comments, dump_schema_cache, okf_columns, okf_manifest, write_okf_bundle
 from ._schema import APX_DIR, introspect_schema_columns, load_baked_schema
 from ._ui_theme import apx_theme_style
@@ -595,13 +596,7 @@ async def generate_column_descriptions(
             max_tokens=600,
             temperature=0.0,
         )
-        choices = getattr(resp, "choices", None) or []
-        raw = ""
-        if choices:
-            msg = getattr(choices[0], "message", None)
-            raw = ((getattr(msg, "content", None) or "") if msg else "").strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+        raw = _model_reply_text(resp)
         data = _json.loads(raw)
         if not isinstance(data, dict):
             return {}

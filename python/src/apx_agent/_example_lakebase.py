@@ -43,6 +43,7 @@ from ._example import (
     apply_example_patch,
     materialize_example,
 )
+from ._lakebase_row import _parse_row_columns
 from ._memory import EmbeddingFn
 from ._memory_lakebase import (
     _SQLALCHEMY_MISSING,
@@ -70,46 +71,11 @@ _ = _SQLALCHEMY_MISSING
 def _row_to_example(row: Mapping[str, Any]) -> Example:
     """Convert a SQL row to an :class:`Example`.
 
-    Handles all the DB-type → Python-type quirks: pgvector strings, JSONB
-    coming back as a string from psycopg, TEXT[] arrays, epoch timestamps.
+    Column quirks (pgvector strings, JSONB coming back as a string from
+    psycopg, TEXT[] arrays) are parsed once by ``_parse_row_columns``; epoch
+    timestamps are converted here.
     """
-    tags_raw = row.get("tags")
-    if tags_raw is None:
-        tags: tuple[str, ...] = ()
-    elif isinstance(tags_raw, (list, tuple)):
-        tags = tuple(str(t) for t in tags_raw)
-    else:
-        tags = (str(tags_raw),) if tags_raw else ()
-
-    metadata_raw = row.get("metadata")
-    if metadata_raw is None:
-        metadata: dict[str, Any] = {}
-    elif isinstance(metadata_raw, str):
-        try:
-            metadata = json.loads(metadata_raw)
-        except json.JSONDecodeError:
-            metadata = {}
-    elif isinstance(metadata_raw, dict):
-        metadata = dict(metadata_raw)
-    else:
-        metadata = {}
-
-    embedding_raw = row.get("embedding")
-    embedding: tuple[float, ...] | None
-    if embedding_raw is None:
-        embedding = None
-    elif isinstance(embedding_raw, str):
-        stripped = embedding_raw.strip().strip("[]")
-        embedding = (
-            ()
-            if not stripped
-            else tuple(float(v) for v in stripped.split(","))
-        )
-    elif isinstance(embedding_raw, (list, tuple)):
-        embedding = tuple(float(v) for v in embedding_raw)
-    else:
-        embedding = None
-
+    parsed = _parse_row_columns(row)
     score_raw = row.get("score")
     return Example(
         id=str(row["id"]),
@@ -118,9 +84,9 @@ def _row_to_example(row: Mapping[str, Any]) -> Example:
         input=str(row.get("input") or ""),
         output=str(row.get("output") or ""),
         score=float(score_raw) if score_raw is not None else None,
-        tags=tags,
-        embedding=embedding,
-        metadata=metadata,
+        tags=parsed.tags,
+        embedding=parsed.embedding,
+        metadata=parsed.metadata,
         created_at=_epoch_to_iso(row.get("created_at")),
         updated_at=_epoch_to_iso(row.get("updated_at")),
     )
