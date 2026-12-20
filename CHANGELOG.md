@@ -102,6 +102,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One durable-target compatibility check for the Apps API deploy and doctor
+  preflight (#1607).** The identical `inspect_target(..., target="durable_agent_server")`,
+  declared-memory test and conditional `require_compatible()` copied into
+  `deploy_apps_api` and `preflight_apps_api` (`_apps_api_deploy.py`) now lives
+  once in a private `_require_durable_target_compatible` helper; both call it,
+  and the declared-memory `long_term_memory` exception is unchanged. No
+  behavior or public API change.
+
+
 - **One pass-rate formatter for the handoff comparison verdict and the
   migration parity report (#1606).** The identical `_pct` copied into
   `_handoff_compare.py` and `migrate/parity.py` — `"n/a"` for a missing rate,
