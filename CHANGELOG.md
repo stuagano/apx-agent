@@ -2331,6 +2331,22 @@ handoff graph) describes the current graph and how wrappers should adapt.
   runs are unaffected. `tests/test_teardown_watchdog.py` proves the fail-fast
   against a deliberately blocked teardown.
 
+- **A frozen pytest teardown now SIGKILLs the whole process group (#1695).**
+  The #1698 watchdog armed at `pytest_unconfigure` with `exit=True` could not
+  end the job: the controller can freeze before reaching unconfigure (the
+  #1694 run stalled at 89% with every thread idle in execnet/MLflow/OTel
+  background waits), and a one-process exit leaves the rest of the tree
+  holding the step's output pipes, so the job sat until the 20-minute
+  timeout anyway. The watchdog is now re-armed from the controller on every
+  `pytest_runtest_logreport` (`tests/_ci_teardown_watchdog.py`): pytest-timeout
+  bounds a single test at 90s, so over 120s with no report dumps every
+  thread's stack and SIGKILLs the whole process group, ending the job in
+  ~2 minutes with the stack. The 240s in-run repeat dump is gone (superseded);
+  workers never arm it, and local runs are unaffected. The root cause of the
+  stall itself remains unpinned; this guarantees it cannot hold the merge
+  queue. `tests/test_teardown_watchdog.py` also pins the group kill — a
+  sibling process must die with the watchdog's process.
+
 ## [0.7.3] — 2026-11-08
 
 Headline: declared agent memory does real work (context-window trim,

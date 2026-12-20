@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from apx_agent import LlmAgent, AgentConfig, AgentContext
 
 # Same-package sibling (tests/ is a package); see _ci_teardown_watchdog.py.
-from ._ci_teardown_watchdog import arm_in_run_watchdog, arm_teardown_watchdog
+from ._ci_teardown_watchdog import arm_progress_watchdog
 
 
 os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
@@ -30,20 +30,20 @@ os.environ.setdefault("APX_AGENT_MLFLOW_AUTOLOG", "0")
 # Many tests set DATABRICKS_APP_NAME; never send dbdemos usage events from tests.
 os.environ["DBDEMOS_TRACKER_DISABLED"] = "1"
 
-# CI freeze watchdogs for the test (3.13) teardown freeze (#1695, bead
-# apx-es1g). The CI dump showed a worker's main thread stuck inside
-# gc.collect() during session cleanup — a window pytest-timeout no longer
-# covers (its alarm is cancelled after the last test, and a signal cannot
-# interrupt C-level gc). The in-run watchdog dumps stacks while tests run;
-# the teardown watchdog (armed at unconfigure, exit=True) makes a frozen
-# teardown dump stacks and hard-exit, failing the job in minutes instead of
-# sitting until the 20-minute job timeout. See _ci_teardown_watchdog.py.
-if os.environ.get("CI"):
-    arm_in_run_watchdog()
+# CI freeze watchdog for the test (3.13) teardown freeze (#1695, bead
+# apx-es1g). Every test report re-arms a quiet-time watchdog (see
+# _ci_teardown_watchdog.py): pytest-timeout bounds any single test at ~90s, so
+# a >120s gap with no report — a frozen test, session teardown, or the xdist
+# shutdown handshake — dumps every thread's stack and SIGKILLs the whole
+# process group, failing the job in ~2 minutes with the stack instead of
+# sitting until the 20-minute job timeout. Armed in the controller only: a
+# worker that merely finished its share early must not fire anything. Local
+# runs are unaffected (CI is unset).
+if os.environ.get("CI") and not os.environ.get("PYTEST_XDIST_WORKER"):
 
     @pytest.hookimpl(trylast=True)
-    def pytest_unconfigure(config: pytest.Config) -> None:
-        arm_teardown_watchdog()
+    def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+        arm_progress_watchdog()
 
 
 # ---------------------------------------------------------------------------
