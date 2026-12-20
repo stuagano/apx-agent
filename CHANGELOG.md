@@ -1528,6 +1528,11 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One `_trace_attrs` helper for eval chain and canary apps (#1527).** The
+  identical trace-attributes helper copied into `_eval_chain.py` and
+  `_canary_apps.py` now lives once in a private `_trace_attrs.py`; both
+  import it. Dict traces still prefer `tags` over `attributes`, and object
+  traces still return a copy of `info.tags`. No behavior or public API change.
 - **One tool-name `_slug` helper for HTTP and MCP tools (#1511).** The
   identical tool-name slugifier copied into `http_tools.py` and
   `mcp_consume.py` now lives once in a private `_tool_slug.py` that takes the
