@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One checkpoint-and-notify step for pending and running durable SQL
+  statements (#1617).** The identical step copied into `run_sql_durable`
+  (`_sql_durable.py`) before polling starts and inside the polling loop —
+  reading the statement's state name, writing the `{state, statement_id,
+  updated_at}` checkpoint, and notifying progress — now lives once in a
+  private `_checkpoint_in_flight` helper; both call sites use it. No behavior
+  or public API change.
+
 - **One optional trace-search argument builder for Genie harvesting and eval
   dataset loading (#1616).** The identical truthy-only step copied into
   `genie_turns_for_dataset` (`_genie_harvest.py`) and `traces_for_dataset`
