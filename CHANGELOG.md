@@ -8,6 +8,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration guide and coding-agent skill (#1521).** The documented path for
+  moving a Supervisor Agent or Knowledge Assistant to an apx-agent project:
+  `docs/get-started/migrate-agent-bricks.md` covers preflight, export, plan
+  and blockers, build, deploy with approval, parity, and cutover or rollback,
+  plus the known pitfalls (turn limits, app request timeouts, grounding, user
+  auth, version pins), the request-shape change for callers, and the
+  standalone Knowledge Assistant to Genie Agent path (`migrate ka-to-genie`).
+  A coding-agent skill ships with the package at
+  `apx_agent/_skills/migrate-agent-bricks/SKILL.md`, and the
+  `migrate preflight` prompt points at it.
+
 - **Event dispatcher adapter extensions (#1571).** Conditions take a dotted
   `field` path into nested payloads and the comparators `eq`, `ne`, `gt`,
   `gte`, `lt`, `lte`, `in`, `exists` and `truthy` (the existing `equals`,
