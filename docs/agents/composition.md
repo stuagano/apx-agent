@@ -537,9 +537,17 @@ when absent, and existing sinks that ignore unknown keys are unaffected.
 Safety rules, all enforced by the dispatcher:
 
 - **Dedupe** on a fingerprint of (subscriber, scope key, triggering payload);
-  the scope key is the event's `request_id` unless `scope_key=` is passed. A
-  duplicate emits a `subscription.skipped` event (reason `duplicate`) and is
-  not invoked again.
+  the scope key is the event's `request_id` unless `scope_key=` (a callable)
+  or `scope_field=` (a possibly dotted path into the event, e.g.
+  `"request.user_id"`) is passed. Payload keys named in
+  `fingerprint_excludes=` (e.g. model-written free text) stay out of the
+  fingerprint, and fingerprints live in a dedupe store — in-memory by
+  default, or an app-provided `dedupe_store=` with `has(fingerprint)` /
+  `add(fingerprint)` so they survive a restart. A duplicate emits a
+  `subscription.skipped` event (reason `duplicate`) and is not invoked
+  again; a subscription's optional `skipped_event_type` renames that event
+  per subscriber (e.g. `<subscriber>.skipped`), keeping `reason`,
+  `detail` and `parent_event_id`.
 - **Depth cap and cycle blocking**: a chain stops after `max_depth` hops
   (default 8), and a subscriber that already produced an event in the current
   chain is not invoked again (reasons `max_depth` and `cycle`).
@@ -863,18 +871,46 @@ the events it reacts to:
 - A subscription names an `event_type` (matched against the event's `type`)
   and/or a `source_agent` (matched against the event's `agent`); at least one
   is required, and an omitted field matches any value.
-- `conditions` are declarative conditions on the event payload's top-level
-  fields: `equals`, `is_true` (the boolean exactly) and `greater_than`. All
-  listed conditions must hold; a missing field never matches.
+- A condition's `field` names a payload field; a dotted path (`a.b.c`)
+  resolves through nested payload objects, and a missing segment never
+  matches. A literal top-level key containing a dot still wins over the
+  dotted interpretation.
+- `conditions` are declarative, each with exactly one comparator:
+  `equals`/`eq` (booleans only ever equal booleans), `ne` (its negation),
+  `greater_than`/`gt`, `gte`, `lt` and `lte` (numbers only), `in` (any
+  listed value), `exists` (the field is present; `exists: false`, absent)
+  and `is_true`/`truthy` (the boolean exactly). All listed conditions must
+  hold; a missing field never matches (except `exists: false`).
+- A subscription may also set `skipped_event_type` to rename the
+  `subscription.skipped` event its skips emit (e.g. `<subscriber>.skipped`);
+  the default stays `subscription.skipped`.
 - The registry holds data only. Unknown keys, a subscription with neither
-  match field, and malformed conditions are rejected at parse time with an
-  error naming the entry and the field.
+  match field, and malformed conditions (none, two, or an alias pair of
+  comparators) are rejected at parse time with an error naming the entry and
+  the field.
 - Declaring subscriptions makes the leaf a subscriber for the event
   dispatcher (see [Dispatching subscribers](#dispatching-subscribers-event-dispatcher)):
   it pairs each subscriber with an app-provided invoker, validates the
   triggering payload against the leaf's `input` contract and the result
   against its `output` contract, and emits the validated output as a new
   event.
+
+#### Top-level subscriptions
+
+As an alternative to per-leaf `subscriptions`, the registry's top-level
+`subscriptions` list declares the same specs, each naming its `subscriber`
+(an `agents` entry id) and dispatched the same way:
+
+```json
+"subscriptions": [
+  {"subscriber": "escalate", "event_type": "step.output", "source_agent": "classify",
+   "conditions": [{"field": "urgency", "equals": "high"}]}
+]
+```
+
+A subscriber's top-level specs merge with its own leaf declarations; the
+subscriber must name an agent entry (not a composition) and is rejected at
+parse time otherwise.
 
 ### Relation to the workflow spec
 
