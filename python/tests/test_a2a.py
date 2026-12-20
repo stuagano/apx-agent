@@ -30,6 +30,7 @@ from apx_agent._a2a_models import (  # noqa: E402
     TaskStatus,
     TextPart,
 )
+from apx_agent._cancellation import CancelToken  # noqa: E402
 
 
 def _trivial_tool(query: str) -> str:
@@ -180,6 +181,29 @@ class TestTaskStore:
         store.put(task, owner=None)
         assert store.get("t1", caller=None) is task
         assert store.get("t1", caller="bob") is None
+
+    def test_get_inflight(self):
+        store = TaskStore()
+        token = CancelToken()
+        store.put_inflight("t1", token, owner="alice")
+        assert store.get_inflight("t1", caller="alice") is token
+        assert store.get_inflight("missing", caller="alice") is None
+
+    def test_get_inflight_rejects_mismatched_principal(self):
+        """#617: tasks/cancel must not hand out another user's token."""
+        store = TaskStore()
+        token = CancelToken()
+        store.put_inflight("t1", token, owner="alice")
+        assert store.get_inflight("t1", caller="bob") is None
+        assert store.get_inflight("t1", caller=None) is None
+        assert store.get_inflight("t1", caller="alice") is token
+
+    def test_get_inflight_anonymous_owner_matches_anonymous_caller(self):
+        store = TaskStore()
+        token = CancelToken()
+        store.put_inflight("t1", token, owner=None)
+        assert store.get_inflight("t1", caller=None) is token
+        assert store.get_inflight("t1", caller="bob") is None
 
     def test_evicts_oldest_over_capacity(self):
         store = TaskStore(max_tasks=2)

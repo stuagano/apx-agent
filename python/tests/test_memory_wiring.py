@@ -795,3 +795,73 @@ class TestBuildManagedStore:
         names = {fn.__name__ for fn in agent._tool_fns}
         assert {"recall", "remember", "forget"} <= names
         assert not vars(agent).get("_apx_memory_degraded")
+
+
+class TestBestEffortShutdownCleanup:
+    """Shared `_best_effort_attr_cleanup` behind close_checkpointer / dispose_store_engine."""
+
+    def test_no_owner_is_noop(self) -> None:
+        from apx_agent._memory_wiring import close_checkpointer, dispose_store_engine
+
+        close_checkpointer(None)
+        dispose_store_engine(None)
+
+    def test_missing_attribute_is_noop(self) -> None:
+        from types import SimpleNamespace
+
+        from apx_agent._memory_wiring import close_checkpointer, dispose_store_engine
+
+        close_checkpointer(SimpleNamespace())  # no .conn
+        dispose_store_engine(SimpleNamespace())  # no .engine
+
+    def test_none_attribute_is_noop(self) -> None:
+        from types import SimpleNamespace
+
+        from apx_agent._memory_wiring import close_checkpointer, dispose_store_engine
+
+        close_checkpointer(SimpleNamespace(conn=None))
+        dispose_store_engine(SimpleNamespace(engine=None))
+
+    def test_successful_close(self) -> None:
+        from types import SimpleNamespace
+
+        from apx_agent._memory_wiring import close_checkpointer
+
+        pool = MagicMock()
+        close_checkpointer(SimpleNamespace(conn=pool))
+        pool.close.assert_called_once_with()
+
+    def test_successful_dispose(self) -> None:
+        from types import SimpleNamespace
+
+        from apx_agent._memory_wiring import dispose_store_engine
+
+        engine = MagicMock()
+        dispose_store_engine(SimpleNamespace(engine=engine))
+        engine.dispose.assert_called_once_with()
+
+    def test_close_raising_is_swallowed_and_logged(self, caplog) -> None:
+        import logging
+        from types import SimpleNamespace
+
+        from apx_agent._memory_wiring import close_checkpointer, dispose_store_engine
+
+        pool = MagicMock()
+        pool.close.side_effect = RuntimeError("boom")
+        engine = MagicMock()
+        engine.dispose.side_effect = RuntimeError("boom")
+        with caplog.at_level(logging.DEBUG):
+            close_checkpointer(SimpleNamespace(conn=pool))
+            dispose_store_engine(SimpleNamespace(engine=engine))
+        records = [r for r in caplog.records if r.exc_info]
+        assert "Checkpointer pool close failed on shutdown" in caplog.text
+        assert "Store engine dispose failed on shutdown" in caplog.text
+        assert len(records) == 2
+
+    def test_attribute_without_the_method_is_noop(self) -> None:
+        from types import SimpleNamespace
+
+        from apx_agent._memory_wiring import close_checkpointer, dispose_store_engine
+
+        close_checkpointer(SimpleNamespace(conn=object()))  # .conn without .close
+        dispose_store_engine(SimpleNamespace(engine=object()))  # .engine without .dispose

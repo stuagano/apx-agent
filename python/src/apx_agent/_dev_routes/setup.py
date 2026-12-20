@@ -340,8 +340,8 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             })
         return result
 
-    @router.post("/_apx/setup/create-tool", response_model=ToolFromDescriptionResponse)
-    async def setup_create_tool(request: Request, body: ToolFromDescriptionRequest) -> Any:
+    async def _suggest_then_create_tool(request: Request, body: ToolFromDescriptionRequest) -> Any:
+        """Shared body of the setup and wizard description-to-tool routes."""
         from fastapi.responses import JSONResponse
         import httpx
 
@@ -375,39 +375,13 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
 
         return {"ok": True, "tool_name": spec.get("name", "")}
 
+    @router.post("/_apx/setup/create-tool", response_model=ToolFromDescriptionResponse)
+    async def setup_create_tool(request: Request, body: ToolFromDescriptionRequest) -> Any:
+        return await _suggest_then_create_tool(request, body)
+
     @router.post("/_apx/wizard/generate-tools", response_model=ToolFromDescriptionResponse)
     async def wizard_generate_tools(request: Request, body: ToolFromDescriptionRequest) -> Any:
-        from fastapi.responses import JSONResponse
-        import httpx
-
-        description: str = body.description.strip()
-        if not description:
-            return JSONResponse({"ok": False, "error": "No description provided"}, status_code=400)
-
-        transport = httpx.ASGITransport(app=request.app)  # type: ignore[arg-type]
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            suggest_r = await client.post(
-                "/_apx/tools/suggest",
-                json={"prompt": description},
-                headers={k: v for k, v in request.headers.items() if k.lower() != "content-length"},
-                timeout=60.0,
-            )
-            suggest_data = suggest_r.json()
-            if not suggest_data.get("ok"):
-                return JSONResponse(suggest_data)
-
-            spec: dict = suggest_data["spec"]
-            new_r = await client.post(
-                "/_apx/tools/new",
-                json=spec,
-                headers={k: v for k, v in request.headers.items() if k.lower() != "content-length"},
-                timeout=15.0,
-            )
-            new_data = new_r.json()
-            if not new_data.get("ok"):
-                return JSONResponse(new_data)
-
-        return {"ok": True, "tool_name": spec.get("name", "")}
+        return await _suggest_then_create_tool(request, body)
 
     @router.post("/_apx/setup/wire-agent", response_model=WireAgentResponse)
     async def setup_wire_agent(request: Request, body: WireAgentRequest) -> Any:

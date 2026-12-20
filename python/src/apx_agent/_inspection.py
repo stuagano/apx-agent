@@ -28,18 +28,23 @@ class ToolSignature:
         yield self.dep_param_names
 
 
+def _annotated_args(annotation: Any) -> tuple[Any, ...] | None:
+    """Return the annotation's ``get_args`` if it is ``Annotated``, else None."""
+    if get_origin(annotation) is not Annotated:
+        return None
+    return get_args(annotation)
+
+
 def _is_fastapi_dependency(annotation: Any) -> bool:
     """Return True if the annotation is a FastAPI Depends (Dependencies.*)."""
-    if get_origin(annotation) is not Annotated:
-        return False
-    return any(isinstance(arg, params.Depends) for arg in get_args(annotation))
+    args = _annotated_args(annotation)
+    return args is not None and any(isinstance(arg, params.Depends) for arg in args)
 
 
 def _is_state_dependency(annotation: Any) -> bool:
     """Return True if the annotation is ``Dependencies.State``."""
-    if get_origin(annotation) is not Annotated:
-        return False
-    return any(arg is _STATE_DEP for arg in get_args(annotation))
+    args = _annotated_args(annotation)
+    return args is not None and any(arg is _STATE_DEP for arg in args)
 
 
 def _state_param_name(fn: _ToolFn) -> str | None:
