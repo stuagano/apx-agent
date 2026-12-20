@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One caller-OBO-token lookup for the sync delegation path and the sub-agent
+  task snapshot (#1576).** The identical `headers.token` → durable-host
+  `auth_headers()` fallback written out in `_agent_tool.py` and
+  `_sub_agent_tasks.py` now lives once in `_obo.resolve_caller_token`; both
+  call sites use it, each keeping its own no-token / no-headers handling. No
+  behavior or public API change.
+
 - **One `app:` state-key prefix for the session-state scopes and the declared
   app state (#1555).** The identical `_APP_PREFIX = "app:"` in
   `_session_state.py` and `_app_state.py` now lives once in
