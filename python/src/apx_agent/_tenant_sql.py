@@ -41,7 +41,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from ._obo import ApxIdentityError
 
@@ -357,6 +357,32 @@ def resolve_tenant_id(
     return tenant_id
 
 
+_T = TypeVar("_T")
+
+
+def _resolve_request_tenant(
+    cfg: TenantSqlConfig,
+    headers: Any,
+    fields: Mapping[str, Any] | None,
+    resolver: Callable[..., _T],
+) -> _T:
+    """The header reading shared by the request tenant resolvers.
+
+    Reads the upstream caller from ``X-Forwarded-User`` / ``X-Forwarded-Email``
+    and the tenant from ``cfg.tenant_header`` in *headers*, never from
+    *fields*, then passes them to *resolver* with *fields*.
+    """
+    from ._obo import _coerce_headers, _header_lookup
+
+    h = _coerce_headers(headers)
+    return resolver(
+        cfg,
+        callers=(_header_lookup(h, "X-Forwarded-User"), _header_lookup(h, "X-Forwarded-Email")),
+        fields=fields,
+        header_value=_header_lookup(h, cfg.tenant_header) if cfg.tenant_header else None,
+    )
+
+
 def resolve_request_tenant_id(
     cfg: TenantSqlConfig, headers: Any, fields: Mapping[str, Any] | None
 ) -> str:
@@ -365,15 +391,7 @@ def resolve_request_tenant_id(
     The upstream caller is read only from ``X-Forwarded-User`` /
     ``X-Forwarded-Email`` in *headers*, never from *fields*.
     """
-    from ._obo import _coerce_headers, _header_lookup
-
-    h = _coerce_headers(headers)
-    return resolve_tenant_id(
-        cfg,
-        callers=(_header_lookup(h, "X-Forwarded-User"), _header_lookup(h, "X-Forwarded-Email")),
-        fields=fields,
-        header_value=_header_lookup(h, cfg.tenant_header) if cfg.tenant_header else None,
-    )
+    return _resolve_request_tenant(cfg, headers, fields, resolve_tenant_id)
 
 
 _TRUSTED_HEADERS: contextvars.ContextVar[Mapping[str, str] | None] = contextvars.ContextVar(
@@ -427,15 +445,7 @@ def resolve_optional_request_tenant_id(
     cfg: TenantSqlConfig, headers: Any, fields: Mapping[str, Any] | None
 ) -> str | None:
     """:func:`resolve_optional_tenant_id` for an HTTP request behind the Apps proxy."""
-    from ._obo import _coerce_headers, _header_lookup
-
-    h = _coerce_headers(headers)
-    return resolve_optional_tenant_id(
-        cfg,
-        callers=(_header_lookup(h, "X-Forwarded-User"), _header_lookup(h, "X-Forwarded-Email")),
-        fields=fields,
-        header_value=_header_lookup(h, cfg.tenant_header) if cfg.tenant_header else None,
-    )
+    return _resolve_request_tenant(cfg, headers, fields, resolve_optional_tenant_id)
 
 
 def chat_optional_tenant_id(cfg: TenantSqlConfig, custom_inputs: Mapping[str, Any] | None) -> str | None:
