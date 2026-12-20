@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One missing-principal check for the session and memory store grants
+  (#1625).** The identical "the app has no service principal"
+  `ClickException` copied into `_ensure_session_store` and
+  `_grant_memory_store` (`_app_space.py`) now lives once in a private
+  `_require_grant_principal` helper; each helper keeps its own store kind in
+  the message and its later create, grant and error handling. No behavior or
+  public API change.
+
 - **One app-candidate URL dedupe for the workspace and environment discovery
   sources (#1623).** The identical normalize-and-dedupe step copied into the
   workspace-apps loop and the `APX_DISCOVER_APP_URLS` loop in
