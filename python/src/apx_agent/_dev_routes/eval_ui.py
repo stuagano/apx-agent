@@ -115,6 +115,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         """
         from fastapi.responses import JSONResponse
         import time as _time
+        from apx_agent._model_call import _model_client_cls, _no_model_response, _pick_model
 
         ctx: AgentContext | None = request.app.state.agent_context
         if ctx is None:
@@ -128,14 +129,14 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
                 {"ok": False, "error": "question, response, and criterion are all required"},
                 status_code=422,
             )
-        model = judge.model or getattr(ctx.config, "model", "")
-        if not model:
-            return JSONResponse({"ok": False, "error": "No model configured"}, status_code=400)
+        model = _pick_model(judge.model, ctx.config)
+        no_model = _no_model_response(model)
+        if no_model is not None:
+            return no_model
 
-        try:
-            from databricks_openai import AsyncDatabricksOpenAI
-        except ImportError as exc:
-            return JSONResponse({"ok": False, "error": f"databricks_openai not available: {exc}"}, status_code=500)
+        client_cls = _model_client_cls()
+        if isinstance(client_cls, JSONResponse):
+            return client_cls
 
         prompt = (
             "You are evaluating an AI agent's response against a criterion. "
@@ -150,7 +151,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
 
         t0 = _time.monotonic()
         try:
-            client = AsyncDatabricksOpenAI()
+            client = client_cls()
             resp = await client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],

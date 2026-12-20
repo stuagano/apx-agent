@@ -91,6 +91,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One model-choice and model-client start for the dev UI judge and replay
+  routes (#1562).** The identical model pick, "No model configured" 400 and
+  lazy `databricks_openai` import with its 500 copied into the judge route
+  (`_dev_routes/eval_ui.py`) and the replay route (`_dev_routes/replay.py`)
+  now live once in a private `_model_call.py`; both routes import it. The
+  import still resolves `databricks_openai.AsyncDatabricksOpenAI` at request
+  time. No behavior or public API change.
+
 - **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
   providers (#1560).** The identical missing-setting and non-blank-string-list
   validation in `resolve_genie_space_files` (`_preview_genie.py`) and
