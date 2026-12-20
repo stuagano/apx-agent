@@ -10,8 +10,6 @@ from apx_agent._dev import (
     Any,
     DiscoverGraphResponse,
     DiscoverImpactResponse,
-    FileResponse,
-    HTMLResponse,
     HTTPException,
     Request,
     _overlay_agent,
@@ -21,6 +19,10 @@ from apx_agent._dev import (
 
 def register(router: APIRouter, ctx: DevRouteContext) -> None:
     """Attach this family's routes to the guarded dev router."""
+    # Imported in-register so the route closures capture it: mount() rebinds
+    # register onto apx_agent._dev's globals, where this file's imports
+    # are not visible at call time.
+    from apx_agent._built_page import _built_page_response
 
 
     def _discover_scope(catalogs: str | None) -> list[str] | None:
@@ -32,14 +34,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
     @router.get("/_apx/discover", include_in_schema=False)
     async def discover_ui() -> Any:
         """Workspace graph viewer — second entry of the Topology bundle."""
-        page = _topo_static_root / "discover.html"
-        if not page.exists():
-            return HTMLResponse(
-                "Discover UI not built — run "
-                "<code>cd python/dev-ui/topology &amp;&amp; npm run build</code>.",
-                status_code=503,
-            )
-        return FileResponse(page, media_type="text/html")
+        return _built_page_response(_topo_static_root / "discover.html", "Discover")
 
     @router.get("/_apx/discover/graph.json", response_model=DiscoverGraphResponse)
     async def discover_graph(

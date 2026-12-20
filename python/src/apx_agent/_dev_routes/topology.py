@@ -10,7 +10,6 @@ from apx_agent._dev import (
     AgentContext,
     Any,
     FileResponse,
-    HTMLResponse,
     HTTPException,
     JSONResponse,
     Request,
@@ -40,6 +39,10 @@ from apx_agent._dev import (
 
 def register(router: APIRouter, ctx: DevRouteContext) -> None:
     """Attach this family's routes to the guarded dev router."""
+    # Imported in-register so the route closures capture it: mount() rebinds
+    # register onto apx_agent._dev's globals, where this file's imports
+    # are not visible at call time.
+    from apx_agent._built_page import _built_page_response
 
 
     # ------------------------------------------------------------------
@@ -51,14 +54,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
 
     @router.get("/_apx/topology", include_in_schema=False)
     async def topology_index() -> Any:
-        index = _topo_static_root / "index.html"
-        if not index.exists():
-            return HTMLResponse(
-                "Topology UI not built — run "
-                "<code>cd python/dev-ui/topology &amp;&amp; npm run build</code>.",
-                status_code=503,
-            )
-        return FileResponse(index, media_type="text/html")
+        return _built_page_response(_topo_static_root / "index.html", "Topology")
 
     @router.get("/_apx/topology.json", response_model=TopologyResponse)
     async def topology_json(request: Request) -> Any:

@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One built-page server for the Topology and Discover dev UI routes
+  (#1565).** The identical exists-check / 503 "not built" response /
+  `FileResponse` serving copied into `topology_index` and `discover_ui` now
+  lives once in a private `_built_page.py`; both routes call it with their own
+  page file and UI name. No behavior or public API change.
+
 - **One trace-search-result normalization for chain eval and trace export
   (#1547).** The identical DataFrame-or-list normalization copied into
   `_collect_chain_cases` and `export_traces` now lives once in a private
