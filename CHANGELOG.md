@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One shared 503 response for the conversations dev routes (#1635).** The
+  identical `JSONResponse({"error": "conversation store unavailable"}, 503)`
+  returned by `list_conversations_api` and `list_conversation_items_api`
+  (`_dev_routes/conversations.py`) now lives once in a private
+  `_store_unavailable_response` helper in the same module; each route keeps
+  its own log line. No behavior or public API change.
+
 - **One caller-OBO-token lookup for the sync delegation path and the sub-agent
   task snapshot (#1576).** The identical `headers.token` → durable-host
   `auth_headers()` fallback written out in `_agent_tool.py` and
