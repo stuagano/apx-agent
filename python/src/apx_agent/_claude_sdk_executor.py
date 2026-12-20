@@ -19,7 +19,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 from ._executor import (
@@ -454,6 +454,21 @@ class OpenAICompatExecutor:
                     }
                 )
 
+                # One place for a failed tool call's record: the error event
+                # is yielded to the caller before the tool message the model
+                # reads next round is appended.
+                def _record_tool_failure(
+                    name: str, call_id: str, error: str
+                ) -> Iterator[ToolCallComplete]:
+                    yield ToolCallComplete(name=name, call_id=call_id, error=error)
+                    lm_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps({"error": error}),
+                        }
+                    )
+
                 for tc in tool_calls_raw:
                     fn_name = tc.get("function", {}).get("name", "")
                     fn_args_raw = tc.get("function", {}).get("arguments", "{}")
@@ -474,14 +489,8 @@ class OpenAICompatExecutor:
                     if fn is None:
                         err = f"Unknown tool: {fn_name!r}"
                         logger.warning("OpenAICompatExecutor: %s", err)
-                        yield ToolCallComplete(name=fn_name, call_id=call_id, error=err)
-                        lm_messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call_id,
-                                "content": json.dumps({"error": err}),
-                            }
-                        )
+                        for event in _record_tool_failure(fn_name, call_id, err):
+                            yield event
                     else:
                         try:
                             result = _call_tool(fn, fn_args)
@@ -505,16 +514,8 @@ class OpenAICompatExecutor:
                             logger.warning(
                                 "OpenAICompatExecutor: tool %r raised: %s", fn_name, err_msg
                             )
-                            yield ToolCallComplete(
-                                name=fn_name, call_id=call_id, error=err_msg
-                            )
-                            lm_messages.append(
-                                {
-                                    "role": "tool",
-                                    "tool_call_id": call_id,
-                                    "content": json.dumps({"error": err_msg}),
-                                }
-                            )
+                            for event in _record_tool_failure(fn_name, call_id, err_msg):
+                                yield event
 
             # Exhausted MAX_TOOL_ROUNDS without a terminal text response
             yield ExecutorError(

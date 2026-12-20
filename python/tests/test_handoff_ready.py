@@ -50,6 +50,21 @@ def test_tables_are_fully_qualified() -> None:
     assert hl.check_tables_fqn(_clean()) == []
 
 
+def test_tables_fqn_violation_message_table_key() -> None:
+    assert hl.check_tables_fqn({"table": "raw_orders"}) == [
+        "table references non-fully-qualified table 'raw_orders' "
+        "(want catalog.schema.table)"
+    ]
+
+
+def test_tables_fqn_violation_message_tables_list() -> None:
+    # the fully-qualified second entry is not flagged
+    assert hl.check_tables_fqn({"tables": ["sales.orders", "main.silver.orders"]}) == [
+        "tables[0] references non-fully-qualified table 'sales.orders' "
+        "(want catalog.schema.table)"
+    ]
+
+
 def test_schedules_paused_or_owned() -> None:
     v = hl.check_schedules_paused_or_owned(_violating())
     assert any("ingest" in m and "PAUSED" in m for m in v), v
