@@ -47,13 +47,14 @@ Cancellation semantics (Python can't kill threads):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import inspect
 import logging
 import threading
 import time
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import Any, Awaitable, Callable, Iterator, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -313,6 +314,26 @@ def _accepts_cancel_token(fn: Callable[..., Any]) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def _token_lifecycle(
+    registry: CancellationRegistry | None, cooperative: bool, kwargs: dict[str, Any]
+) -> Iterator[CancelToken]:
+    """The one token lifecycle both ``cancellable`` wrappers share: create the
+    token, register it when a registry is given, inject it into ``kwargs`` for
+    cooperative targets (never overwriting a caller-supplied token), and
+    unregister it even when the call raises or is cancelled."""
+    token = CancelToken()
+    if registry is not None:
+        registry.register(token)
+    if cooperative:
+        kwargs.setdefault("cancel_token", token)
+    try:
+        yield token
+    finally:
+        if registry is not None:
+            registry.unregister(token)
+
+
 def cancellable(
     fn: _F | None = None,
     *,
@@ -376,14 +397,7 @@ def cancellable(
 
         @functools.wraps(target)
         def _wrapper(*args: Any, **kwargs: Any) -> Any:
-            token = CancelToken()
-            if registry is not None:
-                registry.register(token)
-
-            if cooperative:
-                kwargs.setdefault("cancel_token", token)
-
-            try:
+            with _token_lifecycle(registry, cooperative, kwargs) as token:
                 return run_supervised(
                     lambda: target(*args, **kwargs),
                     token,
@@ -392,9 +406,6 @@ def cancellable(
                     poll_interval_s=poll_interval_s,
                     name=getattr(target, "__name__", "tool"),
                 )
-            finally:
-                if registry is not None:
-                    registry.unregister(token)
 
         return _wrapper  # type: ignore[return-value]
 
@@ -403,12 +414,7 @@ def cancellable(
 
         @functools.wraps(target)
         async def _async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            token = CancelToken()
-            if registry is not None:
-                registry.register(token)
-            if cooperative:
-                kwargs.setdefault("cancel_token", token)
-            try:
+            with _token_lifecycle(registry, cooperative, kwargs) as token:
                 return await await_supervised(
                     target(*args, **kwargs),
                     token,
@@ -417,9 +423,6 @@ def cancellable(
                     poll_interval_s=poll_interval_s,
                     name=getattr(target, "__name__", "tool"),
                 )
-            finally:
-                if registry is not None:
-                    registry.unregister(token)
 
         return _async_wrapper
 
