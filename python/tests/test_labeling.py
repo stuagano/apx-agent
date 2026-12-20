@@ -92,6 +92,38 @@ def test_name_helpers():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"assessment_name": "n", "name": "fallback"}, "n"),
+        ({"name": "fallback"}, "fallback"),
+        ({"assessment_name": 5, "name": "fallback"}, "fallback"),
+        ({"assessment_name": ""}, None),
+        ({"assessment_name": " "}, " "),
+        ({}, None),
+    ],
+)
+def test_assessment_name_lookup(raw: dict, expected: str | None):
+    assert _labeling._assessment_name(raw) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"rationale": " r ", "comment": "fallback"}, " r "),
+        ({"comment": "fallback"}, "fallback"),
+        ({"rationale": 5, "comment": "fallback"}, "fallback"),
+        ({"rationale": ""}, None),
+        ({"rationale": "  "}, None),
+        ({}, None),
+    ],
+)
+def test_assessment_rationale_lookup(raw: dict, expected: str | None):
+    assert _labeling._assessment_rationale(raw) == expected
+
+
+@pytest.mark.unit
 def test_resolve_experiment_prefers_explicit():
     eid = _labeling.resolve_experiment_id(
         explicit="123", agent_tags={"apx.mlflow.experiment_id": "999"})
