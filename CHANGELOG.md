@@ -8,6 +8,29 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
+  migration-parity mode compares a source Supervisor Agent with the migrated
+  apx-agent app or local dev server (`--current-url`, or `--current-callable`
+  for in-process iteration) on one dataset, read-only toward the source.
+  Cases may be multi-turn (`turns`) and may carry deterministic expectations
+  — `forbidden` text and `expected_tools` — grouped by `route`. The report
+  shows a per-route table with pass rate and p50/p95 latency, the regressed /
+  fixed / both-fail counts, and a per-case diff naming each violated
+  expectation (`--format json` carries the same report). Also reachable as
+  `apx-agent migrate parity`, an alias of the same comparison.
+
+- **Offline plan application (`apx-agent migrate apply`, #1518).** The new
+  command writes a reviewed `migrate plan` mapping into an existing apx
+  scaffold: the rewritten instructions, generated Knowledge Assistant document
+  tools and turn limit go into `agent.py`'s agent declaration, the platform
+  bindings into `agent.toml` `[[tools]]`, the user API scopes the tools need
+  into `[auth.user]` (with `required = true`), and the generated Genie Agent
+  into a pushable `genie-spaces/<name>.json`. It refuses a plan with
+  unresolved blockers, validates every anchor before any write (a failed apply
+  never leaves a half-migrated project), preserves TOML formatting outside the
+  values being set, and is idempotent — a rerun with the same plan changes
+  nothing. Offline: no API calls, and only the target project is written.
+
 - **Migration acceptance checks (`apx-agent migrate check`, #1519).** The new
   command runs the static acceptance checks on a migrated apx-agent project,
   offline and read-only: every tool in the plan (`mapping.json` from
@@ -61,6 +84,29 @@ All notable changes to apx-agent. Format loosely follows
   `_responses_agent._resolve_model` stays importable with the same signature
   and the `_chat_agent` method delegates to the shared helper. No behavior or
   public API change.
+
+- **One chat-completion reply-text reader for the dev UI setup route and
+  grounding (#1548).** The identical first-choice message extraction and
+  code-fence stripping written out in the setup route and
+  `generate_column_descriptions` now lives once in a private `_model_reply.py`
+  helper; both call sites use it. No behavior or public API change.
+
+- **One trace-search-result normalization for chain eval and trace export
+  (#1547).** The identical DataFrame-or-list normalization copied into
+  `_collect_chain_cases` and `export_traces` now lives once in a private
+  `_trace_records.py`; both import it. No behavior or public API change.
+
+- **One Lakebase row tags/metadata/embedding parser for the example and
+  memory stores (#1546).** The identical column parsing in `_row_to_example`
+  (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
+  lives once in a private `_lakebase_row.py`; both converters use it and keep
+  their old private names importable. No behavior or public API change.
+
+- **One attribute-or-dict-key lookup for the tool list and the Genie trace
+  reader (#1545).** The identical `_attr` / `_field` helper copied into
+  `_tools_list.py` and `genie_trace.py` now lives once in a private
+  `_attr_lookup.py`; both import it and keep their old private names
+  importable. No behavior or public API change.
 
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied

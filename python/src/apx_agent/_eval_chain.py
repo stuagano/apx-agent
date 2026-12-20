@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from ._coerce import _coerce_int
 from ._eval import evaluate
 from ._trace_attrs import _trace_attrs
+from ._trace_records import _trace_records
 
 if TYPE_CHECKING:
     from ._agents import BaseAgent
@@ -190,15 +191,7 @@ def _collect_chain_cases(
         ) from e
 
     # Normalise to a list of dicts the inspector can walk
-    if hasattr(traces_raw, "to_dict"):
-        try:
-            traces_iter: Any = traces_raw.to_dict(orient="records")
-        except Exception:
-            traces_iter = []
-    else:
-        traces_iter = traces_raw or []
-
-    traces_list = list(traces_iter or [])
+    traces_list = list(_trace_records(traces_raw) or [])
 
     # Map evalset entries → their request text so we can pair by content.
     requests = _request_texts_from_evalset(evalset)

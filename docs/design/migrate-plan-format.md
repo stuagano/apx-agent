@@ -86,6 +86,35 @@ Knowledge Assistant planning raises blockers too: sources the export could
 not read, `file_table` sources, managed-volume limits, and a missing
 `--warehouse` when a Genie Agent is generated over files sources.
 
+## How apply consumes the plan
+
+`apx-agent migrate apply <mapping.json> [--project DIR]` (#1518) writes a
+reviewed plan into an existing apx scaffold (agent.toml + agent.py +
+pyproject.toml, `[agent]` on the apx runtime). It is offline and writes only
+the target project:
+
+- `agent.instructions` goes verbatim into agent.py's `agent = ...`
+  declaration, together with the generated tools and a turn limit high enough
+  for Genie agent-mode document tools; other arguments of the declaration are
+  preserved.
+- `genie_space`, `uc_function`, `mcp_service` and `web_search` targets become
+  `[[tools]]` entries in agent.toml (web search binds `system.ai.web_search`)
+  referenced with `platform_tools(...)`; `vector_search` and the
+  `document_tools` vector tools become `vector_search_tool(...)` calls. All
+  bindings run with user auth, and `[auth.user] required = true` plus the user
+  API scopes the wired tools need are declared.
+- A `document_tools` Genie Agent has no space until one is created: apply
+  writes `genie-spaces/<new_tool_name>.json` (a `genie-space push` config).
+  Once the plan's `target.genie_agent.space_id` is filled in, or push has
+  recorded the deployment in that file, a rerun wires the `[[tools]]` binding.
+  A `sub_agent` target is wired from `target.url` the same way;
+  `serving_endpoint` and `volume` targets are reported as pending steps.
+- A plan with a non-empty `blockers[]` is refused: decide each blocker by hand
+  (map the tool or remove its row), clear `blockers`, then rerun. Every anchor
+  is checked before any write, so a failed apply never leaves the project
+  half-migrated; a rerun with the same plan changes nothing, and TOML
+  formatting outside the values being set is preserved.
+
 ## Versioning rules
 
 - New fields may be added at any level; consumers must ignore unknown keys.
