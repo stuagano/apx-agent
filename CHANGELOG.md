@@ -78,6 +78,40 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One cached-step replay rule for the Delta and in-memory workflow engines
+  (#1559).** The identical replay branch copied into `DeltaEngine.step` and
+  `InMemoryEngine.step` — a completed step returns a deep copy of its stored
+  output, any other status raises `StepFailedError` — now lives once in a
+  private `_replay_cached_step` helper in `workflow/engine.py`; both engines
+  call it after their own store lookup. No behavior or public API change.
+
+- **One `information_schema.columns` query for schema introspection and the
+  dev UI tools route (#1556).** The identical statement execution and
+  `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
+  (`_schema.py`) and the tools route's `_fetch_schemas` (`_dev_routes/tools.py`)
+  now lives once in a private `_query_information_schema_columns` helper; each
+  caller keeps its own error handling (swallow vs retry on other warehouses).
+  No behavior or public API change.
+
+- **One OKF bundle folder-and-index setup for the OKF and industry-model
+  writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
+  (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —
+  creating `datasets/` and `tables/` and writing `tables/index.md` and the
+  bundle `index.md` — now lives once in a private `_init_okf_bundle` helper in
+  `_okf.py`; both writers call it. No behavior or public API change.
+
+- **One `app:` state-key prefix for the session-state scopes and the declared
+  app state (#1555).** The identical `_APP_PREFIX = "app:"` in
+  `_session_state.py` and `_app_state.py` now lives once in
+  `_session_state.py`; `_app_state.py` imports it. No behavior or public API
+  change.
+
+- **One agent-card URL suffix helper for app authorization and doctor
+  (#1553).** The identical `_AGENT_CARD_SUFFIX` constant and trailing-suffix
+  strip copied into `_apps_authorization.py` and `_doctor.py` now lives once
+  in a private `_agent_card.py` helper; both callers import it. No behavior
+  or public API change.
+
 - **One runtime model-override lookup for the ChatAgent and Responses hosts
   (#1551).** The identical `_resolve_model` lookup copied into `_chat_agent.py`
   and `_responses_agent.py` now lives once in a private `_model_override.py`;
