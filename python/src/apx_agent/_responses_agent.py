@@ -94,6 +94,7 @@ from ._mlflow_tracing import (
     set_trace_session,
     set_trace_tags,
 )
+from ._model_override import _resolve_model
 from ._stream import (
     is_completion_echo,
     is_control_flow_message,
@@ -1713,23 +1714,6 @@ def compile_to_responses_agent(
 # ---------------------------------------------------------------------------
 # Internal helpers shared by both handlers
 # ---------------------------------------------------------------------------
-
-
-def _resolve_model(default: str) -> str:
-    """Return the effective model for this request.
-
-    Reads ``APX_AGENT_MODEL_OVERRIDE`` at runtime so operators can hot-swap
-    the LLM of a deployed agent without rebuilding it.  This is a sanctioned
-    exception to Design Principle 1 (Spec Self-Containment) — the override is
-    deployment-scoped config set by the operator (e.g. as an App env var), never
-    ambient server state.  See ``designs/DESIGN_PRINCIPLES.md`` §Sanctioned Exceptions.
-
-    :param default: The compile-time model from the agent spec.
-    :returns: ``APX_AGENT_MODEL_OVERRIDE`` if set on this endpoint, else ``default``.
-    """
-    import os
-
-    return os.environ.get("APX_AGENT_MODEL_OVERRIDE") or default
 
 
 def _peek_user_token(custom_inputs: dict[str, Any] | None) -> str | None:

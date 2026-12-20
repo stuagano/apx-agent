@@ -39,6 +39,7 @@ from apx_agent._dev import (
     _find_agent_router_path,
     _find_env_path,
     _generate_agent_instructions,
+    _model_reply_text,
     _parse_agent_nodes,
     _persist_instructions,
     _pick_workspace_defaults,
@@ -470,13 +471,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
                 max_tokens=512,
                 temperature=0.0,
             )
-            choices = getattr(resp, "choices", None) or []
-            raw = ""
-            if choices:
-                msg = getattr(choices[0], "message", None)
-                raw = ((getattr(msg, "content", None) or "") if msg else "").strip()
-            if raw.startswith("```"):
-                raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+            raw = _model_reply_text(resp)
             result = _json.loads(raw)
             selected = [t for t in (result.get("tools") or []) if t in tool_names]
             instructions = str(result.get("instructions") or behavior)

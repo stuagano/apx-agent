@@ -101,7 +101,7 @@ the current tree) and remain available for programmatic callers.
 ## 4. Hot-swap — Model Serving (`_hot_swap.py`)
 
 Change a deployed agent's **LLM** without re-logging the artifact. The runtime
-(`_chat_agent.py::_resolve_model`) reads `APX_AGENT_MODEL_OVERRIDE` and prefers
+(`_model_override.py::_resolve_model`) reads `APX_AGENT_MODEL_OVERRIDE` and prefers
 it over the compile-time model. `hot_swap_model(endpoint, new_model)` rewrites
 that env var on each served entity via `update_config_and_wait`, preserving
 other env vars. Effect: next replica start picks up the new model — seconds-fast

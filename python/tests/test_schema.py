@@ -69,6 +69,101 @@ class TestIntrospectViaTablesApi:
         assert introspect_schema_columns(None, "c", "s") == {}
 
 
+class TestQueryInformationSchemaColumns:
+    def _ws(self, resp=None, error=None):
+        from types import SimpleNamespace
+
+        calls = {}
+
+        def execute_statement(**kwargs):
+            calls["kwargs"] = kwargs
+            if error is not None:
+                raise error
+            return resp
+
+        ws = SimpleNamespace(statement_execution=SimpleNamespace(execute_statement=execute_statement))
+        return ws, calls
+
+    def _resp(self, rows):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            manifest=SimpleNamespace(
+                schema=SimpleNamespace(
+                    columns=[SimpleNamespace(name=n) for n in ("table_name", "column_name", "data_type")]
+                )
+            ),
+            result=SimpleNamespace(data_array=rows),
+        )
+
+    def test_groups_rows_across_tables_and_sends_expected_query(self):
+        from apx_agent._schema import _query_information_schema_columns
+
+        ws, calls = self._ws(
+            self._resp(
+                [
+                    ["orders", "o_orderkey", "bigint"],
+                    ["orders", "o_custkey", "bigint"],
+                    ["customer", "c_custkey", "bigint"],
+                    ["customer", "c_name", "string"],
+                ]
+            )
+        )
+        out = _query_information_schema_columns(ws, "wh-1", "samples", "tpch")
+        assert out == {
+            "orders": ["o_orderkey(bigint)", "o_custkey(bigint)"],
+            "customer": ["c_custkey(bigint)", "c_name(string)"],
+        }
+        kwargs = calls["kwargs"]
+        assert kwargs["warehouse_id"] == "wh-1"
+        assert kwargs["catalog"] == "samples"
+        assert kwargs["schema"] == "tpch"
+        assert kwargs["statement"] == (
+            "SELECT table_name, column_name, data_type "
+            "FROM information_schema.columns "
+            "WHERE table_schema = :schema "
+            "ORDER BY table_name, ordinal_position"
+        )
+        (param,) = kwargs["parameters"]
+        assert (param.name, param.value, param.type) == ("schema", "tpch", "STRING")
+
+    def test_missing_result_returns_empty(self):
+        from types import SimpleNamespace
+        from apx_agent._schema import _query_information_schema_columns
+
+        ws, _ = self._ws(SimpleNamespace(manifest=SimpleNamespace(schema=SimpleNamespace(columns=[])), result=None))
+        assert _query_information_schema_columns(ws, "wh", "c", "s") == {}
+
+    def test_empty_data_array_returns_empty(self):
+        from apx_agent._schema import _query_information_schema_columns
+
+        ws, _ = self._ws(self._resp([]))
+        assert _query_information_schema_columns(ws, "wh", "c", "s") == {}
+
+    def test_query_failure_propagates(self):
+        from apx_agent._schema import _query_information_schema_columns
+
+        ws, _ = self._ws(error=RuntimeError("warehouse down"))
+        try:
+            _query_information_schema_columns(ws, "wh", "c", "s")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("expected the query failure to propagate")
+
+    def test_introspect_schema_swallows_failure(self):
+        from apx_agent._schema import introspect_schema
+
+        ws, _ = self._ws(error=RuntimeError("no perms"))
+        assert introspect_schema(ws, "c", "s", "wh") == {}
+
+    def test_introspect_schema_missing_args_returns_empty(self):
+        from apx_agent._schema import introspect_schema
+
+        assert introspect_schema(None, "c", "s") == {}
+        assert introspect_schema(object(), "", "s") == {}
+
+
 class TestIntrospectFunctionSignatures:
     def test_builds_baked_function_manifest(self):
         from types import SimpleNamespace
