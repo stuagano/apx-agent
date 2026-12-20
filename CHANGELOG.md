@@ -67,6 +67,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
+  providers (#1560).** The identical missing-setting and non-blank-string-list
+  validation in `resolve_genie_space_files` (`_preview_genie.py`) and
+  `_uc_include_list` (`_preview_uc.py`) now lives once in a private
+  `_preview_string_list` helper in `_preview_lakebase.py`; each provider keeps
+  its own error message. No behavior or public API change.
+
 - **One Lakebase row tags/metadata/embedding parser for the example and
   memory stores (#1546).** The identical column parsing in `_row_to_example`
   (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now

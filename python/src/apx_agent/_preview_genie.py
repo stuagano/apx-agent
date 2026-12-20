@@ -68,7 +68,7 @@ from ._genie_space_as_code import (
     workspace_host,
 )
 from ._inspection import static_agent_setting
-from ._preview_lakebase import read_preview_table
+from ._preview_lakebase import _preview_string_list
 from .genie import GENIE_SPACE_OVERRIDES_ENV
 
 if TYPE_CHECKING:
@@ -82,13 +82,9 @@ if TYPE_CHECKING:
 
 def resolve_genie_space_files(cwd: Path) -> list[Path]:
     """The declared space-as-code files: ``[tool.apx.preview] genie_spaces``, in order."""
-    raw = read_preview_table(cwd).get("genie_spaces")
-    if raw is None:
-        return []
-    if not isinstance(raw, list) or any(not isinstance(entry, str) or not entry.strip() for entry in raw):
-        raise click.ClickException(
-            "[tool.apx.preview] genie_spaces must be a list of space-as-code file paths."
-        )
+    raw = _preview_string_list(
+        cwd, "genie_spaces", "[tool.apx.preview] genie_spaces must be a list of space-as-code file paths."
+    )
     files: list[Path] = []
     for entry in raw:
         path = cwd / entry.strip()
