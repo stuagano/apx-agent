@@ -160,6 +160,14 @@ def _fqn_segments(ref: str) -> int:
     return len(_TEMPLATE.sub("X", ref).split("."))
 
 
+def _fqn_violation(location: str, ref: str) -> str:
+    """One shared text for the non-fully-qualified table violation."""
+    return (
+        f"{location} references non-fully-qualified table {ref!r} "
+        f"(want catalog.schema.table)"
+    )
+
+
 def check_tables_fqn(bundle: dict[str, Any]) -> list[str]:
     """Table references must be ``catalog.schema.table`` (static heuristic).
 
@@ -175,17 +183,11 @@ def check_tables_fqn(bundle: dict[str, Any]) -> list[str]:
             for k, v in obj.items():
                 here = f"{path}.{k}" if path else str(k)
                 if k in _TABLE_KEYS and isinstance(v, str) and _fqn_segments(v) < 3:
-                    violations.append(
-                        f"{here} references non-fully-qualified table {v!r} "
-                        f"(want catalog.schema.table)"
-                    )
+                    violations.append(_fqn_violation(here, v))
                 elif k == "tables" and isinstance(v, list):
                     for i, ref in enumerate(v):
                         if isinstance(ref, str) and _fqn_segments(ref) < 3:
-                            violations.append(
-                                f"{here}[{i}] references non-fully-qualified table "
-                                f"{ref!r} (want catalog.schema.table)"
-                            )
+                            violations.append(_fqn_violation(f"{here}[{i}]", ref))
                         else:
                             walk(ref, f"{here}[{i}]")
                 else:
