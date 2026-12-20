@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One install-location suffix for the missing-SHA explanations (#1632).** The
+  identical `location = f" from {url_str!r}" if url_str else ""` suffix built
+  by both branches of `_explain_missing_vcs` (`_meta.py`) — editable install
+  and local-path install — is now computed once above the branches; each keeps
+  its own message. No behavior or public API change.
+
 - **One invalid-config check for Genie space plan and promote (#1629).** The
   identical `validate_config` call and `GenieSpaceConfigError` raise copied
   into `plan` and `push_to_recorded` (`_genie_space_as_code.py`) now lives
