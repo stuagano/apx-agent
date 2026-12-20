@@ -110,6 +110,15 @@ All notable changes to apx-agent. Format loosely follows
   No behavior or public API change.
 
 
+- **One unknown-platform-operation error in the platform client resolver
+  (#1618).** The identical `ValueError(f"{operation.operation} is not a
+  WorkspaceClient operation")` raised five times in `_resolve`
+  (`_platform_client.py`) — unknown service, service not a property with a
+  getter, getter return annotation not a type, unknown method, method not a
+  function — now comes from one private `_unknown_operation` helper; each
+  site keeps its own chaining (the two `AttributeError` cases still raise
+  `from None`). No behavior or public API change.
+
 - **One checkpoint-and-notify step for pending and running durable SQL
   statements (#1617).** The identical step copied into `run_sql_durable`
   (`_sql_durable.py`) before polling starts and inside the polling loop —
