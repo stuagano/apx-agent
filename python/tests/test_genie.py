@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -230,6 +231,75 @@ class TestGenieQueryToolExecution:
         result = await tool(question="anything", ws=ws)
         assert "re-authorize" in result["error"].lower()
         assert "required scopes: genie" in result["error"]
+
+
+# ===========================================================================
+# shared attachment lookup behind _extract_text / _extract_generated_sql
+# ===========================================================================
+
+class TestSharedAttachmentLookup:
+    """#1596: both extractors use the one _first_attachment_value loop."""
+
+    @staticmethod
+    def _msg(attachments):
+        msg = SimpleNamespace()
+        msg.attachments = attachments
+        return msg
+
+    def test_no_attachments_none(self):
+        from apx_agent.genie import _extract_generated_sql, _extract_text
+
+        assert _extract_text(self._msg(None)) == ""
+        assert _extract_generated_sql(self._msg(None)) == ""
+
+    def test_no_attachments_empty_list(self):
+        from apx_agent.genie import _extract_generated_sql, _extract_text
+
+        assert _extract_text(self._msg([])) == ""
+        assert _extract_generated_sql(self._msg([])) == ""
+
+    def test_no_matching_attachment(self):
+        from apx_agent.genie import _extract_generated_sql, _extract_text
+
+        # field falsy, and field truthy but nested value falsy
+        atts = [
+            SimpleNamespace(text=None, query=None),
+            SimpleNamespace(text=SimpleNamespace(content=""), query=SimpleNamespace(query=None)),
+        ]
+        assert _extract_text(self._msg(atts)) == ""
+        assert _extract_generated_sql(self._msg(atts)) == ""
+
+    def test_first_match_wins(self):
+        from apx_agent.genie import _extract_generated_sql, _extract_text
+
+        atts = [
+            SimpleNamespace(text=SimpleNamespace(content="first"), query=None),
+            SimpleNamespace(text=SimpleNamespace(content="second"), query=None),
+        ]
+        assert _extract_text(self._msg(atts)) == "first"
+        sql_atts = [
+            SimpleNamespace(query=SimpleNamespace(query="SELECT a"), text=None),
+            SimpleNamespace(query=SimpleNamespace(query="SELECT b"), text=None),
+        ]
+        assert _extract_generated_sql(self._msg(sql_atts)) == "SELECT a"
+
+    def test_each_helper_reads_its_own_field(self):
+        from apx_agent.genie import _extract_generated_sql, _extract_text
+
+        att = SimpleNamespace(
+            text=SimpleNamespace(content="narrative"), query=SimpleNamespace(query="SELECT 1")
+        )
+        assert _extract_text(self._msg([att])) == "narrative"
+        assert _extract_generated_sql(self._msg([att])) == "SELECT 1"
+
+    def test_non_string_value_goes_through_str(self):
+        from apx_agent.genie import _extract_generated_sql, _extract_text
+
+        att = SimpleNamespace(
+            text=SimpleNamespace(content=42), query=SimpleNamespace(query=["SELECT", "1"])
+        )
+        assert _extract_text(self._msg([att])) == "42"
+        assert _extract_generated_sql(self._msg([att])) == "['SELECT', '1']"
 
 
 class TestGenieToolContainment:

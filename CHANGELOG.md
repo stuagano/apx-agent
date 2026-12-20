@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One attachment-field lookup for the two Genie message extractors (#1596).**
+  The identical loop copied into `_extract_text` and `_extract_generated_sql`
+  (`genie.py`) — returning `str(...)` of the first attachment whose field and
+  nested value are both truthy, `""` otherwise — now lives once in a private
+  `_first_attachment_value` helper; both extractors call it with their own
+  field accessors. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
