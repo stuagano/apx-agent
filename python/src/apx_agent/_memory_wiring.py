@@ -641,6 +641,18 @@ def scaled_in_memory_error(replicas: int) -> str:
     )
 
 
+def _best_effort_attr_cleanup(
+    owner: Any | None, attr: str, method: str, message: str
+) -> None:
+    """Best-effort close/dispose of a pool-owning attribute; shutdown never raises."""
+    obj = getattr(owner, attr, None)
+    if obj is not None and hasattr(obj, method):
+        try:
+            getattr(obj, method)()
+        except Exception:
+            logger.debug(message, exc_info=True)
+
+
 def close_checkpointer(checkpointer: Any | None) -> None:
     """Close a durable checkpointer's connection pool on shutdown (#346).
 
@@ -653,12 +665,9 @@ def close_checkpointer(checkpointer: Any | None) -> None:
 
     Idempotent and best-effort: shutdown must never raise.
     """
-    pool = getattr(checkpointer, "conn", None)
-    if pool is not None and hasattr(pool, "close"):
-        try:
-            pool.close()
-        except Exception:
-            logger.debug("Checkpointer pool close failed on shutdown", exc_info=True)
+    _best_effort_attr_cleanup(
+        checkpointer, "conn", "close", "Checkpointer pool close failed on shutdown"
+    )
 
 
 def dispose_store_engine(store: Any | None) -> None:
@@ -672,12 +681,9 @@ def dispose_store_engine(store: Any | None) -> None:
 
     Idempotent and best-effort: shutdown must never raise.
     """
-    engine = getattr(store, "engine", None)
-    if engine is not None and hasattr(engine, "dispose"):
-        try:
-            engine.dispose()
-        except Exception:
-            logger.debug("Store engine dispose failed on shutdown", exc_info=True)
+    _best_effort_attr_cleanup(
+        store, "engine", "dispose", "Store engine dispose failed on shutdown"
+    )
 
 
 __all__ = [
