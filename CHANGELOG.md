@@ -650,6 +650,18 @@ All notable changes to apx-agent. Format loosely follows
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
 
+### Removed
+
+- **Five unused private symbols (#1702).** `_outer_call_name`
+  (`_ui_edit.py`), `_sql_literal` (`workflow/engine_delta.py` — not
+  `catalog._to_sql_literal`, which is used and stays), `_APX_TAG_KEYS`
+  (`_trace_export.py`), `_ENV_MCP_TOOL` (`cli.py` — its neighbours
+  `_ENV_VIOLATIONS_TABLE`, `_ENV_MCP_URL` and `_ENV_STATUS_TOOL` stay) and
+  `_KNOWLEDGE_TOML` (`_ui_grounding.py`) were each defined but never
+  referenced anywhere in the repo. No public API, CLI output or runtime
+  behavior change; the helpers they called, such as `_call_func_name` and
+  `_esc`, stay because other code uses them.
+
 ### Fixed
 
 - **Async streaming through the gateway chat client works with traceparent
