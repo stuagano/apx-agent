@@ -19465,6 +19465,39 @@ def migrate() -> None:
     """Migrate Agent Bricks Supervisor Agents and Knowledge Assistants to apx-agent projects."""
 
 
+@migrate.command("export-supervisor")
+@click.argument("supervisor_agent_id")
+@click.option("--profile", default=None,
+              help="Databricks CLI profile to read the definition with.")
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Where to write the export JSON (default: supervisor-<id>.export.json).")
+def migrate_export_supervisor(supervisor_agent_id: str, profile: str | None, output: Path | None) -> None:
+    """Export a Supervisor Agent definition as normalized JSON (read-only) (#1514).
+
+    Makes GET calls only: the Supervisor Agent, its tools, its routing
+    examples and the knowledge sources of any Knowledge Assistant it uses.
+    The export is the input to later `migrate` steps and carries a
+    `format_version` field. Part of epic #1513.
+    """
+    from databricks.sdk.errors import NotFound
+
+    from .migrate._supervisor import export_supervisor, supervisor_id
+
+    ws = _require_sdk(profile)
+    sid = supervisor_id(supervisor_agent_id)
+    try:
+        export = export_supervisor(ws.api_client, sid)
+    except NotFound as exc:
+        raise click.ClickException(
+            f"Supervisor Agent {sid} not found — check the id and --profile.") from exc
+    path = output if output is not None else Path(f"supervisor-{sid}.export.json")
+    path.write_text(json.dumps(export, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    unreadable = sum(1 for entry in export["knowledge_assistant_sources"].values() if "error" in entry)
+    click.echo(
+        f"wrote {path}: {len(export['tools'])} tools, {len(export['examples'])} examples"
+        f", {len(export['knowledge_assistant_sources'])} knowledge assistant(s)"
+        + (f", {unreadable} with unreadable sources" if unreadable else ""))
+
 @migrate.command("export-ka")
 @click.option("--ka", "ka_ref", default=None,
               help="Knowledge Assistant id, resource name (knowledge-assistants/<id>), or display name.")
