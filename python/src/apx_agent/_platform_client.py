@@ -165,26 +165,31 @@ def _workspace_client() -> type[Any]:
     return WorkspaceClient
 
 
+def _unknown_operation(operation: PlatformOperation) -> ValueError:
+    # One shared error for every way an operation fails to resolve.
+    return ValueError(f"{operation.operation} is not a WorkspaceClient operation")
+
+
 def _resolve(operation: PlatformOperation) -> _Resolved:
     service, method = operation.operation.split(".", 1)
     workspace = _workspace_client()
     try:
         descriptor = inspect.getattr_static(workspace, service)
     except AttributeError:
-        raise ValueError(f"{operation.operation} is not a WorkspaceClient operation") from None
+        raise _unknown_operation(operation) from None
     if not isinstance(descriptor, property) or descriptor.fget is None:
-        raise ValueError(f"{operation.operation} is not a WorkspaceClient operation")
+        raise _unknown_operation(operation)
     api = inspect.get_annotations(descriptor.fget, eval_str=True).get("return")
     if not isinstance(api, type):
-        raise ValueError(f"{operation.operation} is not a WorkspaceClient operation")
+        raise _unknown_operation(operation)
     try:
         func = inspect.getattr_static(api, method)
     except AttributeError:
-        raise ValueError(f"{operation.operation} is not a WorkspaceClient operation") from None
+        raise _unknown_operation(operation) from None
     if isinstance(func, (staticmethod, classmethod)):
         func = func.__func__
     if not inspect.isfunction(func):
-        raise ValueError(f"{operation.operation} is not a WorkspaceClient operation")
+        raise _unknown_operation(operation)
     signature = inspect.signature(func)
     evaluated = inspect.get_annotations(func, eval_str=True)
     params: dict[str, _Param] = {}
