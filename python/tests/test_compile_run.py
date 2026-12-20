@@ -13,6 +13,8 @@ Verifies:
      the graph's node updates.
   5. The agent classes' public ``.run()`` / ``.stream()`` API still works
      end-to-end after the swap (smoke test through ``LlmAgent.run``).
+  6. Both entry points build the executor from the one shared per-request
+     setup — resolved model, OBO user client and service client threaded in.
 """
 
 from __future__ import annotations
@@ -29,12 +31,14 @@ from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 
 from apx_agent import LlmAgent, Message  # noqa: E402
 from apx_agent._compile_run import (  # noqa: E402
+    _RequestExecutor,
     _resolve_request_service_ws,
     _resolve_request_user_ws,
     _to_langchain,
     run_via_compile,
     stream_via_compile,
 )
+from apx_agent._executor import ExecutorConfig, TextChunk, TurnComplete  # noqa: E402
 from apx_agent._langgraph_executor import _final_text_from_messages  # noqa: E402
 
 
@@ -293,6 +297,157 @@ class TestStreamViaCompile:
         _, kwargs = mock_compile.call_args
         assert kwargs["ws"] is None
         assert kwargs["service_ws"] is req.app.state.workspace_client
+
+
+# ---------------------------------------------------------------------------
+# Shared per-request executor setup (used by both entry points)
+# ---------------------------------------------------------------------------
+
+
+class TestSharedRequestSetup:
+    @pytest.mark.asyncio
+    async def test_run_builds_executor_with_resolved_model_and_clients(self) -> None:
+        agent = LlmAgent(tools=[_trivial_tool])
+        obo_ws = MagicMock(name="obo_ws")
+        sp_ws = MagicMock(name="sp_ws")
+        req = _fake_request(obo_token="user-tok", sp_ws=sp_ws, model="endpoint-x")
+        messages = [Message(role="user", content="hi")]
+        run_turn_calls: list[dict[str, Any]] = []
+
+        def _run_turn(**kwargs: Any) -> Any:
+            run_turn_calls.append(kwargs)
+
+            async def _gen() -> Any:
+                yield TurnComplete(response="final text")
+
+            return _gen()
+
+        fake_executor = MagicMock(name="executor")
+        fake_executor.run_turn = _run_turn
+        constructed: list[dict[str, Any]] = []
+
+        def _executor_cls(agent_arg: Any, **kwargs: Any) -> Any:
+            constructed.append({"agent": agent_arg, **kwargs})
+            return fake_executor
+
+        with patch(
+            "apx_agent._defaults._make_workspace_client", return_value=obo_ws
+        ), patch(
+            "apx_agent._langgraph_executor.LangGraphExecutor",
+            side_effect=_executor_cls,
+        ):
+            text = await run_via_compile(
+                agent, messages, req, instructions="be brief"
+            )
+
+        assert text == "final text"
+        assert constructed == [
+            {
+                "agent": agent,
+                "user_ws": obo_ws,
+                "service_ws": sp_ws,
+                "model": "endpoint-x",
+                "request": req,
+            }
+        ]
+        assert run_turn_calls == [
+            {
+                "messages": messages,
+                "tools": [],
+                "system_prompt": "be brief",
+                "config": ExecutorConfig(model="endpoint-x"),
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_stream_builds_executor_with_resolved_model_and_clients(
+        self,
+    ) -> None:
+        agent = LlmAgent(tools=[_trivial_tool])
+        obo_ws = MagicMock(name="obo_ws")
+        sp_ws = MagicMock(name="sp_ws")
+        req = _fake_request(obo_token="user-tok", sp_ws=sp_ws, model="endpoint-x")
+        messages = [Message(role="user", content="hi")]
+        run_turn_calls: list[dict[str, Any]] = []
+
+        def _run_turn(**kwargs: Any) -> Any:
+            run_turn_calls.append(kwargs)
+
+            async def _gen() -> Any:
+                yield TextChunk(text="chunk one")
+                yield TextChunk(text="chunk two")
+
+            return _gen()
+
+        fake_executor = MagicMock(name="executor")
+        fake_executor.run_turn = _run_turn
+        constructed: list[dict[str, Any]] = []
+
+        def _executor_cls(agent_arg: Any, **kwargs: Any) -> Any:
+            constructed.append({"agent": agent_arg, **kwargs})
+            return fake_executor
+
+        with patch(
+            "apx_agent._defaults._make_workspace_client", return_value=obo_ws
+        ), patch(
+            "apx_agent._langgraph_executor.LangGraphExecutor",
+            side_effect=_executor_cls,
+        ):
+            chunks = [
+                c
+                async for c in stream_via_compile(agent, messages, req)
+            ]
+
+        assert chunks == ["chunk one", "chunk two"]
+        assert constructed == [
+            {
+                "agent": agent,
+                "user_ws": obo_ws,
+                "service_ws": sp_ws,
+                "model": "endpoint-x",
+                "request": req,
+            }
+        ]
+        assert run_turn_calls == [
+            {
+                "messages": messages,
+                "tools": [],
+                "system_prompt": "",
+                "config": ExecutorConfig(model="endpoint-x"),
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_both_entry_points_build_their_executor_from_one_helper(
+        self,
+    ) -> None:
+        agent = LlmAgent(tools=[_trivial_tool])
+        req = _fake_request()
+
+        async def _fake_run_turn(*args: Any, **kwargs: Any) -> Any:
+            yield TextChunk(text="streamed")
+            yield TurnComplete(response="final")
+
+        fake_executor = MagicMock(name="executor")
+        fake_executor.run_turn = _fake_run_turn
+
+        with patch(
+            "apx_agent._compile_run._request_executor",
+            return_value=_RequestExecutor(executor=fake_executor, model="endpoint-x"),
+        ) as mock_setup:
+            text = await run_via_compile(
+                agent, [Message(role="user", content="hi")], req
+            )
+            chunks = [
+                c
+                async for c in stream_via_compile(
+                    agent, [Message(role="user", content="hi")], req
+                )
+            ]
+
+        assert mock_setup.call_count == 2
+        assert text == "final"
+        assert chunks == ["streamed"]
 
 
 # ---------------------------------------------------------------------------
