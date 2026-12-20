@@ -31,6 +31,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One chat-completion reply-text reader for the dev UI setup route and
+  grounding (#1548).** The identical first-choice message extraction and
+  code-fence stripping written out in the setup route and
+  `generate_column_descriptions` now lives once in a private `_model_reply.py`
+  helper; both call sites use it. No behavior or public API change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private

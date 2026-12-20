@@ -88,6 +88,7 @@ from ._apx_models import (
     DiscoverImpactResponse,
 )
 from ._cost import usd_for_token_usage
+from ._model_reply import _model_reply_text
 from ._models import AgentContext, AgentTool
 from ._topology import (
     annotate_topology,
