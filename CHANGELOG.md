@@ -91,6 +91,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One capability-pattern check for `StepUnavailableError` and
+  `check_unavailable` (#1627).** The identical
+  `[A-Za-z_][A-Za-z0-9_.-]{0,127}` fullmatch copied into
+  `StepUnavailableError.__init__` and `check_unavailable`
+  (`_step_contract.py`) now lives once in a module-level compiled
+  `_CAPABILITY`; both call it and keep the same behavior (the `"agent"`
+  fallback, the `TypeError` for a non-string capability, and non-string
+  declared capabilities being ignored). No behavior or public API change.
+
 - **One run-or-offload coroutine runner for the MCP consumer and stateful
   tools (#1563).** The identical run-in-a-worker-thread-when-a-loop-is-running
   bridge copied into `_run_sync` (`mcp_consume.py`) and the async-stateful

@@ -261,3 +261,24 @@ def test_content_blocks_use_safe_declared_capability():
     with pytest.raises(StepUnavailableError) as exc:
         check_unavailable({"availability": "unavailable", "capability": "SECRET token"}, "lookup")
     assert exc.value.capability == "lookup"
+
+
+@pytest.mark.parametrize("capability,class_value,check_value", [
+    ("lookup", "lookup", "lookup"),
+    ("1bad", "agent", "fallback"),
+    ("", "agent", "fallback"),
+    ("x" * 129, "agent", "fallback"),
+])
+def test_capability_pattern_shared_by_error_and_check(capability, class_value, check_value):
+    assert StepUnavailableError(capability).capability == class_value
+    with pytest.raises(StepUnavailableError) as exc:
+        check_unavailable({"availability": "unavailable", "capability": capability}, "fallback")
+    assert exc.value.capability == check_value
+
+
+def test_non_string_capability_raises_in_error_and_is_ignored_by_check():
+    with pytest.raises(TypeError):
+        StepUnavailableError(7)  # type: ignore[arg-type]
+    with pytest.raises(StepUnavailableError) as exc:
+        check_unavailable({"availability": "unavailable", "capability": 7}, "fallback")
+    assert exc.value.capability == "fallback"
