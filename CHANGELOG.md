@@ -1535,6 +1535,18 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One `_find_pyproject_upward` helper (#1529).** The identical nearest
+  `pyproject.toml` walk copied into `_tool_config.py` and (nested) into
+  `_inspection.py`'s `_resolve_agent_pyproject` now lives once in a private
+  `_pyproject_finder.py`; both import it, and `_tool_config._find_pyproject_upward`
+  stays importable. The search order in `_resolve_agent_pyproject` (cwd with
+  agent config, then `__main__`, then cwd) and the cwd-only tools lookup are
+  unchanged. No behavior or public API change.
+- **One `_trace_attrs` helper for eval chain and canary apps (#1527).** The
+  identical trace-attributes helper copied into `_eval_chain.py` and
+  `_canary_apps.py` now lives once in a private `_trace_attrs.py`; both
+  import it. Dict traces still prefer `tags` over `attributes`, and object
+  traces still return a copy of `info.tags`. No behavior or public API change.
 - **One tool-name `_slug` helper for HTTP and MCP tools (#1511).** The
   identical tool-name slugifier copied into `http_tools.py` and
   `mcp_consume.py` now lives once in a private `_tool_slug.py` that takes the
