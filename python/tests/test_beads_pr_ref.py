@@ -12,6 +12,35 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class _ShimBD(str):
+    calls: list[str]
+
+
+@pytest.fixture(autouse=True)
+def hermetic_bd(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Point BD at a stub that records calls and fails, so no test reaches a real hive.
+
+    The worktree has no .beads, so a bare `bd` resolves to the real
+    ~/Documents/apx-agent database.
+    """
+    folder = tmp_path_factory.mktemp("bd-shim")
+    log = folder / "calls.log"
+    shim = folder / "bd"
+    shim.write_text(
+        f'#!/bin/sh\necho "$*" >> "{log}"\necho "bd shim: unexpected real bd call" >&2\nexit 97\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("BD", str(shim))
+    recorder = _ShimBD(str(shim))
+    recorder.calls = []
+    yield recorder
+    recorded = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    assert recorded == [], f"test called real bd: {recorded}"
+
+
 BEADS_PY = ROOT / "scripts" / "beads" / "beads.py"
 PIN = (ROOT / "scripts" / "beads" / "BD_VERSION").read_text(encoding="utf-8").strip()
 
@@ -251,6 +280,7 @@ def _issue(number: int, state: str) -> beads.IssueSnapshot:
 
 
 def test_closed_issue_force_closes_the_matching_bead(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(beads, "issue_close_gate", lambda _cwd, _id: "already graded")
     monkeypatch.setattr(beads, "find_bead_row", lambda _cwd, _url: {"id": "apx-om5", "status": "open"})
     seen: dict[str, str] = {}
 
@@ -298,6 +328,7 @@ def test_open_issue_reopens_a_closed_bead(monkeypatch: pytest.MonkeyPatch) -> No
 def test_open_issue_leaves_in_progress_and_skips_a_missing_closed_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(beads, "issue_close_gate", lambda _cwd, _id: "already graded")
     monkeypatch.setattr(
         beads, "find_bead_row", lambda _cwd, _url: {"id": "apx-om5", "status": "in_progress"}
     )
@@ -586,6 +617,11 @@ def test_close_pull_request_reports_failures_and_keeps_going(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     def fake_find(_cwd: Path, url: str) -> str | None:
         if url.endswith("/issues/1"):
             return "apx-bad"
@@ -641,6 +677,11 @@ def test_close_merged_exits_one_when_a_bead_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
@@ -691,6 +732,11 @@ def test_close_pr_exit_code_follows_failures(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
@@ -761,6 +807,11 @@ def test_ensure_database_locks_down_the_hive(
 
 
 def test_close_pull_request_forces_an_intake_hold_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: "apx-n0o")
     monkeypatch.setattr(beads, "close_linked_issue", lambda _repo, _number, _note: "closed")
     monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _bead_id: True)
@@ -808,6 +859,11 @@ def test_force_close_logs_the_blocker(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     monkeypatch.setattr(
         beads,
         "show_bead",
@@ -836,6 +892,11 @@ def test_force_close_logs_the_blocker(
 def test_fixes_keyword_closes_the_issue_bead_when_the_title_has_no_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     def fake_find(_cwd: Path, url: str) -> str | None:
         if url.endswith("/issues/1233"):
             return "apx-pry"
@@ -917,6 +978,11 @@ def test_merge_close_ignores_a_refs_only_pull_request(monkeypatch: pytest.Monkey
 def test_merge_close_closes_the_bead_of_a_closes_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     """Closes #N closes the bead whose external_ref is issue N."""
 
     def fake_find(_cwd: Path, url: str) -> str | None:
@@ -960,6 +1026,11 @@ def test_merge_close_closes_the_bead_of_a_closes_issue(
 def test_merge_close_handles_refs_and_closes_per_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     """Closes #A plus Refs #B closes only the bead and issue of A."""
 
     def fake_find(_cwd: Path, url: str) -> str | None:
@@ -1113,6 +1184,11 @@ def test_select_recent_prs_drops_merges_outside_the_window() -> None:
 def test_skip_list_keeps_the_911_bead_open_under_any_window(
     monkeypatch: pytest.MonkeyPatch, within_hours: int
 ) -> None:
+    # These cases predate the close gate; let every checklist pass it.
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
+    )
     def fake_find(_cwd: Path, url: str) -> str | None:
         if url.endswith("/issues/1250"):
             return "apx-n0r"
@@ -1203,3 +1279,182 @@ def test_close_merged_ignores_pull_requests_outside_the_window(tmp_path: Path) -
     )
     assert proc.returncode == 0
     assert "no merged pull requests in the window" in proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# Close gate
+# ---------------------------------------------------------------------------
+
+_GRADED_BODY = (
+    "Fixes #300\n\n## Acceptance criteria\n"
+    "- [x] Behavior: the widget saves\n"
+    "- [x] New unit tests cover the widget\n"
+)
+_TWO_CRITERIA = "- [ ] Behavior: the widget saves\n- [ ] New unit tests cover the widget\n"
+
+
+def _gate_env(monkeypatch: pytest.MonkeyPatch, criteria: str) -> dict[str, list]:
+    calls: dict[str, list] = {"closed": [], "issues": [], "comments": [], "updates": []}
+    monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: "apx-aaa")
+    monkeypatch.setattr(
+        beads,
+        "show_bead",
+        lambda _cwd, _id: {"status": "open", "acceptance_criteria": criteria},
+    )
+    monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _id: True)
+    monkeypatch.setattr(beads, "bead_comments", lambda _cwd, _id: [])
+
+    def fake_close(
+        _cwd: Path, bead_id: str, _reason: str, *, dry_run: bool, force: bool = False
+    ) -> str:
+        del dry_run, force
+        calls["closed"].append(bead_id)
+        return "closed"
+
+    def fake_issue(_repo: str, number: int, _note: str) -> str:
+        calls["issues"].append(number)
+        return "closed"
+
+    def fake_run(args: list[str], *, cwd: Path, check: bool) -> beads.CmdResult:
+        del cwd, check
+        calls["updates"].append(args)
+        return beads.CmdResult(0, "", "")
+
+    monkeypatch.setattr(beads, "close_bead", fake_close)
+    monkeypatch.setattr(beads, "close_linked_issue", fake_issue)
+    monkeypatch.setattr(
+        beads,
+        "comment_bead_text",
+        lambda _cwd, bead_id, text: calls["comments"].append((bead_id, text)),
+    )
+    monkeypatch.setattr(beads, "_run", fake_run)
+    return calls
+
+
+def test_merge_gate_closes_and_ticks_a_fully_graded_bead(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _gate_env(monkeypatch, _TWO_CRITERIA)
+    pr = beads.PrSnapshot(1400, "Do the work", _GRADED_BODY, "cursor/work")
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1400", dry_run=False
+    )
+    assert result == beads.PrClose(changed=True, failed=False)
+    assert calls["closed"] == ["apx-aaa"]
+    assert calls["issues"] == [300]
+    updates = [args for args in calls["updates"] if "--acceptance" in args]
+    assert len(updates) == 1
+    assert updates[0][updates[0].index("--acceptance") + 1] == (
+        "- [x] Behavior: the widget saves\n- [x] New unit tests cover the widget\n"
+    )
+    assert len(calls["comments"]) == 1
+    assert beads.GRADED_COMMENT_MARKER in calls["comments"][0][1]
+
+
+def test_merge_gate_holds_a_bead_when_the_checklist_is_unchecked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _gate_env(monkeypatch, _TWO_CRITERIA)
+    body = _GRADED_BODY.replace("- [x] New unit", "- [ ] New unit")
+    pr = beads.PrSnapshot(1400, "Do the work", body, "cursor/work")
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1400", dry_run=False
+    )
+    assert calls["closed"] == []
+    assert calls["issues"] == []
+    assert result.changed is True
+    assert len(calls["comments"]) == 1
+    assert beads.HELD_COMMENT_MARKER in calls["comments"][0][1]
+    assert "not checked" in calls["comments"][0][1]
+    out = capsys.readouterr().out
+    assert "apx-aaa held open" in out
+    assert "issue #300 left open" in out
+
+
+def test_merge_gate_holds_a_bead_when_the_checklist_is_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _gate_env(monkeypatch, _TWO_CRITERIA + "- [ ] CHANGELOG updated\n")
+    pr = beads.PrSnapshot(1400, "Do the work", _GRADED_BODY, "cursor/work")
+    beads.close_pull_request(Path("."), pr, "stuagano/apx-agent", "Merged PR #1400", dry_run=False)
+    assert calls["closed"] == []
+    assert calls["issues"] == []
+    assert "2 item(s) but the bead has 3" in calls["comments"][0][1]
+
+
+def test_merge_gate_holds_a_bead_with_no_checklist(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _gate_env(monkeypatch, _TWO_CRITERIA)
+    pr = beads.PrSnapshot(1400, "Do the work", "Closes #300\n", "cursor/work")
+    beads.close_pull_request(Path("."), pr, "stuagano/apx-agent", "Merged PR #1400", dry_run=False)
+    assert calls["closed"] == []
+    assert calls["issues"] == []
+    assert "no graded acceptance-criteria checklist" in calls["comments"][0][1]
+
+
+def _issue_gate_env(monkeypatch: pytest.MonkeyPatch, graded: bool, link: str) -> list[str]:
+    monkeypatch.setattr(
+        beads, "find_bead_row", lambda _cwd, _url: {"id": "apx-om5", "status": "open"}
+    )
+    monkeypatch.setattr(
+        beads, "show_bead", lambda _cwd, _id: {"status": "open", "acceptance_criteria": ""}
+    )
+    monkeypatch.setattr(beads, "bead_is_graded", lambda _cwd, _id, _row: graded)
+    monkeypatch.setattr(beads, "duplicate_or_superseding_link", lambda _cwd, _id: link)
+    monkeypatch.setattr(beads, "bead_comments", lambda _cwd, _id: [])
+    monkeypatch.setattr(beads, "comment_bead_text", lambda _cwd, _id, _text: None)
+    closed: list[str] = []
+
+    def fake_close(
+        _cwd: Path, bead_id: str, _reason: str, *, dry_run: bool, force: bool = False
+    ) -> str:
+        del dry_run, force
+        closed.append(bead_id)
+        return "closed"
+
+    monkeypatch.setattr(beads, "close_bead", fake_close)
+    return closed
+
+
+def test_issue_close_closes_a_graded_bead(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = _issue_gate_env(monkeypatch, graded=True, link="")
+    result = beads.apply_issue_sync(Path("."), _issue(12, "closed"), dry_run=False)
+    assert result == beads.IssueSync("apx-om5", "closed")
+    assert closed == ["apx-om5"]
+
+
+def test_issue_close_closes_a_bead_with_a_superseding_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _issue_gate_env(monkeypatch, graded=False, link="apx-new (supersedes)")
+    result = beads.apply_issue_sync(Path("."), _issue(12, "closed"), dry_run=False)
+    assert result == beads.IssueSync("apx-om5", "closed")
+    assert closed == ["apx-om5"]
+
+
+def test_issue_close_holds_an_ungraded_bead_without_a_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _issue_gate_env(monkeypatch, graded=False, link="")
+    posted: list[str] = []
+    monkeypatch.setattr(beads, "comment_bead_text", lambda _cwd, _id, text: posted.append(text))
+    result = beads.apply_issue_sync(Path("."), _issue(12, "closed"), dry_run=False)
+    assert result == beads.IssueSync("apx-om5", "held")
+    assert closed == []
+    assert len(posted) == 1 and beads.HELD_COMMENT_MARKER in posted[0]
+    assert "held" in beads._PUSH_OUTCOMES
+
+
+def test_checklist_count_gap_compares_items_with_bead_criteria(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: "apx-aaa")
+    monkeypatch.setattr(
+        beads,
+        "show_bead",
+        lambda _cwd, _id: {"acceptance_criteria": _TWO_CRITERIA + "- [ ] CHANGELOG updated\n"},
+    )
+    gap = beads.checklist_count_gap(Path("."), "o/r", "Do the work", _GRADED_BODY)
+    assert "2 item(s) but bead apx-aaa has 3" in gap
+    monkeypatch.setattr(
+        beads, "show_bead", lambda _cwd, _id: {"acceptance_criteria": _TWO_CRITERIA}
+    )
+    assert beads.checklist_count_gap(Path("."), "o/r", "Do the work", _GRADED_BODY) == ""
+    assert beads.checklist_count_gap(Path("."), "o/r", "Do the work", "Refs #300\n") == ""

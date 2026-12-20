@@ -482,6 +482,100 @@ class TestDepPrincipalFallsBackToDefault:
         assert out == "No principal_id available; cannot recall memories."
 
 
+class TestSharedToolBodies:
+    """The dep-injected and resolver tool versions share one body per tool;
+    both must show the same NO_PRINCIPAL sentinel, importance validation,
+    and output text."""
+
+    @staticmethod
+    def _tools(store: InMemoryMemoryStore, use_dep: bool) -> list[Any]:
+        if use_dep:
+            return make_memory_tools(store=store, _use_dep_principal=True)
+        return make_memory_tools(store=store, default_principal_id="carol")
+
+    @staticmethod
+    def _principal_kw(use_dep: bool) -> dict[str, Any]:
+        return {"principal": "carol"} if use_dep else {}
+
+    @pytest.mark.parametrize("use_dep", [True, False], ids=["dep", "resolver"])
+    def test_recall_with_principal_queries_that_principal(
+        self, use_dep: bool
+    ) -> None:
+        store = InMemoryMemoryStore()
+        store.add({"principal_id": "carol", "content": "carol note"})
+        recall = _find_tool(self._tools(store, use_dep), "recall")
+        result = recall(query="note", **self._principal_kw(use_dep))
+        assert "carol note" in result
+
+    @pytest.mark.parametrize("use_dep", [True, False], ids=["dep", "resolver"])
+    def test_remember_with_principal_saves_under_it(self, use_dep: bool) -> None:
+        store = InMemoryMemoryStore()
+        remember = _find_tool(self._tools(store, use_dep), "remember")
+        out = remember(content="carol note", **self._principal_kw(use_dep))
+        assert out.startswith("Saved memory ")
+        rows = store.list(MemoryFilter(principal_id="carol"))
+        assert len(rows) == 1 and rows[0].content == "carol note"
+
+    @pytest.mark.parametrize("use_dep", [True, False], ids=["dep", "resolver"])
+    def test_recall_no_principal_returns_sentinel(self, use_dep: bool) -> None:
+        from apx_agent._memory_tools import NO_PRINCIPAL
+
+        tools = make_memory_tools(
+            store=InMemoryMemoryStore(), _use_dep_principal=use_dep
+        )
+        recall = _find_tool(tools, "recall")
+        result = (
+            recall(query="x", principal=None) if use_dep else recall(query="x")
+        )
+        assert result == NO_PRINCIPAL
+
+    @pytest.mark.parametrize("use_dep", [True, False], ids=["dep", "resolver"])
+    def test_remember_no_principal_returns_sentinel(self, use_dep: bool) -> None:
+        from apx_agent._memory_tools import NO_PRINCIPAL
+
+        store = InMemoryMemoryStore()
+        tools = make_memory_tools(store=store, _use_dep_principal=use_dep)
+        remember = _find_tool(tools, "remember")
+        result = (
+            remember(content="x", principal=None) if use_dep else remember(content="x")
+        )
+        assert result == NO_PRINCIPAL
+        # Nothing was persisted — any write would need a resolved principal.
+        assert store.list(MemoryFilter(principal_id="carol")) == []
+
+    @pytest.mark.parametrize("use_dep", [True, False], ids=["dep", "resolver"])
+    def test_importance_out_of_range_rejected_before_write(
+        self, use_dep: bool
+    ) -> None:
+        store = InMemoryMemoryStore()
+        remember = _find_tool(self._tools(store, use_dep), "remember")
+        with pytest.raises(
+            ValueError, match=r"importance must be in \[0, 1\]; got 1.5"
+        ):
+            remember(content="x", importance=1.5, **self._principal_kw(use_dep))
+        assert store.list(MemoryFilter(principal_id="carol")) == []
+
+    def test_importance_checked_before_resolver_runs(self) -> None:
+        """Out-of-range importance raises before the resolver is consulted."""
+        calls: list[int] = []
+
+        def _counting_resolver() -> str | None:
+            calls.append(1)
+            return "carol"
+
+        tools = make_memory_tools(
+            store=InMemoryMemoryStore(),
+            principal_id_resolver=_counting_resolver,
+            default_principal_id="carol",
+        )
+        remember = _find_tool(tools, "remember")
+        with pytest.raises(ValueError, match=r"importance must be in \[0, 1\]"):
+            remember(content="x", importance=1.5)
+        assert calls == []
+        remember(content="ok", importance=0.5)
+        assert calls == [1]
+
+
 # ---------------------------------------------------------------------------
 # dep-path forget publishes the per-request principal for scoped backends
 # ---------------------------------------------------------------------------
