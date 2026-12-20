@@ -63,6 +63,15 @@ class TraceFeedbackView:
     assessments: list[TraceAssessment]
 
 
+def _human_source(source: Any) -> Any:
+    """Convert a string source to a HUMAN AssessmentSource; pass the rest through."""
+    if not isinstance(source, str):
+        return source
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+
+    return AssessmentSource(source_type=AssessmentSourceType.HUMAN, source_id=source)
+
+
 class _DefaultMlflowApi:
     """Thin wrapper around mlflow that returns assessments with metadata populated.
 
@@ -104,19 +113,13 @@ class _DefaultMlflowApi:
 
     def log_feedback(self, **kwargs: Any) -> Any:
         import mlflow
-        from mlflow.entities import AssessmentSource, AssessmentSourceType
 
-        source = kwargs.get("source")
-        if isinstance(source, str):
-            source = AssessmentSource(
-                source_type=AssessmentSourceType.HUMAN, source_id=source
-            )
         return mlflow.log_feedback(
             trace_id=kwargs["trace_id"],
             name=kwargs["name"],
             value=kwargs["value"],
             rationale=kwargs.get("rationale"),
-            source=source,
+            source=_human_source(kwargs.get("source")),
             metadata=kwargs.get("metadata"),
         )
 

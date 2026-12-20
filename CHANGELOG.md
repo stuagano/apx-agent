@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One human-source conversion for the trace feedback MLflow wrappers
+  (#1577).** The identical string-source-to-`AssessmentSource` conversion in
+  `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
+  `_OBOTraceFeedbackApi.log_feedback` (`_trace_feedback_api.py`) now lives
+  once in a private `_human_source` helper in `_trace_feedback.py`; both
+  wrappers import it and keep their own call paths. No behavior or public API
+  change.
+
 - **One `app:` state-key prefix for the session-state scopes and the declared
   app state (#1555).** The identical `_APP_PREFIX = "app:"` in
   `_session_state.py` and `_app_state.py` now lives once in
