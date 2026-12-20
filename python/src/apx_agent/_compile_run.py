@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._models import Message
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from fastapi import Request
 
     from ._agents import BaseAgent
+    from ._langgraph_executor import LangGraphExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +136,31 @@ def _to_langchain(messages: list[Message], system_prompt: str = "") -> list[Any]
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _RequestExecutor:
+    """The per-request executor and the model it was built for."""
+
+    executor: "LangGraphExecutor"
+    model: str
+
+
+def _request_executor(agent: "BaseAgent", request: "Request") -> _RequestExecutor:
+    """Resolve the request's model and clients, build its ``LangGraphExecutor``.
+
+    One definition for both ``run_via_compile`` and ``stream_via_compile`` so
+    the client resolution and executor arguments cannot drift apart.
+    """
+    from ._langgraph_executor import LangGraphExecutor
+
+    model = _get_model(request)
+    user_ws = _resolve_request_user_ws(request)
+    service_ws = _resolve_request_service_ws(request)
+    executor = LangGraphExecutor(
+        agent, user_ws=user_ws, service_ws=service_ws, model=model, request=request
+    )
+    return _RequestExecutor(executor=executor, model=model)
+
+
 async def run_via_compile(
     agent: "BaseAgent",
     input_messages: list[Message],
@@ -170,21 +197,14 @@ async def run_via_compile(
     # ExecutorError surfaces as a RuntimeError rather than a silent empty
     # string (mirrors _responses_agent's executor consumer).
     from ._executor import ExecutorConfig, ExecutorError, TurnComplete
-    from ._langgraph_executor import LangGraphExecutor
 
-    model = _get_model(request)
-    user_ws = _resolve_request_user_ws(request)
-    service_ws = _resolve_request_service_ws(request)
-
-    executor = LangGraphExecutor(
-        agent, user_ws=user_ws, service_ws=service_ws, model=model, request=request
-    )
+    setup = _request_executor(agent, request)
     final = ""
-    async for event in executor.run_turn(
+    async for event in setup.executor.run_turn(
         messages=input_messages,
         tools=[],
         system_prompt=instructions,
-        config=ExecutorConfig(model=model),
+        config=ExecutorConfig(model=setup.model),
     ):
         # TurnComplete.response is None for a tool-only turn with no text;
         # leave ``final`` as "" in that case (matches the old _final_text).
@@ -211,20 +231,13 @@ async def stream_via_compile(
     Tool-call AIMessages are skipped — only final-text AI messages stream.
     """
     from ._executor import ExecutorConfig, ExecutorError, TextChunk
-    from ._langgraph_executor import LangGraphExecutor
 
-    model = _get_model(request)
-    user_ws = _resolve_request_user_ws(request)
-    service_ws = _resolve_request_service_ws(request)
-
-    executor = LangGraphExecutor(
-        agent, user_ws=user_ws, service_ws=service_ws, model=model, request=request
-    )
-    async for _event in executor.run_turn(
+    setup = _request_executor(agent, request)
+    async for _event in setup.executor.run_turn(
         messages=input_messages,
         tools=[],
         system_prompt=instructions,
-        config=ExecutorConfig(model=model),
+        config=ExecutorConfig(model=setup.model),
     ):
         if isinstance(_event, TextChunk) and _event.text:
             yield _event.text

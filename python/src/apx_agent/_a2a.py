@@ -17,7 +17,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -81,6 +81,10 @@ class _InflightTask:
         self.owner = owner
 
 
+# ``get`` and ``get_inflight`` share one owner-checked lookup over either dict.
+_EntryT = TypeVar("_EntryT", _OwnedTask, _InflightTask)
+
+
 class TaskStore:
     """Per-process bounded ring of recent tasks, mirroring ``_trace_store``.
 
@@ -111,14 +115,25 @@ class TaskStore:
             while len(self._store) > self._max:
                 self._store.popitem(last=False)
 
-    def get(self, task_id: str, *, caller: str | None = None) -> Task | None:
+    def _owner_matched(
+        self, entries: dict[str, _EntryT], task_id: str, caller: str | None
+    ) -> _EntryT | None:
+        """The *entries* item for *task_id* when *caller* owns it, else ``None``.
+
+        One definition of the #617 owner check for ``get`` and
+        ``get_inflight``: a missing id and a mismatched owner are both
+        ``None`` so callers cannot probe other users' ids, and a ``None``
+        owner matches only a ``None`` caller.
+        """
         with self._lock:
-            owned = self._store.get(task_id)
-            if owned is None:
+            entry = entries.get(task_id)
+            if entry is None or entry.owner != caller:
                 return None
-            if owned.owner != caller:
-                return None
-            return owned.task
+            return entry
+
+    def get(self, task_id: str, *, caller: str | None = None) -> Task | None:
+        owned = self._owner_matched(self._store, task_id, caller)
+        return owned.task if owned is not None else None
 
     def put_inflight(self, task_id: str, token: CancelToken, *, owner: str | None = None) -> None:
         with self._lock:
@@ -126,11 +141,8 @@ class TaskStore:
 
     def get_inflight(self, task_id: str, *, caller: str | None = None) -> CancelToken | None:
         """The in-flight turn's token, owner-checked like ``get`` (#617)."""
-        with self._lock:
-            inflight = self._inflight.get(task_id)
-            if inflight is None or inflight.owner != caller:
-                return None
-            return inflight.token
+        inflight = self._owner_matched(self._inflight, task_id, caller)
+        return inflight.token if inflight is not None else None
 
     def remove_inflight(self, task_id: str) -> None:
         with self._lock:
