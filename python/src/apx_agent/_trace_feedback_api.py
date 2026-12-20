@@ -24,6 +24,7 @@ from ._trace_feedback import (
     TraceFeedbackError,
     TraceFeedbackUnavailableError,
     TraceNotFoundError,
+    _human_source,
     attach_feedback,
     get_feedback_view,
 )
@@ -103,13 +104,6 @@ class _OBOTraceFeedbackApi:
 
     def log_feedback(self, **kwargs: Any) -> Any:
         import mlflow as _mlflow
-        from mlflow.entities import AssessmentSource, AssessmentSourceType
-
-        source = kwargs.get("source")
-        if isinstance(source, str):
-            source = AssessmentSource(
-                source_type=AssessmentSourceType.HUMAN, source_id=source
-            )
 
         # mlflow.log_feedback routes correctly for both V2 and UC-backed traces.
         # Inject OBO credentials via env so it authenticates as the calling user.
@@ -119,7 +113,7 @@ class _OBOTraceFeedbackApi:
                 name=kwargs["name"],
                 value=kwargs["value"],
                 rationale=kwargs.get("rationale"),
-                source=source,
+                source=_human_source(kwargs.get("source")),
                 metadata=kwargs.get("metadata"),
             )
         )

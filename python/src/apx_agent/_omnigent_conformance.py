@@ -610,18 +610,22 @@ def _status_entries(run: Mapping[str, Any]) -> list[dict[str, Any]]:
     return _items(run.get("statuses"))
 
 
-def _step_state(entry: Mapping[str, Any]) -> str | None:
+def _content_field(entry: Mapping[str, Any], key: str) -> str | None:
+    """A named text field of a status entry's ``content`` mapping (None when
+    the content is missing, not a mapping, or the value is not a non-blank
+    string)."""
     content = entry.get("content")
     if isinstance(content, Mapping):
-        return _text(content.get("status"))
+        return _text(content.get(key))
     return None
+
+
+def _step_state(entry: Mapping[str, Any]) -> str | None:
+    return _content_field(entry, "status")
 
 
 def _content_text(entry: Mapping[str, Any]) -> str | None:
-    content = entry.get("content")
-    if isinstance(content, Mapping):
-        return _text(content.get("text"))
-    return None
+    return _content_field(entry, "text")
 
 
 def _position(entry: Mapping[str, Any]) -> float:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import sys
 import tempfile
@@ -26,6 +27,15 @@ os.environ.setdefault("MLFLOW_TRACKING_URI", Path(tempfile.mkdtemp(prefix="apx-m
 os.environ.setdefault("APX_AGENT_MLFLOW_AUTOLOG", "0")
 # Many tests set DATABRICKS_APP_NAME; never send dbdemos usage events from tests.
 os.environ["DBDEMOS_TRACKER_DISABLED"] = "1"
+
+# TEMPORARY CI diagnostic for the test (3.13) freeze (bead apx-wy7d): the job
+# sits silently at ~95% with no failing test and pytest-timeout's SIGALRM never
+# firing, so a watchdog thread (not signal-based) dumps every thread's stack
+# every 240s in CI — during a test it names the stuck test, between tests it
+# shows what the worker (or the xdist controller) is blocked in. Remove once
+# the freeze is diagnosed.
+if os.environ.get("CI"):
+    faulthandler.dump_traceback_later(240, repeat=True)
 
 
 # ---------------------------------------------------------------------------
