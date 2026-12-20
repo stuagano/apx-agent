@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Any
 import click
 
 from ._genie_access import GenieGrantPlan, _quoted, apply_grant_plan
-from ._preview_lakebase import read_preview_table
+from ._preview_lakebase import _preview_string_list, read_preview_table
 from ._resource_spec import _resource_spec_identifiers
 from ._sql import run_sql
 from ._sql_escape import sql_str_literal
@@ -154,13 +154,9 @@ def _uc_table_identifiers(agent_py: Path) -> list[str]:
 
 def _uc_include_list(cwd: Path) -> list[str]:
     """``[tool.apx.preview] uc_tables`` — validated three-level names, in order."""
-    raw = read_preview_table(cwd).get("uc_tables")
-    if raw is None:
-        return []
-    if not isinstance(raw, list) or any(not isinstance(entry, str) or not entry.strip() for entry in raw):
-        raise click.ClickException(
-            "[tool.apx.preview] uc_tables must be a list of catalog.schema.table names."
-        )
+    raw = _preview_string_list(
+        cwd, "uc_tables", "[tool.apx.preview] uc_tables must be a list of catalog.schema.table names."
+    )
     names: list[str] = []
     for entry in raw:
         parts = parse_table_name(entry, origin="[tool.apx.preview] uc_tables")
