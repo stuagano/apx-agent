@@ -110,6 +110,15 @@ All notable changes to apx-agent. Format loosely follows
   private `_checkpoint_in_flight` helper; both call sites use it. No behavior
   or public API change.
 
+- **One optional trace-search argument builder for Genie harvesting and eval
+  dataset loading (#1616).** The identical truthy-only step copied into
+  `genie_turns_for_dataset` (`_genie_harvest.py`) and `traces_for_dataset`
+  (`_eval_datasets.py`) — adding `filter_string` and `max_results` to the
+  trace search only when they are truthy — now lives once in a
+  `search_traces_kwargs` helper in `_mlflow_tracing.py`; each caller keeps its
+  own base arguments (`include_spans` only for the harvest). No behavior or
+  public API change.
+
 
 - **One catalog/schema leaf render for the data and coworker graph agents
   (#1615).** The identical rendering copied into `_render_leaf` for the
