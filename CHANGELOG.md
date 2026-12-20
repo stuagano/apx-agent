@@ -107,6 +107,12 @@ All notable changes to apx-agent. Format loosely follows
   coding-agent prompt for the rest of the migration. Every probe is a read,
   so checking a production supervisor never modifies it.
 
+### Removed
+
+- **Dead `_run_probe` connectivity helper (apx-wkdx).** Nothing called it;
+  the dev probe route uses the separate `_run_probe_checks`, which stays
+  unchanged along with its callers.
+
 ### Changed
 
 - **One violation message for the handoff non-fully-qualified table check
