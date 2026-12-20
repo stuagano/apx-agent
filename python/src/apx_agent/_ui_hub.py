@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ._ui_nav import _apx_nav_css, _apx_nav_html
+from ._ui_nav import _ESC_JS, _apx_nav_css, _apx_nav_html
 from ._ui_theme import apx_theme_style
 
 
@@ -99,9 +99,7 @@ def render_hub_ui() -> str:
 
 <script>
 // HTML escape agent-supplied data (prevent stored XSS).
-const esc = (s) => String(s == null ? '' : s)
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+{_ESC_JS}
 
 // Fetch auth headers from the shell (forwarded headers set by the dev-UI frame)
 function getAuthHeaders() {{

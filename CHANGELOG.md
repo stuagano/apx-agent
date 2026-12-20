@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One HTML-escape `esc` helper for the Hub and Probe dev UI pages (#1581).**
+  The identical `const esc = (s) => String(...)` arrow function copied into the
+  Hub (`_ui_hub.py`) and Probe (`_ui_probe.py`) page scripts now lives once as
+  `_ESC_JS` in `_ui_nav.py`; both templates interpolate it, keeping each page's
+  own comment and indentation. No behavior or public API change.
+
 - **One OKF bundle folder-and-index setup for the OKF and industry-model
   writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
   (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —

@@ -5,6 +5,14 @@ from __future__ import annotations
 from ._ui_theme import apx_theme_style
 
 
+# One HTML-escape helper for page scripts, interpolated into both the Hub and
+# Probe templates so the two pages cannot drift apart. Continuation lines carry
+# the +2 indent relative to the `const esc` line; callers indent to fit.
+_ESC_JS = """const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');"""
+
+
 def _apx_dev_fetch_js() -> str:
     """JS ``fetch`` wrapper for Dev UI writes.
 
