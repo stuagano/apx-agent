@@ -8,6 +8,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Event subscriptions and dispatcher (#1541).** A declarative composition
+  registry's agent leaves can declare `subscriptions` — pure JSON naming an
+  `event_type` and/or `source_agent` plus declarative payload conditions
+  (`equals`, `is_true`, `greater_than`), rejected at parse time with the
+  entry and field named. The new `EventDispatcher` (`_event_dispatch.py`)
+  wraps an app's persisting event sink: each event is forwarded to it first,
+  then matching subscribers run asynchronously with bounded concurrency, the
+  triggering payload validated against the subscriber's declared `input`
+  contract and the result against its `output` contract, and the validated
+  output is emitted as a new `step.output` event carrying `parent_event_id`.
+  Dedupe on (subscriber, scope, payload), a chain depth cap, cycle blocking
+  and failure isolation into `subscription.failed` events keep dispatch safe;
+  without subscriptions or a dispatcher nothing changes.
 - **Offline migration planning (`apx-agent migrate plan`, #1516).** The new
   command reads a saved `migrate export-supervisor` or `migrate export-ka`
   JSON file and maps every source tool to an apx-agent or Agent Bricks
