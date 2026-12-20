@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One status-entry content-field lookup in the Omnigent conformance kit
+  (#1589).** The identical lookup copied into `_step_state` and `_content_text`
+  (`_omnigent_conformance.py`) — reading `entry.get("content")` and returning
+  `_text(content.get(key))` when it is a `Mapping`, else `None` — now lives
+  once in a private `_content_field` helper that takes the key; both helpers
+  call it with `"status"` and `"text"`. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored

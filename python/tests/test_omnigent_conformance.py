@@ -31,8 +31,10 @@ from apx_agent._omnigent_conformance import (
     OmnigentClient,
     OmnigentConfig,
     Verdict,
+    _content_text,
     _resolve_run,
     _rollup_f7c5,
+    _step_state,
     _to_result,
     config_from_env,
     render_markdown,
@@ -1101,6 +1103,41 @@ def test_f7c5_rolls_up_enforcement_checks() -> None:
 
     skipped = {cid: _fabricated(cid, Verdict.SKIPPED) for cid in ("f1c1", "f4c1", "f5c1")}
     assert _rollup_f7c5(skipped).verdict is Verdict.SKIPPED
+
+
+# ---------------------------------------------------------------------------
+# Status entry content field lookup
+# ---------------------------------------------------------------------------
+
+
+def test_step_state_reads_status_and_content_text_reads_text() -> None:
+    entry = {"content": {"status": "done", "text": "step finished"}}
+    assert _step_state(entry) == "done"
+    assert _content_text(entry) == "step finished"
+
+
+def test_content_helpers_return_none_for_non_mapping_content() -> None:
+    assert _step_state({"content": "done"}) is None
+    assert _content_text({"content": "some text"}) is None
+    assert _step_state({}) is None
+    assert _content_text({}) is None
+
+
+def test_content_helpers_return_none_for_missing_key() -> None:
+    entry = {"content": {"other": "value"}}
+    assert _step_state(entry) is None
+    assert _content_text(entry) is None
+
+
+@pytest.mark.parametrize("bad", ["", "   ", 7, None, ["done"]])
+def test_content_helpers_return_none_for_blank_or_non_string_value(bad: Any) -> None:
+    assert _step_state({"content": {"status": bad}}) is None
+    assert _content_text({"content": {"text": bad}}) is None
+
+
+def test_content_helpers_return_the_string_unchanged() -> None:
+    assert _step_state({"content": {"status": " in progress "}}) == " in progress "
+    assert _content_text({"content": {"text": "needs approval"}}) == "needs approval"
 
 
 # ---------------------------------------------------------------------------
