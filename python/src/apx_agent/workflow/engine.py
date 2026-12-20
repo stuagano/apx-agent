@@ -19,7 +19,9 @@ from typing import Any, Awaitable, Callable, Literal, Protocol, TypeVar, runtime
 
 T = TypeVar("T")
 
-RunStatus = Literal["running", "paused", "completed", "converged", "failed", "cancelled"]
+# "denied" — the run was refused at an approval gate; distinct from "cancelled"
+# so a gate denial is never recorded as an ordinary stop.
+RunStatus = Literal["running", "paused", "completed", "converged", "failed", "denied", "cancelled"]
 
 
 @dataclass

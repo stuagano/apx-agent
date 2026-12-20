@@ -8,6 +8,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Omnigent approval and checkpoint bridge (#1426).** Runs an apx durable
+  workflow as the body of one managed Omnigent workflow step. The ASK gate
+  pauses the run; the bridge applies the human's decision and records it
+  with approver identity, decision and timestamp; a denial ends the path in
+  a distinct `denied` state that no later invocation (agent instructed to
+  continue or not) re-opens; an answer submitted while the runner is down
+  is delivered exactly once when it returns; and finished steps replay from
+  outputs stored through the Omnigent client, outside the sandbox, instead
+  of re-running. Stopgap until the platform provides gates, checkpoints and
+  audit natively. Example:
+  `python/examples/omnigent-expense-approval/`; design and limits:
+  `docs/design/omnigent-bridge.md`.
+
 - **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
   migration-parity mode compares a source Supervisor Agent with the migrated
   apx-agent app or local dev server (`--current-url`, or `--current-callable`

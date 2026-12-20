@@ -541,6 +541,22 @@ class ApprovalStore:
             self._approvals[approval.id] = approval
             return approval
 
+    def restore(self, approval: Approval) -> Approval:
+        """Re-insert a previously persisted approval under its original id.
+
+        Durable approval surfaces persist approval records across process
+        restarts; on resume they rebuild the store from those records so the
+        gate consumes the same decision the approver made, under the same
+        approval id the approver saw. Replaces any approval held under the
+        same id.
+
+        :param approval: The fully-formed :class:`Approval` to re-insert.
+        :returns: The restored :class:`Approval`.
+        """
+        with self._lock:
+            self._approvals[approval.id] = approval
+            return approval
+
     def approve(self, approval_id: str, *, decided_by: str | None = None) -> Approval:
         """Mark a pending approval as granted, recording who decided and when.
 
