@@ -55,6 +55,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One agent-card URL suffix helper for app authorization and doctor
+  (#1553).** The identical `_AGENT_CARD_SUFFIX` constant and trailing-suffix
+  strip copied into `_apps_authorization.py` and `_doctor.py` now lives once
+  in a private `_agent_card.py` helper; both callers import it. No behavior
+  or public API change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
