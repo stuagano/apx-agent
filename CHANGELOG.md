@@ -111,6 +111,12 @@ All notable changes to apx-agent. Format loosely follows
   No behavior or public API change.
 
 
+- **One accessor for an agent's tool functions and sub-agent URLs (#1594).**
+  The identical "if it's an `LlmAgent`, copy the attribute, else `[]`" logic in
+  `_agent_tools` and `_agent_sub_agent_urls` (`_topology.py`) now lives once in
+  a private `_agent_list_attr` helper taking the attribute name; both helpers
+  keep their names and signatures. No behavior or public API change.
+
 - **One MCP-lifecycle shutdown for the two MCP mount functions (#1593).** The
   identical shutdown handler copied into `mount_mcp_endpoints` and
   `mount_durable_protocol` (`_wiring.py`) — reading the mount's lifecycle off
