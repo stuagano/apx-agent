@@ -12,6 +12,7 @@ be called on the read path (spec §3, F5).
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -220,6 +221,27 @@ def _schema_row(col: str, comment: str = _NO_COMMENT) -> str:
     return f"| `{name}` | {type_text} | {comment} |\n"
 
 
+def _init_okf_bundle(okf_root: "Path | str", tables: Iterable[str]) -> Path:
+    """Set up an OKF bundle: create ``datasets/`` and ``tables/``, write both indexes.
+
+    One definition shared by ``write_okf_bundle`` and the industry-model
+    writer (`_industry_models.py`) so the two bundle layouts cannot drift.
+    ``tables`` is in the order the caller wants listed in ``tables/index.md``.
+    Returns the bundle root.
+    """
+    root = Path(okf_root)
+    (root / "datasets").mkdir(parents=True, exist_ok=True)
+    (root / "tables").mkdir(parents=True, exist_ok=True)
+    (root / "tables" / "index.md").write_text(
+        "# Tables\n" + "".join(f"* [{t}]({t}.md)\n" for t in tables)
+    )
+    (root / "index.md").write_text(
+        f'---\nokf_version: "{OKF_VERSION}"\n---\n\n'
+        "# Subdirectories\n* [datasets](datasets/)\n* [tables](tables/)\n"
+    )
+    return root
+
+
 def write_okf_bundle(
     manifest: dict,
     okf_root: "Path | str",
@@ -233,11 +255,9 @@ def write_okf_bundle(
     enrichment seed; comments are blank in Phase 1). Every concept is validated
     emit-side and carries all REQUIRED_FRONTMATTER_KEYS.
     """
-    root = Path(okf_root)
-    (root / "datasets").mkdir(parents=True, exist_ok=True)
-    (root / "tables").mkdir(parents=True, exist_ok=True)
-    catalog, schema = manifest["catalog"], manifest["schema"]
     tables = manifest.get("tables", {})
+    root = _init_okf_bundle(okf_root, tables)
+    catalog, schema = manifest["catalog"], manifest["schema"]
     descriptions = descriptions or {}
 
     ds = OKFDocument(
@@ -270,14 +290,6 @@ def write_okf_bundle(
         )
         doc.validate()
         (root / "tables" / f"{t}.md").write_text(doc.serialize())
-
-    (root / "tables" / "index.md").write_text(
-        "# Tables\n" + "".join(f"* [{t}]({t}.md)\n" for t in tables)
-    )
-    (root / "index.md").write_text(
-        f'---\nokf_version: "{OKF_VERSION}"\n---\n\n'
-        "# Subdirectories\n* [datasets](datasets/)\n* [tables](tables/)\n"
-    )
 
 
 def _schema_rows_with_desc(body: str) -> list[dict]:
