@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One accessor for an agent's tool functions and sub-agent URLs (#1594).**
+  The identical "if it's an `LlmAgent`, copy the attribute, else `[]`" logic in
+  `_agent_tools` and `_agent_sub_agent_urls` (`_topology.py`) now lives once in
+  a private `_agent_list_attr` helper taking the attribute name; both helpers
+  keep their names and signatures. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored

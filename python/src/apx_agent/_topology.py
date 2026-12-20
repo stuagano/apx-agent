@@ -434,21 +434,22 @@ def _edge_kind_for_parent(parent: "BaseAgent") -> str:
     return "delegates-to"
 
 
-def _agent_tools(agent: "BaseAgent") -> list[Any]:
-    """Yield raw tool callables registered directly on this agent (no recursion)."""
+def _agent_list_attr(agent: "BaseAgent", attr: str) -> list[Any]:
+    """Copy one list attribute off an LlmAgent; non-LlmAgents have none (no recursion)."""
     from ._agents import LlmAgent
 
     if isinstance(agent, LlmAgent):
-        return list(agent._tool_fns)
+        return list(getattr(agent, attr))
     return []
+
+
+def _agent_tools(agent: "BaseAgent") -> list[Any]:
+    """Yield raw tool callables registered directly on this agent (no recursion)."""
+    return _agent_list_attr(agent, "_tool_fns")
 
 
 def _agent_sub_agent_urls(agent: "BaseAgent") -> list[str]:
-    from ._agents import LlmAgent
-
-    if isinstance(agent, LlmAgent):
-        return list(agent._sub_agent_urls)
-    return []
+    return _agent_list_attr(agent, "_sub_agent_urls")
 
 
 def _is_dependency_param(annotation: Any) -> bool:
