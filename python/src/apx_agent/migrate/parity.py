@@ -45,7 +45,7 @@ from .._handoff_compare import (
     _load_callable,
     resolve_supervisor_invocation,
 )
-from .._percentile import _percentile
+from .._percentile import _percentile, _pct
 
 # How long one case may take against one target, all turns included — the
 # same per-request timeout `eval run --endpoint-url` uses.
@@ -454,12 +454,6 @@ def run_parity_compare(
         both_fail=sum(1 for r in results if r.status == "both_fail"),
         both_pass=sum(1 for r in results if r.status == "pass"),
     )
-
-
-def _pct(rate: float | None) -> str:
-    if rate is None:
-        return "n/a"
-    return f"{rate * 100:.0f}%"
 
 
 def _ms(value: int | None) -> str:
