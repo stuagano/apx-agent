@@ -107,6 +107,12 @@ All notable changes to apx-agent. Format loosely follows
   coding-agent prompt for the rest of the migration. Every probe is a read,
   so checking a production supervisor never modifies it.
 
+### Removed
+
+- **Dead `_run_probe` connectivity helper (apx-wkdx).** Nothing called it;
+  the dev probe route uses the separate `_run_probe_checks`, which stays
+  unchanged along with its callers.
+
 ### Changed
 
 - **One violation message for the handoff non-fully-qualified table check
@@ -661,6 +667,12 @@ All notable changes to apx-agent. Format loosely follows
   referenced anywhere in the repo. No public API, CLI output or runtime
   behavior change; the helpers they called, such as `_call_func_name` and
   `_esc`, stay because other code uses them.
+- **Dead first-run-wizard renderer (apx-fnh0, #1700).** The unused ~505-line
+  first-run-wizard HTML page in `_ui_setup.py` is gone — `GET /_apx/wizard`
+  has redirected to `/_apx/setup` (which renders `_render_setup_ui`) since
+  the wizard was replaced, and nothing called the old renderer. The
+  `/_apx/wizard/tables` and `/_apx/wizard/generate-tools` routes stay; the
+  setup page still uses them.
 
 ### Fixed
 

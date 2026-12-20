@@ -1225,41 +1225,6 @@ def validate_wire_peer_url(url: str) -> str | None:
     return _validate_probe_url(url)
 
 
-async def _run_probe(url: str) -> dict[str, Any]:
-    """Make an outbound GET request and return connectivity diagnostics."""
-    import time
-    import ssl
-    import httpx
-
-    reason = _validate_probe_url(url)
-    if reason is not None:
-        return {"url": url, "error": "BlockedURL", "detail": reason}
-
-    start = time.monotonic()
-    try:
-        # follow_redirects=False: a public host could otherwise 302 to an
-        # internal address that _validate_probe_url already rejected.
-        async with httpx.AsyncClient(follow_redirects=False, timeout=10.0) as client:
-            resp = await client.get(url)
-        latency_ms = round((time.monotonic() - start) * 1000)
-        return {
-            "url": str(resp.url),
-            "status": resp.status_code,
-            "latency_ms": latency_ms,
-            "content_type": resp.headers.get("content-type", ""),
-            "server": resp.headers.get("server", ""),
-            "redirects": len(resp.history),
-        }
-    except httpx.ConnectError as e:
-        return {"url": url, "error": "ConnectError", "detail": str(e)}
-    except httpx.TimeoutException:
-        return {"url": url, "error": "Timeout", "detail": "No response within 10 s"}
-    except ssl.SSLError as e:
-        return {"url": url, "error": "SSLError", "detail": str(e)}
-    except Exception as e:
-        return {"url": url, "error": type(e).__name__, "detail": str(e)}
-
-
 # ---------------------------------------------------------------------------
 
 
