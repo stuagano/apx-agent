@@ -108,6 +108,13 @@ All notable changes to apx-agent. Format loosely follows
   otherwise `f"{rate * 100:.0f}%"` — now lives once as a private helper in
   `_percentile.py`; both modules import it. No behavior or public API change.
 
+- **One `Annotated` marker scan for the FastAPI and state dependency checks
+  (#1605).** The identical `get_origin(annotation) is Annotated` gate and
+  `get_args` scan copied into `_is_fastapi_dependency` and
+  `_is_state_dependency` (`_inspection.py`) now lives once in a private
+  `_annotated_args` helper; each checker keeps its own metadata test
+  (`isinstance` vs identity). No behavior or public API change.
+
 - **One per-request executor setup for the compile run and stream entry
   points (#1604).** The identical setup copied into `run_via_compile` and
   `stream_via_compile` (`_compile_run.py`) — resolving the model, the OBO
