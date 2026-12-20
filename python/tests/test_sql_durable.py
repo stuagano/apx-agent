@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from databricks.sdk.service.sql import State, StatementState
 
-from apx_agent import run_sql_durable
+from apx_agent import _sql_durable, run_sql_durable
 
 
 def _response(
@@ -148,3 +149,56 @@ def test_running_state_is_written_before_poll_timeout(tmp_path: Path) -> None:
     checkpoints = list(tmp_path.glob("*.json"))
     assert len(checkpoints) == 1
     assert json.loads(checkpoints[0].read_text())["state"] == "RUNNING"
+
+
+def test_pending_statement_records_checkpoint_and_progress_per_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _workspace()
+    ws.statement_execution.execute_statement.return_value = _response(
+        StatementState.PENDING, statement_id="stmt-pending"
+    )
+    ws.statement_execution.get_statement.side_effect = [
+        _response(StatementState.PENDING, statement_id="stmt-pending"),
+        _response(StatementState.RUNNING, statement_id="stmt-pending"),
+        _response(
+            StatementState.SUCCEEDED,
+            statement_id="stmt-pending",
+            columns=["id"],
+            rows=[["7"]],
+        ),
+    ]
+    progress: list[str] = []
+    checkpoint_states: list[str] = []
+    real_write = _sql_durable._write_checkpoint
+
+    def spy_write(path: Path, value: dict[str, Any]) -> None:
+        checkpoint_states.append(value["state"])
+        real_write(path, value)
+
+    monkeypatch.setattr(_sql_durable, "_write_checkpoint", spy_write)
+
+    rows = run_sql_durable(
+        ws,
+        "SELECT 7 AS id",
+        warehouse_id="wh-1",
+        checkpoint_dir=tmp_path,
+        poll_timeout_s=5,
+        poll_interval_s=0,
+        on_progress=lambda state, elapsed: progress.append(state),
+    )
+
+    assert rows == [{"id": "7"}]
+    assert checkpoint_states == [
+        "SUBMITTED",
+        "PENDING",
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "SUCCEEDED",
+    ]
+    assert progress == ["SUBMITTED", "PENDING", "PENDING", "RUNNING", "SUCCEEDED"]
+    final = json.loads(next(tmp_path.glob("*.json")).read_text())
+    assert final["state"] == "SUCCEEDED"
+    assert final["statement_id"] == "stmt-pending"
+    assert final["rows"] == [{"id": "7"}]

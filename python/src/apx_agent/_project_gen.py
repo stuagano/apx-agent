@@ -429,29 +429,18 @@ def _render_leaf(
         imports.add("Agent")
         return f"{var} = Agent({_ctor_kwargs(kwargs)})"
 
-    if kind in {"data", "data_agent"}:
-        imports.add("DataAgent")
+    if kind in {"data", "data_agent", "coworker", "coworker_agent"}:
+        class_name = _LEAF_CLASSES[kind]
+        imports.add(class_name)
         catalog = kwargs.pop("catalog", None)
         schema = kwargs.pop("schema", None)
         if catalog is None or schema is None:
-            raise ValueError(f"Data graph agent {name!r} requires catalog and schema")
+            label = class_name.removesuffix("Agent")
+            raise ValueError(f"{label} graph agent {name!r} requires catalog and schema")
         args = ", ".join([repr(catalog), repr(schema), _ctor_kwargs(kwargs)]).rstrip(
             ", "
         )
-        return f"{var} = DataAgent({args})"
-
-    if kind in {"coworker", "coworker_agent"}:
-        imports.add("CoworkerAgent")
-        catalog = kwargs.pop("catalog", None)
-        schema = kwargs.pop("schema", None)
-        if catalog is None or schema is None:
-            raise ValueError(
-                f"Coworker graph agent {name!r} requires catalog and schema"
-            )
-        args = ", ".join([repr(catalog), repr(schema), _ctor_kwargs(kwargs)]).rstrip(
-            ", "
-        )
-        return f"{var} = CoworkerAgent({args})"
+        return f"{var} = {class_name}({args})"
 
     raise ValueError(
         f"Unsupported graph agent type {kind!r} for {name!r}"
