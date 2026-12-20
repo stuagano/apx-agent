@@ -67,6 +67,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `information_schema.columns` query for schema introspection and the
+  dev UI tools route (#1556).** The identical statement execution and
+  `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
+  (`_schema.py`) and the tools route's `_fetch_schemas` (`_dev_routes/tools.py`)
+  now lives once in a private `_query_information_schema_columns` helper; each
+  caller keeps its own error handling (swallow vs retry on other warehouses).
+  No behavior or public API change.
+
 - **One attribute-or-dict-key lookup for the tool list and the Genie trace
   reader (#1545).** The identical `_attr` / `_field` helper copied into
   `_tools_list.py` and `genie_trace.py` now lives once in a private
