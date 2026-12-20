@@ -11,6 +11,7 @@ from fastapi import params
 from pydantic import BaseModel, ConfigDict, create_model
 
 from ._models import AgentConfig, _ToolFn
+from ._pyproject_finder import _find_pyproject_upward
 from ._state_marker import _STATE_DEP
 
 
@@ -357,13 +358,6 @@ def _resolve_agent_pyproject(
     import os
     import sys
 
-    def _find_pyproject(start: Path) -> Path | None:
-        for directory in [start, *start.parents]:
-            candidate = directory / "pyproject.toml"
-            if candidate.exists():
-                return candidate
-        return None
-
     env_pyproject = os.environ.get("APX_PYPROJECT")
     if pyproject_path is not None:
         resolved = Path(pyproject_path)
@@ -376,7 +370,7 @@ def _resolve_agent_pyproject(
     else:
         resolved = None
         # 1. cwd, when its pyproject actually declares agent config (#437).
-        cwd_pyproject = _find_pyproject(Path.cwd())
+        cwd_pyproject = _find_pyproject_upward(Path.cwd())
         if cwd_pyproject is not None and _agent_config_fields(cwd_pyproject, section_path) is not None:
             resolved = cwd_pyproject
         # 2. __main__'s location — the consumer's entry point when serving
@@ -385,7 +379,7 @@ def _resolve_agent_pyproject(
             main_mod = sys.modules.get("__main__")
             main_file = getattr(main_mod, "__file__", None) if main_mod else None
             if main_file:
-                resolved = _find_pyproject(Path(main_file).parent)
+                resolved = _find_pyproject_upward(Path(main_file).parent)
         # 3. Fallback to cwd even without agent config (returns None below).
         if resolved is None:
             resolved = cwd_pyproject
