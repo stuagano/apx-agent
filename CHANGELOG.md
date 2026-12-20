@@ -26,6 +26,13 @@ All notable changes to apx-agent. Format loosely follows
   `_responses_agent._coerce_args`) importable. No behavior or public API
   change.
 
+- **One preview override lookup for the Genie and catalog factories
+  (#1533).** The identical lookup copied into `genie.apply_space_override`
+  and `catalog.apply_table_override` now lives once in a private
+  `_preview_override.py` helper that takes the environment variable name;
+  both factories delegate to it. Names, signatures, docstrings and behavior
+  are unchanged.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that

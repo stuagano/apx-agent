@@ -5,16 +5,15 @@ so that ``UserClientDependency`` is resolved eagerly and ``get_type_hints()`` in
 _inspection.py sees the real Annotated[...] type, not a string.
 """
 
-import json
 import logging
 import math
-import os
 import re
 from typing import Any, Literal
 
 from databricks.sdk.errors.base import DatabricksError
 
 from ._errors import ToolError
+from ._preview_override import _lookup_override
 from ._sql import run_sql, sql_str_literal
 
 logger = logging.getLogger(__name__)
@@ -38,17 +37,7 @@ def apply_table_override(identifier: str) -> str:
     Outside a preview the var is unset and the identifier passes through. A
     malformed map changes nothing — this never raises.
     """
-    raw = os.environ.get(UC_TABLE_OVERRIDES_ENV)
-    if not raw:
-        return identifier
-    try:
-        mapping = json.loads(raw)
-    except ValueError:
-        return identifier
-    if not isinstance(mapping, dict):
-        return identifier
-    override = mapping.get(identifier)
-    return override if isinstance(override, str) and override else identifier
+    return _lookup_override(UC_TABLE_OVERRIDES_ENV, identifier)
 
 # A plain finite decimal literal: optional sign, digits, optional fraction and
 # exponent. Deliberately excludes ``nan``/``inf`` and Python underscore/hex forms
