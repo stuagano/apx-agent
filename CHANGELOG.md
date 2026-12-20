@@ -112,6 +112,13 @@ All notable changes to apx-agent. Format loosely follows
   No behavior or public API change.
 
 
+- **One explicit-service_ws check for both session-store branches of the
+  durable agent server builder (#1621).** The identical `service_ws is None`
+  check and error copied into the `session_keys` branch and the plain
+  `session_store` branch of `compile_to_durable_agent_server`
+  (`_durable_agent.py`) now lives once in a private `_require_service_ws`
+  helper; both branches call it. No behavior or public API change.
+
 - **One reserved-state-key guard for the state proxy write and delete
   (#1619).** The identical check copied into `StateProxy.__setitem__` and
   `__delitem__` (`_state_proxy.py`) — the reserved native artifact key raises
