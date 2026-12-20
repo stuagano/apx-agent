@@ -67,6 +67,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One Lakebase row tags/metadata/embedding parser for the example and
+  memory stores (#1546).** The identical column parsing in `_row_to_example`
+  (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
+  lives once in a private `_lakebase_row.py`; both converters use it and keep
+  their old private names importable. No behavior or public API change.
+
 - **One attribute-or-dict-key lookup for the tool list and the Genie trace
   reader (#1545).** The identical `_attr` / `_field` helper copied into
   `_tools_list.py` and `genie_trace.py` now lives once in a private
