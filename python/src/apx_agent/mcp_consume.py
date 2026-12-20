@@ -32,6 +32,7 @@ from datetime import timedelta
 from typing import Any
 from urllib.parse import urlparse
 
+from ._coro_runner import run_or_offload
 from ._tool_slug import _slug as _shared_slug
 
 logger = logging.getLogger(__name__)
@@ -53,15 +54,7 @@ def _run_sync(coro: Any) -> Any:
     in a worker thread with its own loop (factories may be constructed inside
     an already-running event loop).
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-
-    import concurrent.futures
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        return ex.submit(lambda: asyncio.run(coro)).result()
+    return run_or_offload(lambda: coro)
 
 
 @asynccontextmanager

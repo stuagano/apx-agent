@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One run-or-offload coroutine runner for the MCP consumer and stateful
+  tools (#1563).** The identical run-in-a-worker-thread-when-a-loop-is-running
+  bridge copied into `_run_sync` (`mcp_consume.py`) and the async-stateful
+  `_sync_bridge` (`_state_tool.py`) now lives once in a private
+  `_coro_runner.py`; both call it and keep the same behavior (current thread
+  with no running loop, one worker thread with its own loop otherwise, and no
+  contextvars copy into the worker). No behavior or public API change.
+
 - **One Lakebase row tags/metadata/embedding parser for the example and
   memory stores (#1546).** The identical column parsing in `_row_to_example`
   (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
