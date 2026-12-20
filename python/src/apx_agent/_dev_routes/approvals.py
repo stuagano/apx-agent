@@ -87,16 +87,17 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             return JSONResponse({"error": "approval store unavailable"},
                                 status_code=503)
 
-    @router.post("/_apx/approvals/{approval_id}/approve", response_model=ApprovalActionResponse)
-    async def approve_approval_api(approval_id: str, request: Request) -> Any:
-        """Grant a pending approval — the agent's retry of the call passes."""
+    async def _decide_approval(approval_id: str, request: Request, method: str) -> Any:
+        """Shared decision path behind the approve and deny routes: resolve the
+        store, apply ``store.<method>`` with the forwarded decider identity,
+        and map the outcomes to the route responses (404s and the action body)."""
         from fastapi.responses import JSONResponse
         store = _find_approval_store(request)
         if store is None:
             return JSONResponse({"error": "no approval store configured"},
                                 status_code=404)
         try:
-            approval = store.approve(approval_id, decided_by=_decider(request))
+            approval = getattr(store, method)(approval_id, decided_by=_decider(request))
         except KeyError:
             return JSONResponse({"error": f"unknown approval {approval_id}"},
                                 status_code=404)
@@ -105,20 +106,12 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             "decided_by": approval.decided_by, "decided_at": approval.decided_at,
         }
 
+    @router.post("/_apx/approvals/{approval_id}/approve", response_model=ApprovalActionResponse)
+    async def approve_approval_api(approval_id: str, request: Request) -> Any:
+        """Grant a pending approval — the agent's retry of the call passes."""
+        return await _decide_approval(approval_id, request, "approve")
+
     @router.post("/_apx/approvals/{approval_id}/deny", response_model=ApprovalActionResponse)
     async def deny_approval_api(approval_id: str, request: Request) -> Any:
         """Refuse a pending approval — the agent's retry becomes a hard DENY."""
-        from fastapi.responses import JSONResponse
-        store = _find_approval_store(request)
-        if store is None:
-            return JSONResponse({"error": "no approval store configured"},
-                                status_code=404)
-        try:
-            approval = store.deny(approval_id, decided_by=_decider(request))
-        except KeyError:
-            return JSONResponse({"error": f"unknown approval {approval_id}"},
-                                status_code=404)
-        return {
-            "id": approval.id, "status": approval.status,
-            "decided_by": approval.decided_by, "decided_at": approval.decided_at,
-        }
+        return await _decide_approval(approval_id, request, "deny")
