@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One before_model hook check for `on_llm_start` and `on_chat_model_start`
+  (#1637).** The duplicated None check, `_run_hook` call and log-and-reraise
+  in `_callbacks.py` now live once in a private `_fire_before_model` helper;
+  both callbacks call it with their own hook argument (prompts vs messages).
+  No behavior or public API change.
+
 - **One caller-OBO-token lookup for the sync delegation path and the sub-agent
   task snapshot (#1576).** The identical `headers.token` → durable-host
   `auth_headers()` fallback written out in `_agent_tool.py` and
