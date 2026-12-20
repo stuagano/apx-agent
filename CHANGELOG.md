@@ -1574,6 +1574,16 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Added
 
+- **`apx-agent migrate export-supervisor` (#1514).** The first step of the
+  Agent Bricks migration (epic #1513): capture a Supervisor Agent — its
+  instructions, every tool with its type and verbatim spec (including volume
+  types and serving-endpoint tasks), its routing examples, and the knowledge
+  sources of any Knowledge Assistant it uses — as one normalized, versioned
+  JSON export that later `migrate` steps consume offline. The command is
+  read-only (GET calls only, proven in tests by a fake client that fails on
+  any other method). Library logic lives in the new `apx_agent.migrate`
+  package; the export format is documented in
+  `docs/design/migrate-export-format.md`.
 - **`apx-agent migrate export-ka` (#1515).** New `migrate` command group, first
   command: a read-only export of an Agent Bricks Knowledge Assistant — its
   description, instructions, examples and knowledge sources as normalized
