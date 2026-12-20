@@ -656,6 +656,15 @@ All notable changes to apx-agent. Format loosely follows
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
 
+### Removed
+
+- **Dead first-run-wizard renderer (apx-fnh0, #1700).** The unused ~505-line
+  first-run-wizard HTML page in `_ui_setup.py` is gone — `GET /_apx/wizard`
+  has redirected to `/_apx/setup` (which renders `_render_setup_ui`) since
+  the wizard was replaced, and nothing called the old renderer. The
+  `/_apx/wizard/tables` and `/_apx/wizard/generate-tools` routes stay; the
+  setup page still uses them.
+
 ### Fixed
 
 - **Async streaming through the gateway chat client works with traceparent
