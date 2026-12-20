@@ -110,6 +110,23 @@ def _tag_genie_bindings(tools: list[Any], space_ids: dict[str, str]) -> list[Any
     def _space_id(name: str) -> str | None:
         return next((sid for prefix, sid in space_ids.items() if name.startswith(prefix)), None)
 
+    @contextlib.contextmanager
+    def _tagged_binding(name: str) -> Iterator[list[Any]]:
+        """One definition of the elapsed-time and error/result tagging for a
+        Genie binding call; yields a one-slot sink the body fills with the
+        result. A raised call is tagged then re-raised unchanged."""
+        start = time.monotonic()
+        done: list[Any] = []
+        try:
+            yield done
+        except Exception as exc:
+            tag_genie_error(
+                exc, mode=MODE_BINDING, space_id=_space_id(name),
+                latency_ms=int((time.monotonic() - start) * 1000),
+            )
+            raise
+        tag_binding_result(name, done[0], latency_ms=int((time.monotonic() - start) * 1000))
+
     def wrap(tool: Any) -> Any:
         name = tool.name
         updates: dict[str, Any] = {}
@@ -117,34 +134,18 @@ def _tag_genie_bindings(tools: list[Any], space_ids: dict[str, str]) -> list[Any
             func = tool.func
 
             def tagged_func(*args: Any, **kwargs: Any) -> Any:
-                start = time.monotonic()
-                try:
-                    result = func(*args, **kwargs)
-                except Exception as exc:
-                    tag_genie_error(
-                        exc, mode=MODE_BINDING, space_id=_space_id(name),
-                        latency_ms=int((time.monotonic() - start) * 1000),
-                    )
-                    raise
-                tag_binding_result(name, result, latency_ms=int((time.monotonic() - start) * 1000))
-                return result
+                with _tagged_binding(name) as done:
+                    done.append(func(*args, **kwargs))
+                return done[0]
 
             updates["func"] = tagged_func
         if tool.coroutine is not None:
             coroutine = tool.coroutine
 
             async def tagged_coroutine(*args: Any, **kwargs: Any) -> Any:
-                start = time.monotonic()
-                try:
-                    result = await coroutine(*args, **kwargs)
-                except Exception as exc:
-                    tag_genie_error(
-                        exc, mode=MODE_BINDING, space_id=_space_id(name),
-                        latency_ms=int((time.monotonic() - start) * 1000),
-                    )
-                    raise
-                tag_binding_result(name, result, latency_ms=int((time.monotonic() - start) * 1000))
-                return result
+                with _tagged_binding(name) as done:
+                    done.append(await coroutine(*args, **kwargs))
+                return done[0]
 
             updates["coroutine"] = tagged_coroutine
         return tool.model_copy(update=updates) if updates else tool
