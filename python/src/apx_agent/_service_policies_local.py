@@ -242,21 +242,25 @@ class LocalServicePolicyAdapter:
             return None
         return decision.reason or default
 
+    def _call_deny_message(self, value: list[Any], default: str) -> str | None:
+        """First enforced deny message for a serialized on_call content check."""
+        if not self._enabled:
+            return None
+        content = json.dumps(value, default=str)
+        for attachment in self.config.attachments:
+            decision = self._evaluate(
+                attachment,
+                self._make_event(attachment, ServicePolicyPhase.ON_CALL, content=content),
+            )
+            if attachment.mode.value == "enforce":
+                message = self._deny_message(decision, default)
+                if message is not None:
+                    return message
+        return None
+
     def for_input(self) -> Callable[[list[Any]], str | None]:
         def _check(messages: list[Any]) -> str | None:
-            if not self._enabled:
-                return None
-            content = json.dumps(messages, default=str)
-            for attachment in self.config.attachments:
-                decision = self._evaluate(
-                    attachment,
-                    self._make_event(attachment, ServicePolicyPhase.ON_CALL, content=content),
-                )
-                if attachment.mode.value == "enforce":
-                    message = self._deny_message(decision, "Request blocked by Service Policy.")
-                    if message is not None:
-                        return message
-            return None
+            return self._call_deny_message(messages, "Request blocked by Service Policy.")
 
         return _check
 
@@ -299,18 +303,9 @@ class LocalServicePolicyAdapter:
 
     def for_model(self) -> Callable[[list[Any]], None]:
         def _check(prompts: list[Any]) -> None:
-            if not self._enabled:
-                return
-            content = json.dumps(prompts, default=str)
-            for attachment in self.config.attachments:
-                decision = self._evaluate(
-                    attachment,
-                    self._make_event(attachment, ServicePolicyPhase.ON_CALL, content=content),
-                )
-                if attachment.mode.value == "enforce":
-                    message = self._deny_message(decision, "Model call blocked by Service Policy.")
-                    if message is not None:
-                        raise PermissionError(message)
+            message = self._call_deny_message(prompts, "Model call blocked by Service Policy.")
+            if message is not None:
+                raise PermissionError(message)
 
         return _check
 

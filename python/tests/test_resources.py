@@ -18,6 +18,7 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import pytest
@@ -37,6 +38,10 @@ from apx_agent import (
     uc_function_tool,
 )
 from apx_agent._resources import (
+    _bounded_name,
+    _resource_digest,
+    _resource_slug,
+    _slugify,
     _sub_agent_to_endpoint,
     get_resources,
 )
@@ -360,6 +365,44 @@ def test_yml_serving_endpoint_name_bounded_for_long_identifier() -> None:
     assert len(entry["name"]) <= 30
     # Inner name still carries the full endpoint identifier.
     assert _block(entry)["name"] == long_id
+
+
+# ---------------------------------------------------------------------------
+# shared slug + digest construction (_resource_slug / _resource_digest)
+# ---------------------------------------------------------------------------
+
+
+def test_resource_slug_drops_uc_prefix() -> None:
+    assert _resource_slug("main.tools.classify_intent") == "classify_intent"
+    assert _slugify("main.tools.classify_intent", "uc_function") == (
+        f"classify_intent-function-{_resource_digest('uc_function', 'main.tools.classify_intent')}"
+    )
+
+
+def test_resource_slug_replaces_and_drops_characters() -> None:
+    # "./: " become hyphens; anything else outside _YML_NAME_SAFE is dropped.
+    assert _resource_slug("a b:c") == "a-b-c"
+    assert _resource_slug("ab!@#$%^&*()cd") == "abcd"
+    assert _bounded_name("a b:c", "sql_warehouse").endswith(_resource_digest("sql_warehouse", "a b:c"))
+
+
+def test_resource_slug_collapses_repeated_separators() -> None:
+    assert _resource_slug("a  -- b") == "a-b"
+    # Edge separators are stripped; a run of underscores mid-slug stays.
+    assert _resource_slug("--weird__name--") == "weird__name"
+
+
+def test_resource_slug_empty_falls_back_to_resource() -> None:
+    assert _resource_slug("!!!") == ""
+    assert _slugify("!!!", "job") == f"resource-job-{_resource_digest('job', '!!!')}"
+    assert _bounded_name("!!!", "job") == f"resource-{_resource_digest('job', '!!!')}"
+
+
+def test_resource_digest_uses_original_identifier() -> None:
+    assert _resource_digest("job", "my job!") == hashlib.sha256(b"job:my job!").hexdigest()[:8]
+    # Same slug, different original identifiers → different digest.
+    assert _resource_slug("a.b") == _resource_slug("a.b!") == "b"
+    assert _resource_digest("job", "a.b") != _resource_digest("job", "a.b!")
 
 
 def test_yml_uc_function_shape() -> None:

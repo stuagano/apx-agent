@@ -26,6 +26,7 @@ import subprocess
 import sys
 import textwrap
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1504,6 +1505,40 @@ def test_session_store_grant_passes_write_and_principal_type() -> None:
     client = FakeClient()
     _ensure_session_store(client, "proof-sessions", "app-sp")
     assert client.grants == [("proof-sessions", "app-sp", "WRITE", "SERVICE_PRINCIPAL")]
+
+
+@pytest.mark.parametrize("principal", [None, ""])
+def test_store_grant_helpers_refuse_missing_principal(principal: str | None) -> None:
+    """#1625: the shared missing-principal check raises before any store call."""
+    from apx_agent._app_space import _ensure_session_store, _grant_memory_store
+
+    class RecordingClient:
+        """Records every attribute call so the test can assert none happened."""
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def __getattr__(self, attr: str) -> Callable[..., None]:
+            def record(*args: str, **kwargs: str) -> None:
+                self.calls.append(attr)
+
+            return record
+
+    client = RecordingClient()
+    with pytest.raises(
+        click.ClickException,
+        match="Cannot grant session store 'proof-sessions': the app has no service principal.",
+    ):
+        _ensure_session_store(client, "proof-sessions", principal)
+    assert client.calls == []
+
+    workspace_client = RecordingClient()
+    with pytest.raises(
+        click.ClickException,
+        match="Cannot grant memory store 'proof-memories': the app has no service principal.",
+    ):
+        _grant_memory_store(workspace_client, "proof-memories", principal)
+    assert workspace_client.calls == []
 
 
 def test_app_space_source_rejects_local_store_override(tmp_path: Path) -> None:

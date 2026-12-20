@@ -6,7 +6,7 @@ from typing import Any
 
 # The .env helpers live beside _find_deploy_root in _ui_edit, which
 # _find_env_path walks up from; re-exported here for _dev and _ui_probe.
-from ._ui_edit import _find_env_path, _read_env_file, _write_env_file
+from ._ui_edit import _ESC_HTML_JS, _find_env_path, _read_env_file, _write_env_file
 from ._ui_nav import _apx_nav_css, _apx_nav_html, _deploy_overlay_html
 from ._ui_theme import apx_theme_style
 
@@ -343,11 +343,7 @@ const CUR_SCHEMA  = {_json.dumps(cur_schema)};
 const CUR_WH      = {_json.dumps(cur_wh)};
 
 // Escape for HTML text + double-quoted attribute contexts (escapes " too).
-function escHtml(s) {{
-  return String(s == null ? '' : s)
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-}}
+{_ESC_HTML_JS}
 
 async function loadCatalogs() {{
   const r = await fetch('/_apx/setup/catalogs');

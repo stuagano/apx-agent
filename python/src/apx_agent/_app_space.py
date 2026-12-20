@@ -271,12 +271,18 @@ def runtime_store_env(
     }
 
 
+def _require_grant_principal(store_kind: str, name: str, principal: str | None) -> str:
+    """Refuse to grant a store when the app has no service principal to grant to."""
+    if not principal:
+        raise click.ClickException(f"Cannot grant {store_kind} {name!r}: the app has no service principal.")
+    return principal
+
+
 def _ensure_session_store(client: Any, name: str, principal: str | None) -> None:
     """Create only on 404, never on permission errors; then grant the app principal WRITE."""
     from ._memory_managed import _is_not_found
 
-    if not principal:
-        raise click.ClickException(f"Cannot grant session store {name!r}: the app has no service principal.")
+    principal = _require_grant_principal("session store", name, principal)
     try:
         try:
             client.get_session_store(name)
@@ -303,8 +309,7 @@ def _grant_memory_store(workspace_client: Any, name: str, principal: str | None)
     """
     from ._memory_managed import provision_managed_memory
 
-    if not principal:
-        raise click.ClickException(f"Cannot grant memory store {name!r}: the app has no service principal.")
+    principal = _require_grant_principal("memory store", name, principal)
     try:
         provision_managed_memory(workspace_client, name, grant_service_principals=[principal])
     except Exception as exc:
