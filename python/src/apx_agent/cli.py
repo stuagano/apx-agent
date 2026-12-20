@@ -19633,6 +19633,56 @@ def migrate_ka_to_genie(ka_ref: str | None, supervisor_ref: str | None, tool_id:
         click.echo("dry run: nothing was created; pass --create to create the Genie Agent", err=True)
 
 
+@migrate.command("plan")
+@click.argument("export", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--warehouse", default=None,
+              help="SQL warehouse id for the Genie Agent generated over Knowledge Assistant files sources.")
+@click.option("--output-dir", type=click.Path(file_okay=False, path_type=Path), default=None,
+              help="Directory for mapping.json, mapping.md and instructions.md (default: the current directory).")
+def migrate_plan(export: Path, warehouse: str | None, output_dir: Path | None) -> None:
+    """Plan the tool mapping from a saved migrate export (offline) (#1516).
+
+    Reads the normalized JSON written by `migrate export-supervisor` or
+    `migrate export-ka` and maps every source tool to an apx-agent or Agent
+    Bricks binding, rewriting the instructions to the new tool ids and
+    emitting the generated Knowledge Assistant document tools with their
+    grounding rules. Writes mapping.json, mapping.md and instructions.md.
+    Makes no API calls. Exits 2 with a blocker list when any tool type needs
+    a human decision (external MCP connections, apps, tables, dashboards).
+    """
+    from .migrate.plan import PLAN_FORMAT_VERSION, plan_migrate, render_mapping_md
+
+    try:
+        parsed = json.loads(export.read_text())
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(f"cannot read {export}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise click.ClickException(f"{export} is not a `migrate export` JSON object")
+    try:
+        plan = plan_migrate(parsed, warehouse_id=warehouse)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    out_dir = output_dir if output_dir is not None else Path.cwd()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = {
+        "mapping.json": json.dumps(plan, indent=2, sort_keys=True) + "\n",
+        "mapping.md": render_mapping_md(plan),
+        "instructions.md": plan["agent"]["instructions"],
+    }
+    for name, content in written.items():
+        (out_dir / name).write_text(content, encoding="utf-8")
+    click.echo(
+        f"wrote {out_dir}/mapping.json, mapping.md, instructions.md: "
+        f"{len(plan['tools'])} tool(s) mapped, plan format {PLAN_FORMAT_VERSION}"
+    )
+    if plan["blockers"]:
+        click.echo(f"\n{len(plan['blockers'])} blocker(s) need a human decision:", err=True)
+        for blocker in plan["blockers"]:
+            click.echo(f"  - `{blocker['source_tool_id']}` ({blocker['source_tool_type']}): "
+                       f"{blocker['reason']}", err=True)
+        sys.exit(2)
+
+
 @migrate.command("preflight")
 @click.argument("supervisor")
 @click.option("--model", default="databricks-claude-sonnet-4-6", show_default=True,
