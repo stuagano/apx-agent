@@ -8,6 +8,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Event dispatcher adapter extensions (#1571).** Conditions take a dotted
+  `field` path into nested payloads and the comparators `eq`, `ne`, `gt`,
+  `gte`, `lt`, `lte`, `in`, `exists` and `truthy` (the existing `equals`,
+  `is_true`, `greater_than` stay as aliases, one comparator per condition);
+  `EventDispatcher` accepts a pluggable `dedupe_store=` (`has`/`add`) so
+  fingerprints persist across restarts, `scope_field=` to take the dedupe
+  scope from an event/request-context field, and `fingerprint_excludes=` to
+  keep named payload keys out of the fingerprint. Subscriptions may rename
+  their skip event per subscriber (`skipped_event_type`, e.g.
+  `<subscriber>.skipped`), and the registry's top-level `subscriptions` list
+  declares specs that name their subscriber — dispatched like per-leaf ones.
+  All defaults unchanged.
+
 - **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
   migration-parity mode compares a source Supervisor Agent with the migrated
   apx-agent app or local dev server (`--current-url`, or `--current-callable`
