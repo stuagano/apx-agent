@@ -20,7 +20,7 @@ pytest.importorskip("langgraph")
 pytest.importorskip("langchain_core")
 
 from apx_agent import Agent, Dependencies, SequentialAgent  # noqa: E402
-from apx_agent import _compile  # noqa: E402
+from apx_agent import _app_state, _compile, _session_state  # noqa: E402
 from apx_agent._app_state import (  # noqa: E402
     check_app_constants,
     graph_input_with_app_state,
@@ -32,6 +32,11 @@ from apx_agent._models import AgentConfig  # noqa: E402
 from apx_agent._project_gen import render_agent_py  # noqa: E402
 from apx_agent._settings import resolve_settings  # noqa: E402
 from apx_agent._state_proxy import StateProxy  # noqa: E402
+
+
+def test_app_prefix_is_shared_with_session_state() -> None:
+    """The ``app:`` prefix is defined once, in ``_session_state`` (#1555)."""
+    assert _app_state._APP_PREFIX is _session_state._APP_PREFIX
 
 
 class RecordingModel(BaseChatModel):

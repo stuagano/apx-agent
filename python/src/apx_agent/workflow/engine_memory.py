@@ -19,9 +19,9 @@ from .engine import (
     RunSnapshot,
     RunStatus,
     RunSummary,
-    StepFailedError,
     StepRecord,
     WorkflowEngine,
+    _replay_cached_step,
 )
 
 T = TypeVar("T")
@@ -83,9 +83,7 @@ class InMemoryEngine(WorkflowEngine):
 
         cached = run.steps.get(step_key)
         if cached is not None:
-            if cached.status == "completed":
-                return copy.deepcopy(cached.output)  # type: ignore[return-value]
-            raise StepFailedError(step_key, cached.error or "step failed")
+            return _replay_cached_step(step_key, cached)
 
         start = time.monotonic()
         try:
