@@ -67,6 +67,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One OKF bundle folder-and-index setup for the OKF and industry-model
+  writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
+  (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —
+  creating `datasets/` and `tables/` and writing `tables/index.md` and the
+  bundle `index.md` — now lives once in a private `_init_okf_bundle` helper in
+  `_okf.py`; both writers call it. No behavior or public API change.
+
 - **One attribute-or-dict-key lookup for the tool list and the Genie trace
   reader (#1545).** The identical `_attr` / `_field` helper copied into
   `_tools_list.py` and `genie_trace.py` now lives once in a private
