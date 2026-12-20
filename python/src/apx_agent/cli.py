@@ -13329,12 +13329,18 @@ def _echo_compare_report(report: "_handoff_compare.CompareReport") -> None:
 @click.option("--default-scorers/--no-default-scorers", default=True,
               help="Include the default judge scorers (default on).")
 @click.option("--max-turns", type=int, default=None, help="Score at most this many dataset records.")
+@click.option("--parity", is_flag=True,
+              help="Migration parity (#1520): compare the source supervisor with the migrated app "
+                   "or dev server (--current-url/--current-callable) on the dataset's "
+                   "deterministic expectations (route, turns, forbidden, expected_tools) — "
+                   "per-route pass rate and latency, regressed/fixed/both-fail counts and a "
+                   "per-case diff. Scorer bundles and --experiment are not used.")
 @click.option("--format", "fmt", type=click.Choice(["table", "json"]), default="table", show_default=True)
 def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: str | None,
                         current_callable: str | None, token: str | None, profile: str | None,
                         experiment: str | None, judge_model: str | None,
                         genie_scorers: bool, default_scorers: bool, max_turns: int | None,
-                        fmt: str) -> None:
+                        parity: bool, fmt: str) -> None:
     """Score DATASET against the current agent and a supervisor, side by side.
 
     DATASET is a local eval file or a catalog.schema.table Unity Catalog eval
@@ -13382,6 +13388,24 @@ def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: st
     case_count = len(data) if isinstance(data, list) else 0
 
     ws = _require_sdk(profile)
+    if parity:
+        from .migrate.parity import echo_parity_report, run_parity_compare
+
+        try:
+            report = run_parity_compare(
+                ws, data, supervisor_id=supervisor_id, dataset=dataset,
+                current_url=current_url, current_callable=current_callable,
+                token=token, profile=profile,
+            )
+        except _handoff_compare.HandoffCompareError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except RuntimeError as exc:  # token resolution failure
+            raise click.ClickException(str(exc)) from exc
+        if fmt == "json":
+            click.echo(json.dumps(asdict(report), indent=2, allow_nan=False))
+        else:
+            echo_parity_report(report)
+        return
     try:
         invocation = _handoff_compare.resolve_supervisor_invocation(ws, supervisor_id)
         if current_url is not None:
@@ -19683,6 +19707,83 @@ def migrate_plan(export: Path, warehouse: str | None, output_dir: Path | None) -
         sys.exit(2)
 
 
+@migrate.command("apply")
+@click.argument("mapping", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--project", type=click.Path(file_okay=False, path_type=Path), default=None,
+              help="Target apx-agent project directory (default: the current directory).")
+def migrate_apply(mapping: Path, project: Path | None) -> None:
+    """Apply a reviewed migrate plan to an apx-agent project (#1518).
+
+    Reads mapping.json (written by `migrate plan`, plan format 1) and writes
+    it into an existing apx scaffold: the rewritten instructions, the
+    generated Knowledge Assistant document tools and the turn limit go into
+    agent.py, the platform bindings into agent.toml [[tools]], and the
+    generated Genie Agent into genie-spaces/<name>.json, ready for
+    `apx-agent genie-space push`. Refuses a plan with unresolved blockers.
+    Idempotent: a rerun with the same plan changes nothing, and TOML
+    formatting outside the values being set is preserved. Offline: apply
+    makes no API calls and writes only the target project.
+    """
+    from .migrate.apply import apply_plan
+
+    try:
+        parsed = json.loads(mapping.read_text())
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(f"cannot read {mapping}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise click.ClickException(f"{mapping} is not a `migrate plan` mapping.json object")
+    target = project if project is not None else Path.cwd()
+    try:
+        outcome = apply_plan(parsed, target)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    for change in outcome.changes:
+        click.echo(f"applied: {change}")
+    for note in outcome.pending:
+        click.echo(f"pending: {note}")
+    if not outcome.changes and not outcome.pending:
+        click.echo(f"{target}: already matches the plan; nothing to do")
+    elif outcome.pending:
+        click.echo(
+            f"\n{len(outcome.pending)} pending step(s) above; resolve them and rerun "
+            "`migrate apply`. Verify with `apx-agent doctor` in the project.",
+            err=True,
+        )
+
+
+@migrate.command("check")
+@click.argument("project", type=click.Path(file_okay=False, path_type=Path), default=Path("."), required=False)
+@click.option("--plan", "plan_path", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="The plan to check against (default: <project>/mapping.json).")
+@click.option("--parity", "parity_path", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Optional parity results JSON from the comparison step.")
+def migrate_check(project: Path, plan_path: Path | None, parity_path: Path | None) -> None:
+    """Run static acceptance checks on a migrated project (offline) (#1519).
+
+    Reads the plan (mapping.json from `migrate plan`) and the project's
+    agent.toml, agent.py and pyproject.toml: every planned tool is bound, the
+    instructions use the new tool ids (not the old source names), the user API
+    scopes are declared and the runtime version pin is present. Unmapped tools
+    fail unless they were explicitly accepted in
+    <project>/migrate-accepted.json. Reads only — the project is never
+    modified and no API calls are made. Exits 1 on failure; items that need a
+    human look are WARN.
+    """
+    from ._doctor import Status
+    from .migrate.check import check_migrated_project
+
+    findings = check_migrated_project(project.resolve(), plan_path, parity_path=parity_path)
+    for check in findings:
+        click.echo(f"{check.status.value:<5}{check.name}: {check.detail}")
+        if check.fix:
+            click.echo(f"      fix: {check.fix}")
+    counts = {status: sum(1 for c in findings if c.status is status)
+              for status in (Status.OK, Status.WARN, Status.FAIL)}
+    click.echo(f"\nmigrate check: {counts[Status.OK]} ok, {counts[Status.WARN]} warn, {counts[Status.FAIL]} fail")
+    if counts[Status.FAIL]:
+        sys.exit(1)
+
+
 @migrate.command("preflight")
 @click.argument("supervisor")
 @click.option("--model", default="databricks-claude-sonnet-4-6", show_default=True,
@@ -19711,6 +19812,40 @@ def migrate_preflight(supervisor: str, model: str, output: Path | None) -> None:
     if not report.ok:
         sys.exit(1)
     click.echo(f"\nwrote {report.prompt_path}")
+
+
+@migrate.command("parity")
+@click.argument("dataset", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--supervisor", "supervisor_id", required=True,
+              help="Source Supervisor Agent ID to compare against (read-only).")
+@click.option("--current-url", required=True,
+              help="Migrated apx-agent app or local dev server base URL (its /invocations endpoint).")
+@click.option("--token", default=None, help="Databricks bearer token for --current-url.")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace client.")
+def migrate_parity(dataset: Path, supervisor_id: str, current_url: str,
+                   token: str | None, profile: str | None) -> None:
+    """Compare a source Supervisor Agent with the migrated agent (read-only) (#1520).
+
+    Alias of `handoff compare --parity`: sends each case's turns to both
+    targets and reports per-route pass rate and latency, the regressed /
+    fixed / both-fail counts and a per-case diff. Only the supervisor's
+    serving endpoint is invoked; nothing on the source is modified.
+    """
+    from . import _handoff_compare
+    from ._eval_datasets import eval_rows_from_file
+    from .migrate.parity import echo_parity_report, run_parity_compare
+
+    ws = _require_sdk(profile)
+    try:
+        report = run_parity_compare(
+            ws, eval_rows_from_file(dataset), supervisor_id=supervisor_id,
+            dataset=str(dataset), current_url=current_url, token=token,
+        )
+    except _handoff_compare.HandoffCompareError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except RuntimeError as exc:  # token resolution failure
+        raise click.ClickException(str(exc)) from exc
+    echo_parity_report(report)
 
 
 # Names the navigation tests import. ``main`` is the real Click root.

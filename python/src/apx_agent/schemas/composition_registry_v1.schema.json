@@ -187,7 +187,7 @@
     },
     "RegistryEntry": {
       "additionalProperties": false,
-      "description": "One registry entry: an agent leaf, a sequence, or a handoff.\n\nA leaf declares ``prompt`` or ``prompt_file`` (never both) plus optional\n``description``, ``tools``, ``input``/``input_key`` and\n``output``/``output_key``. A composition declares exactly one of\n``sequence`` or ``handoff`` and no leaf fields; a sequence step is an\nentry id, or an object carrying that step's contract overrides.",
+      "description": "One registry entry: an agent leaf, a sequence, or a handoff.\n\nA leaf declares ``prompt`` or ``prompt_file`` (never both) plus optional\n``description``, ``tools``, ``input``/``input_key``,\n``output``/``output_key`` and ``subscriptions``. A composition declares\nexactly one of ``sequence`` or ``handoff`` and no leaf fields; a sequence\nstep is an entry id, or an object carrying that step's contract overrides.",
       "properties": {
         "description": {
           "anyOf": [
@@ -307,6 +307,21 @@
           "default": null,
           "title": "Sequence"
         },
+        "subscriptions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SubscriptionSpec"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subscriptions"
+        },
         "tools": {
           "items": {
             "type": "string"
@@ -378,6 +393,111 @@
         "id"
       ],
       "title": "SequenceStep",
+      "type": "object"
+    },
+    "SubscriptionCondition": {
+      "additionalProperties": false,
+      "description": "One declarative payload condition: a top-level payload ``field`` and\nexactly one comparator.\n\n``equals`` matches the value (booleans only ever equal booleans),\n``is_true`` matches the boolean exactly, ``greater_than`` matches a\nnumber. Declaring none or more than one comparator is an error naming the\nfield; a missing payload field simply never matches.",
+      "properties": {
+        "equals": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Equals"
+        },
+        "field": {
+          "minLength": 1,
+          "title": "Field",
+          "type": "string"
+        },
+        "greater_than": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Greater Than"
+        },
+        "is_true": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Is True"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "SubscriptionCondition",
+      "type": "object"
+    },
+    "SubscriptionSpec": {
+      "additionalProperties": false,
+      "description": "One event subscription: which events a leaf agent subscribes to, and\nthe declarative payload conditions that narrow the match (#1541).\n\n``event_type`` matches the event's ``type`` and ``source_agent`` its\n``agent``; an omitted field matches any value, so at least one must be\ndeclared. All listed ``conditions`` must hold; a missing payload field\nnever matches. The registry holds data only \u2014 no expressions, imports or\ncode.",
+      "properties": {
+        "conditions": {
+          "items": {
+            "$ref": "#/$defs/SubscriptionCondition"
+          },
+          "title": "Conditions",
+          "type": "array"
+        },
+        "event_type": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Type"
+        },
+        "source_agent": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Agent"
+        }
+      },
+      "title": "SubscriptionSpec",
       "type": "object"
     },
     "ToolSpec": {
