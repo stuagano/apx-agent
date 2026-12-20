@@ -29,8 +29,9 @@ so the dataclass-shape is at one place and easy to update.
 from __future__ import annotations
 
 import logging
-import re
 from typing import TYPE_CHECKING, Any
+
+from ._tool_slug import _slug as _shared_slug
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
@@ -66,8 +67,7 @@ def _ensure_ws(ws: "WorkspaceClient | None") -> "WorkspaceClient":
 
 def _slug(text: str) -> str:
     """Normalise a string into a safe tool_id (letters / digits / underscores)."""
-    cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", text).strip("_").lower()
-    return cleaned or "tool"
+    return _shared_slug(text, "tool")
 
 
 # ---------------------------------------------------------------------------
