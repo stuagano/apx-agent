@@ -110,6 +110,13 @@ All notable changes to apx-agent. Format loosely follows
   helper; both call sites call it with their options class. No behavior or
   public API change.
 
+- **One bundle-deploy failure check for Apps hot-swap and canary promote
+  (#1583).** The identical `returncode` check and `RuntimeError` copied into
+  `hot_swap_apps` (`_hot_swap_apps.py`) and `promote_canary_app`
+  (`_canary_apps.py`) now lives once in a private `_raise_if_deploy_failed`
+  helper in `_canary_apps.py`; each caller keeps its own command description
+  (hot-swap's includes the `--var` override). No behavior or public API change.
+
 - **One HTML-escape `esc` helper for the Hub and Probe dev UI pages (#1581).**
   The identical `const esc = (s) => String(...)` arrow function copied into the
   Hub (`_ui_hub.py`) and Probe (`_ui_probe.py`) page scripts now lives once as
