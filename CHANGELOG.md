@@ -8,6 +8,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Offline migration planning (`apx-agent migrate plan`, #1516).** The new
+  command reads a saved `migrate export-supervisor` or `migrate export-ka`
+  JSON file and maps every source tool to an apx-agent or Agent Bricks
+  binding — Genie spaces, Knowledge Assistant document tools (generated with
+  `plan_document_tools`, with their grounding rules, #1517), volumes, UC
+  functions, governed MCP services, web search, serving endpoints, nested
+  legacy agents — rewriting the instructions to the new tool ids. It writes
+  `mapping.json`, a readable `mapping.md` and `instructions.md`, and exits 2
+  with a blocker list naming each tool that needs a human decision (external
+  MCP connections, apps, tables, dashboards). Planning is offline: no API
+  calls, safe to rerun anywhere. The plan format is versioned and documented
+  in `docs/design/migrate-plan-format.md`.
+
 - **Read-only migration preflight (`apx-agent migrate preflight`, #1522).**
   Before exporting a deprecated Supervisor Agent, the new command checks
   auth, access to the supervisor and each of its tools, and the Apps, SQL
