@@ -65,3 +65,18 @@ publish_genie_space_to_supervisor(
     tool_id="genie_sales",  # stable slug — re-runs stay idempotent
 )
 ```
+
+## Migrate a Supervisor Agent to apx-agent
+
+The other direction — moving a deprecated Agent Bricks Supervisor Agent into
+an apx-agent project — starts with a read-only readiness check:
+
+```bash
+apx-agent migrate preflight <supervisor-id>
+```
+
+It checks auth, access to the supervisor and each of its tools, and the Apps,
+SQL warehouse and model-service prerequisites, printing a status and a fix for
+each check. Only when every check passes does it write a filled-in
+coding-agent prompt for the rest of the migration. The preflight only ever
+reads, so pointing it at a production supervisor is safe.

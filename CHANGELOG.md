@@ -6,6 +6,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **Read-only migration preflight (`apx-agent migrate preflight`, #1522).**
+  Before exporting a deprecated Supervisor Agent, the new command checks
+  auth, access to the supervisor and each of its tools, and the Apps, SQL
+  warehouse and model-service prerequisites, printing a status and a fix for
+  each check. Only when every check passes does it write a filled-in
+  coding-agent prompt for the rest of the migration. Every probe is a read,
+  so checking a production supervisor never modifies it.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that
@@ -1570,6 +1580,16 @@ handoff graph) describes the current graph and how wrappers should adapt.
   same generation is a library function,
   `apx_agent.migrate.plan_document_tools(export, warehouse_id=...)`, ready
   for `migrate plan` (#1516) to emit.
+- **`apx-agent migrate export-supervisor` (#1514).** The first step of the
+  Agent Bricks migration (epic #1513): capture a Supervisor Agent — its
+  instructions, every tool with its type and verbatim spec (including volume
+  types and serving-endpoint tasks), its routing examples, and the knowledge
+  sources of any Knowledge Assistant it uses — as one normalized, versioned
+  JSON export that later `migrate` steps consume offline. The command is
+  read-only (GET calls only, proven in tests by a fake client that fails on
+  any other method). Library logic lives in the new `apx_agent.migrate`
+  package; the export format is documented in
+  `docs/design/migrate-export-format.md`.
 - **`apx-agent migrate export-ka` (#1515).** New `migrate` command group, first
   command: a read-only export of an Agent Bricks Knowledge Assistant — its
   description, instructions, examples and knowledge sources as normalized
