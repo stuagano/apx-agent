@@ -102,6 +102,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One request-header reading for the two request tenant resolvers
+  (#1587).** The identical header reading copied into
+  `resolve_request_tenant_id` and `resolve_optional_request_tenant_id`
+  (`_tenant_sql.py`) — coercing the request headers, reading the upstream
+  caller from `X-Forwarded-User` / `X-Forwarded-Email`, and the tenant from
+  `cfg.tenant_header` — now lives once in a private `_resolve_request_tenant`
+  helper that receives the strict or optional resolver as an argument. No
+  behavior or public API change.
+
+
 - **One dict-or-instance options coercion for recall and find-similar prompt
   assembly (#1585).** The identical coercion copied into
   `_coerce_recall_options` and `_coerce_find_options` (`_prompt_assembly.py`)
