@@ -215,31 +215,11 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             def _fetch_schemas() -> dict[str, list[str]]:
                 ws_client = request.app.state.workspace_client
                 def _do(wh_id: str) -> dict[str, list[str]]:
-                    from databricks.sdk.service.sql import StatementParameterListItem
+                    from apx_agent._schema import _query_information_schema_columns
 
-                    resp = ws_client.statement_execution.execute_statement(
-                        warehouse_id=wh_id,
-                        statement=(
-                            "SELECT table_name, column_name, data_type "
-                            "FROM information_schema.columns "
-                            "WHERE table_schema = :schema "
-                            "ORDER BY table_name, ordinal_position"
-                        ),
-                        parameters=[
-                            StatementParameterListItem(name="schema", value=uc_schema, type="STRING")
-                        ],
-                        catalog=uc_catalog,
-                        schema=uc_schema,
+                    return _query_information_schema_columns(
+                        ws_client, wh_id, uc_catalog, uc_schema
                     )
-                    if not resp.result or not resp.result.data_array:
-                        return {}
-                    col_names = [c.name for c in resp.manifest.schema.columns]
-                    result: dict[str, list[str]] = {}
-                    for row in resp.result.data_array:
-                        r = dict(zip(col_names, row))
-                        t = r["table_name"]
-                        result.setdefault(t, []).append(f"{r['column_name']}({r['data_type']})")
-                    return result
                 try:
                     return _do(uc_warehouse)
                 except Exception:

@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `information_schema.columns` query for schema introspection and the
+  dev UI tools route (#1556).** The identical statement execution and
+  `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
+  (`_schema.py`) and the tools route's `_fetch_schemas` (`_dev_routes/tools.py`)
+  now lives once in a private `_query_information_schema_columns` helper; each
+  caller keeps its own error handling (swallow vs retry on other warehouses).
+  No behavior or public API change.
+
 - **One OKF bundle folder-and-index setup for the OKF and industry-model
   writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
   (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —
