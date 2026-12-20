@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One per-request executor setup for the compile run and stream entry
+  points (#1604).** The identical setup copied into `run_via_compile` and
+  `stream_via_compile` (`_compile_run.py`) — resolving the model, the OBO
+  user client and the service client, then building the `LangGraphExecutor`
+  — now lives once in a private `_request_executor` helper; both entry points
+  call it and keep their own event loops. No behavior or public API change.
+
 - **One cancellation-token lifecycle for the sync and async `cancellable`
   wrappers (#1603).** The identical setup and cleanup copied into `_wrapper`
   and `_async_wrapper` (`_cancellation.py`) — creating the `CancelToken`,
