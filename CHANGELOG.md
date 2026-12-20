@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One chat-completion reply-text reader for the dev UI setup route and
+  grounding (#1548).** The identical first-choice message extraction and
+  code-fence stripping written out in the setup route and
+  `generate_column_descriptions` now lives once in a private `_model_reply.py`
+  helper; both call sites use it. No behavior or public API change.
+
 - **One trace-search-result normalization for chain eval and trace export
   (#1547).** The identical DataFrame-or-list normalization copied into
   `_collect_chain_cases` and `export_traces` now lives once in a private
