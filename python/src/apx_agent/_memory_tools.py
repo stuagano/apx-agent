@@ -168,6 +168,62 @@ def make_memory_tools(
             return f"Forgot memory {id}."
         return f"No memory with id {id}."
 
+    def _recall_shared(
+        principal: Callable[[], str | None],
+        query: str,
+        k: int,
+        namespace: str | None,
+        tags: list[str] | None,
+    ) -> str:
+        """Resolve *principal*, query the store, and format the results.
+
+        One body for both tool versions (dep-injected and resolver). The
+        ``principal`` provider is a zero-arg callable so it runs only here —
+        after any validation, before the store call.
+        """
+        principal_id = principal()
+        if not principal_id:
+            return NO_PRINCIPAL
+        results = store.recall(
+            RecallOptions(
+                principal_id=principal_id,
+                query=query,
+                k=k,
+                namespace=namespace if namespace is not None else namespace_default,
+                tags=tuple(tags) if tags is not None else None,
+            )
+        )
+        return _format_recall_results(results)
+
+    def _remember_shared(
+        principal: Callable[[], str | None],
+        content: str,
+        namespace: str | None,
+        tags: list[str] | None,
+        importance: float,
+    ) -> str:
+        """Validate ``importance``, resolve *principal*, persist, confirm.
+
+        One body for both tool versions. The range check comes first so a
+        bad ``importance`` raises before any principal resolution side
+        effect, matching the original per-tool order.
+        """
+        if not (0.0 <= importance <= 1.0):
+            raise ValueError(f"importance must be in [0, 1]; got {importance}")
+        principal_id = principal()
+        if not principal_id:
+            return NO_PRINCIPAL
+        memory = store.add(
+            {
+                "principal_id": principal_id,
+                "content": content,
+                "namespace": namespace if namespace is not None else namespace_default,
+                "tags": tuple(tags) if tags is not None else (),
+                "importance": importance,
+            }
+        )
+        return f"Saved memory {memory.id}."
+
     tools: list[Any] = []
 
     # The dep / resolver branches below use distinct inner function names
@@ -192,22 +248,15 @@ def make_memory_tools(
                     list. Each line is ``"- [score=X.XX] {content}"``.
                     Returns ``"No memories found."`` when nothing matches.
                     """
-                    # Per-request OBO principal wins; fall back to the configured
-                    # default (e.g. the local CLI-profile identity) so memory
-                    # works when no OBO header is present (local apx-agent run).
-                    principal = principal or default_principal_id
-                    if not principal:
-                        return NO_PRINCIPAL
-                    results = store.recall(
-                        RecallOptions(
-                            principal_id=principal,
-                            query=query,
-                            k=k,
-                            namespace=namespace if namespace is not None else namespace_default,
-                            tags=tuple(tags) if tags is not None else None,
-                        )
+                    # Per-request OBO principal wins; the configured default
+                    # covers a local run with no OBO header.
+                    return _recall_shared(
+                        lambda: principal or default_principal_id,
+                        query,
+                        k,
+                        namespace,
+                        tags,
                     )
-                    return _format_recall_results(results)
 
                 tools.append(_recall_dep)
 
@@ -226,21 +275,15 @@ def make_memory_tools(
                     list. Each line is ``"- [score=X.XX] {content}"``.
                     Returns ``"No memories found."`` when nothing matches.
                     """
-                    principal_id = _resolve_scoped_id(
-                        principal_id_resolver, default_principal_id
+                    return _recall_shared(
+                        lambda: _resolve_scoped_id(
+                            principal_id_resolver, default_principal_id
+                        ),
+                        query,
+                        k,
+                        namespace,
+                        tags,
                     )
-                    if not principal_id:
-                        return NO_PRINCIPAL
-                    results = store.recall(
-                        RecallOptions(
-                            principal_id=principal_id,
-                            query=query,
-                            k=k,
-                            namespace=namespace if namespace is not None else namespace_default,
-                            tags=tuple(tags) if tags is not None else None,
-                        )
-                    )
-                    return _format_recall_results(results)
 
                 tools.append(_recall_resolver)
 
@@ -262,26 +305,15 @@ def make_memory_tools(
                     returns the new memory id. ``importance`` is a 0..1
                     hint used by the store for ranking and pruning.
                     """
-                    if not (0.0 <= importance <= 1.0):
-                        raise ValueError(
-                            f"importance must be in [0, 1]; got {importance}"
-                        )
-                    # Per-request OBO principal wins; fall back to the configured
-                    # default (e.g. the local CLI-profile identity) so memory
-                    # works when no OBO header is present (local apx-agent run).
-                    principal = principal or default_principal_id
-                    if not principal:
-                        return NO_PRINCIPAL
-                    memory = store.add(
-                        {
-                            "principal_id": principal,
-                            "content": content,
-                            "namespace": namespace if namespace is not None else namespace_default,
-                            "tags": tuple(tags) if tags is not None else (),
-                            "importance": importance,
-                        }
+                    # Per-request OBO principal wins; the configured default
+                    # covers a local run with no OBO header.
+                    return _remember_shared(
+                        lambda: principal or default_principal_id,
+                        content,
+                        namespace,
+                        tags,
+                        importance,
                     )
-                    return f"Saved memory {memory.id}."
 
                 tools.append(_remember_dep)
 
@@ -300,25 +332,15 @@ def make_memory_tools(
                     returns the new memory id. ``importance`` is a 0..1
                     hint used by the store for ranking and pruning.
                     """
-                    if not (0.0 <= importance <= 1.0):
-                        raise ValueError(
-                            f"importance must be in [0, 1]; got {importance}"
-                        )
-                    principal_id = _resolve_scoped_id(
-                        principal_id_resolver, default_principal_id
+                    return _remember_shared(
+                        lambda: _resolve_scoped_id(
+                            principal_id_resolver, default_principal_id
+                        ),
+                        content,
+                        namespace,
+                        tags,
+                        importance,
                     )
-                    if not principal_id:
-                        return NO_PRINCIPAL
-                    memory = store.add(
-                        {
-                            "principal_id": principal_id,
-                            "content": content,
-                            "namespace": namespace if namespace is not None else namespace_default,
-                            "tags": tuple(tags) if tags is not None else (),
-                            "importance": importance,
-                        }
-                    )
-                    return f"Saved memory {memory.id}."
 
                 tools.append(_remember_resolver)
 

@@ -453,6 +453,429 @@ def merge_close_force(cwd: Path, bead_id: str) -> bool:
     return only_intake_hold_blockers(row["dependencies"])
 
 
+# ---------------------------------------------------------------------------
+# Close gate: a bead closes on merge only when the PR's graded checklist is
+# complete and covers the bead's acceptance criteria, and on issue close only
+# when the bead is already graded or points at its duplicate or replacement.
+# ---------------------------------------------------------------------------
+
+_CHECKBOX_ITEM = re.compile(r"^([ \t]*[-*][ \t]+\[)([ xX])(\][ \t]+)(\S.*?)[ \t]*$")
+GRADED_COMMENT_MARKER = "<!-- beads:graded-criteria -->"
+HELD_COMMENT_MARKER = "<!-- beads:close-held -->"
+_STOPWORDS = frozenset(
+    """a an the and or of to in on for with by is are be as at from that this it its
+    if any all each both one same when then than so not no into over per via up""".split()
+)
+_MATCH_THRESHOLD = 0.34
+
+
+@dataclass(frozen=True)
+class GradedItem:
+    checked: bool
+    text: str
+
+
+def graded_checklist(body: str) -> list[GradedItem]:
+    """The `- [x]` / `- [ ]` items of a PR body's graded acceptance-criteria section."""
+    start = _CRITERIA_HEADING.search(body)
+    if start is None and GRADED_MARKER in body:
+        start = re.search(re.escape(GRADED_MARKER), body)
+    if start is None:
+        return []
+    rest = body[start.end():]
+    nxt = _HEADING.search(rest)
+    section = rest[: nxt.start()] if nxt is not None else rest
+    items: list[GradedItem] = []
+    current: list[str] | None = None
+    checked = False
+    for line in section.splitlines():
+        match = _CHECKBOX_ITEM.match(line)
+        if match is not None:
+            if current is not None:
+                items.append(GradedItem(checked, " ".join(current)))
+            checked = match.group(2).lower() == "x"
+            current = [match.group(4)]
+        elif current is not None and line.startswith((" ", "\t")) and line.strip():
+            current.append(line.strip())
+        elif not line.strip():
+            continue
+        elif current is not None:
+            items.append(GradedItem(checked, " ".join(current)))
+            current = None
+    if current is not None:
+        items.append(GradedItem(checked, " ".join(current)))
+    return items
+
+
+def criteria_items(criteria: str) -> list[tuple[int, bool, str]]:
+    """(line index, checked, text) for each checkbox line of a bead's criteria."""
+    found: list[tuple[int, bool, str]] = []
+    for index, line in enumerate(criteria.split("\n")):
+        match = _CHECKBOX_ITEM.match(line)
+        if match is not None:
+            found.append((index, match.group(2).lower() == "x", match.group(4)))
+    return found
+
+
+def _tokens(text: str) -> frozenset[str]:
+    text = re.sub(r"\*\*\[(?:required|optional)\]\*\*", " ", text.lower())
+    words = re.findall(r"[a-z0-9_./]+", text.replace("--offline", " "))
+    out: set[str] = set()
+    for word in words:
+        word = word.strip("./")
+        if len(word) < 2 or word in _STOPWORDS:
+            continue
+        out.add(word)
+    return frozenset(out)
+
+
+def overlap(a: str, c: str) -> float:
+    ta, tb = _tokens(a), _tokens(c)
+    return len(ta & tb) / min(len(ta), len(tb)) if ta and tb else 0.0
+
+
+
+def mentions_new_tests(text: str) -> bool:
+    low = text.lower()
+    return "test" in low and any(w in low for w in ("new ", "focused", "unit test", "added"))
+
+
+def mentions_changelog(text: str) -> bool:
+    return "changelog" in text.lower()
+
+
+def mentions_checks(text: str) -> bool:
+    return "pyright" in text.lower()
+
+
+def align(scores: list[list[float]], gap: float = -0.3) -> dict[int, int]:
+    """Order-preserving alignment of criteria (rows) to PR items (columns)."""
+    n, m = len(scores), len(scores[0]) if scores else 0
+    best = [[0.0] * (m + 1) for _ in range(n + 1)]
+    back = [[""] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        best[i][0], back[i][0] = gap * i, "u"
+    for j in range(1, m + 1):
+        best[0][j], back[0][j] = gap * j, "l"
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            options = [
+                (best[i - 1][j - 1] + scores[i - 1][j - 1], "d"),
+                (best[i - 1][j] + gap, "u"),
+                (best[i][j - 1] + gap, "l"),
+            ]
+            best[i][j], back[i][j] = max(options, key=lambda o: o[0])
+    pairs: dict[int, int] = {}
+    i, j = n, m
+    while i > 0 and j > 0:
+        step = back[i][j]
+        if step == "d":
+            pairs[i - 1] = j - 1
+            i, j = i - 1, j - 1
+        elif step == "u":
+            i -= 1
+        else:
+            j -= 1
+    return pairs
+
+
+def _lead(text: str) -> str:
+    """"behavior" when an item opens with Behavior, else ""."""
+    text = re.sub(r"\*\*\[(?:required|optional)\]\*\*", " ", text.lower()).strip(" `*_")
+    words = re.findall(r"[a-z]+", text)
+    return "behavior" if words and words[0] in ("behavior", "behaviour") else ""
+
+
+def text_of(item: tuple[int, bool, str]) -> str:
+    return item[2]
+
+
+def _is_behavior_criterion(text: str) -> bool:
+    return "behavior is unchanged" in text.lower() or "behavior unchanged" in text.lower()
+
+
+def _is_new_tests_criterion(text: str) -> bool:
+    low = text.lower()
+    return "test" in low and ("new " in low or "unit test" in low or "focused" in low)
+
+
+@dataclass(frozen=True)
+class CriterionEvidence:
+    criterion: str
+    already_checked: bool
+    evidence: list[str]
+
+    @property
+    def met(self) -> bool:
+        return self.already_checked or bool(self.evidence)
+
+
+def match_evidence(criteria: str, graded: list[GradedItem]) -> list[CriterionEvidence]:
+    """Pair each bead criterion with the checked PR items that are evidence for it.
+
+    Criteria and PR items usually follow the same order, so they are aligned in
+    order by token overlap (share of the shorter text's tokens). An aligned pair
+    is evidence when the overlap is at least 0.35. A criterion left without one
+    takes a checked PR item elsewhere in the list when the overlap is at least
+    0.45 (the lists are sometimes in a different order), or, for the recurring
+    new-tests, pyright/suite/pre-commit and CHANGELOG criteria, a checked item
+    that names that evidence. An unchecked PR item is never evidence.
+    """
+    bead = criteria_items(criteria)
+    evidence: dict[int, list[str]] = {i: [] for i in range(len(bead))}
+    if bead and graded:
+        scores = [[overlap(text, item.text) for item in graded] for _, _, text in bead]
+        for i, j in align(scores).items():
+            if not graded[j].checked:
+                continue
+            if scores[i][j] >= 0.35:
+                evidence[i].append(graded[j].text)
+            elif scores[i][j] >= 0.15 and scores[i][j] >= max(scores[i]):
+                # A paraphrase in the same position: it is this criterion's best match.
+                evidence[i].append(graded[j].text)
+            elif _lead(text_of(bead[i])) and _lead(text_of(bead[i])) == _lead(graded[j].text):
+                # Both open with "Behavior unchanged": a paraphrase in the same position.
+                evidence[i].append(graded[j].text)
+        checked = [item.text for item in graded if item.checked]
+        for i, (_, _, text) in enumerate(bead):
+            if evidence[i]:
+                continue
+            low = text.lower()
+            best = max(checked, key=lambda c: overlap(text, c), default="")
+            if best and overlap(text, best) >= 0.6:
+                evidence[i].append(best)
+            elif best and overlap(text, best) >= 0.45 and _is_behavior_criterion(text) and \
+                    "behavior" in best.lower():
+                evidence[i].append(best)
+            elif _is_new_tests_criterion(text):
+                evidence[i].extend(c for c in checked if mentions_new_tests(c))
+            elif mentions_changelog(text):
+                evidence[i].extend(c for c in checked if mentions_changelog(c))
+            elif mentions_checks(text):
+                evidence[i].extend(c for c in checked if mentions_checks(c))
+    return [
+        CriterionEvidence(text, checked, evidence[i][:1])
+        for i, (_, checked, text) in enumerate(bead)
+    ]
+
+
+def tick_criteria(criteria: str, met: list[bool]) -> str:
+    """Check the box of each met criterion in place; every other character stays."""
+    lines = criteria.split("\n")
+    items = criteria_items(criteria)
+    if len(items) != len(met):
+        raise SystemExit("tick list does not match the criteria")
+    for (index, checked, _), ok in zip(items, met):
+        if ok and not checked:
+            match = _CHECKBOX_ITEM.match(lines[index])
+            assert match is not None
+            lines[index] = match.group(1) + "x" + lines[index][match.end(2):]
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class MergeGate:
+    ok: bool
+    reasons: list[str]
+    graded: list[GradedItem]
+    evidence: list[CriterionEvidence]
+
+
+def merge_gate(pr_body: str, criteria: str) -> MergeGate:
+    """Whether a merged PR may close a bead, by the checklist and item-count rule."""
+    graded = graded_checklist(pr_body)
+    bead = criteria_items(criteria)
+    reasons: list[str] = []
+    if not graded:
+        reasons.append("the PR body has no graded acceptance-criteria checklist")
+    unmet = [item for item in graded if not item.checked]
+    if unmet:
+        reasons.append(f"{len(unmet)} of {len(graded)} PR checklist items are not checked")
+    if len(graded) < len(bead):
+        reasons.append(
+            f"the PR checklist has {len(graded)} item(s) but the bead has "
+            f"{len(bead)} acceptance criterion(s)"
+        )
+    return MergeGate(not reasons, reasons, graded, match_evidence(criteria, graded))
+
+
+def bead_comments(cwd: Path, bead_id: str) -> list[str]:
+    result = _run([_bd(), "comments", bead_id, "--json"], cwd=cwd, check=False)
+    if result.returncode != 0:
+        return []
+    try:
+        rows = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return []
+    texts: list[str] = []
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict):
+            if "text" in row:
+                text = row["text"]
+            elif "body" in row:
+                text = row["body"]
+            else:
+                text = ""
+            if isinstance(text, str):
+                texts.append(text)
+    return texts
+
+
+def comment_bead_text(cwd: Path, bead_id: str, text: str) -> None:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as handle:
+        handle.write(text)
+        path = handle.name
+    try:
+        _run([_bd(), "--sandbox", "comments", "add", bead_id, "-f", path], cwd=cwd, check=True)
+    finally:
+        os.unlink(path)
+
+
+def comment_once(cwd: Path, bead_id: str, marker: str, text: str, *, dry_run: bool) -> bool:
+    """Post a comment unless one with this marker is already on the bead."""
+    if any(marker in existing for existing in bead_comments(cwd, bead_id)):
+        return False
+    if dry_run:
+        return False
+    comment_bead_text(cwd, bead_id, text)
+    return True
+
+
+def graded_comment(
+    bead_id: str,
+    pr_number: int,
+    evidence: list[CriterionEvidence],
+    graded: list[GradedItem],
+    *,
+    closed: bool,
+    follow_up: str | None = None,
+) -> str:
+    source = f"PR #{pr_number}" if pr_number else "the merged PR"
+    missing = [e for e in evidence if not e.met]
+    lines = [GRADED_COMMENT_MARKER]
+    if closed:
+        lines.append(f"Graded when {source} merged and closed this bead.")
+    else:
+        lines.append(f"Graded from the checklist in {source}, which merged and closed this bead earlier.")
+    lines.append(
+        f"{len(evidence) - len(missing)} of {len(evidence)} acceptance criterion(s) have evidence."
+    )
+    lines.append("")
+    for n, item in enumerate(evidence, 1):
+        if item.evidence:
+            proof = "; ".join(f'"{text}"' for text in item.evidence)
+            lines.append(f"{n}. [x] {item.criterion} -> {source}: {proof}")
+        elif item.already_checked:
+            lines.append(f"{n}. [x] {item.criterion} -> already checked on the bead")
+        else:
+            lines.append(f"{n}. [ ] {item.criterion} -> no matching checked item in {source}")
+    if missing:
+        lines.append("")
+        if follow_up:
+            lines.append(
+                f"{len(missing)} criterion(s) have no evidence; moved to follow-up bead "
+                f"{follow_up}. This bead stays closed."
+            )
+        else:
+            lines.append(f"{len(missing)} criterion(s) have no matching evidence and stay unchecked.")
+    lines.append("")
+    lines.append(f"Checklist in {source}:")
+    lines.extend(f"- [{'x' if item.checked else ' '}] {item.text}" for item in graded)
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class MergeGateOutcome:
+    may_close: bool
+    hive_changed: bool
+
+
+def apply_merge_gate(
+    cwd: Path,
+    bead_id: str,
+    pr: PrSnapshot,
+    *,
+    dry_run: bool,
+) -> MergeGateOutcome:
+    """Gate one bead a merged PR would close. Returns whether it may close and whether the hive changed."""
+    row = show_bead(cwd, bead_id)
+    criteria = row.get("acceptance_criteria")
+    criteria = criteria if isinstance(criteria, str) else ""
+    gate = merge_gate(pr.body, criteria)
+    label = f"PR #{pr.number}" if pr.number else "the merged PR"
+    if not gate.ok:
+        marker = f"{HELD_COMMENT_MARKER} {label}"
+        text = "\n".join(
+            [
+                marker,
+                f"Left open after {label} merged: " + "; ".join(gate.reasons) + ".",
+                "Grade the missing criteria (or move them to a follow-up bead) and close "
+                "this bead by hand once they are checked.",
+            ]
+        )
+        changed = comment_once(cwd, bead_id, marker, text, dry_run=dry_run)
+        print(f"{bead_id} held open: " + "; ".join(gate.reasons))
+        return MergeGateOutcome(False, changed)
+    if dry_run:
+        return MergeGateOutcome(True, False)
+    met = [item.met for item in gate.evidence]
+    new_criteria = tick_criteria(criteria, met) if gate.evidence else criteria
+    if new_criteria != criteria:
+        _run(
+            [_bd(), "--sandbox", "update", bead_id, "--acceptance", new_criteria],
+            cwd=cwd,
+            check=True,
+        )
+    if gate.evidence:
+        comment_bead_text(
+            cwd, bead_id, graded_comment(bead_id, pr.number, gate.evidence, gate.graded, closed=True)
+        )
+    return MergeGateOutcome(True, new_criteria != criteria)
+
+
+def bead_is_graded(cwd: Path, bead_id: str, row: dict[str, Any]) -> bool:
+    criteria = row.get("acceptance_criteria")
+    items = criteria_items(criteria if isinstance(criteria, str) else "")
+    if items and all(checked for _, checked, _ in items):
+        return True
+    return any(GRADED_COMMENT_MARKER in text for text in bead_comments(cwd, bead_id))
+
+
+def duplicate_or_superseding_link(cwd: Path, bead_id: str) -> str:
+    """A bead this one is a duplicate of or superseded by, or ""."""
+    for direction in ("down", "up"):
+        result = _run(
+            [_bd(), "dep", "list", bead_id, "--direction", direction, "--json"],
+            cwd=cwd,
+            check=False,
+        )
+        if result.returncode != 0:
+            continue
+        try:
+            rows = json.loads(result.stdout or "[]")
+        except json.JSONDecodeError:
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or row.get("issue_type") == "event":
+                continue
+            kind_value = row["dependency_type"] if "dependency_type" in row else None
+            kind = kind_value if isinstance(kind_value, str) else ""
+            if kind in ("supersedes", "duplicates", "duplicate"):
+                return f"{row.get('id')} ({kind})"
+    return ""
+
+
+def issue_close_gate(cwd: Path, bead_id: str) -> str:
+    """Why a bead may close because its issue closed, or "" when it may not."""
+    row = show_bead(cwd, bead_id)
+    if bead_is_graded(cwd, bead_id, row):
+        return "already graded"
+    link = duplicate_or_superseding_link(cwd, bead_id)
+    if link:
+        return f"linked to {link}"
+    return ""
+
+
 def close_bead(
     cwd: Path,
     bead_id: str,
@@ -588,6 +1011,22 @@ def apply_issue_sync(cwd: Path, issue: IssueSnapshot, *, dry_run: bool) -> Issue
             return IssueSync("", "would-create")
         return IssueSync(create_bead(cwd, issue.title, issue.body, issue.url), "created")
     if action == "close":
+        why = issue_close_gate(cwd, bead_id)
+        if why == "":
+            marker = f"{HELD_COMMENT_MARKER} issue #{issue.number}"
+            text = "\n".join(
+                [
+                    marker,
+                    f"Left open although GitHub issue #{issue.number} is closed: the bead is "
+                    "not graded (no acceptance criterion checked and no graded comment) and "
+                    "links to no duplicate or superseding bead.",
+                    "Grade its acceptance criteria, or link it to the bead that duplicates or "
+                    "supersedes it, then close it by hand.",
+                ]
+            )
+            changed = comment_once(cwd, bead_id, marker, text, dry_run=dry_run)
+            print(f"{bead_id} held open: issue #{issue.number} closed but the bead is not graded")
+            return IssueSync(bead_id, "held" if changed else "unchanged")
         outcome = close_bead(
             cwd,
             bead_id,
@@ -607,7 +1046,7 @@ def apply_issue_sync(cwd: Path, issue: IssueSnapshot, *, dry_run: bool) -> Issue
     raise SystemExit(f"unknown issue sync action {action}")
 
 
-_PUSH_OUTCOMES = frozenset({"created", "closed", "reopened"})
+_PUSH_OUTCOMES = frozenset({"created", "closed", "reopened", "held"})
 
 
 def _push_if_changed(cwd: Path, changed: bool, *, dry_run: bool, no_push: bool) -> None:
@@ -722,13 +1161,75 @@ def _print_ensured(number: int, ensured: Ensured) -> None:
     sys.stdout.write("\n")
 
 
+@dataclass(frozen=True)
+class PrFields:
+    title: str
+    body: str
+    labels: list[str]
+    author: str
+
+
+def pr_fields(event: dict[str, Any]) -> PrFields:
+    pr = _pull_request(event)
+    labels = [
+        str(label["name"]) if "name" in label else ""
+        for label in pr["labels"]
+        if isinstance(label, dict)
+    ]
+    return PrFields(
+        str(pr["title"]),
+        _blank_body(pr["body"] if "body" in pr else None),
+        labels,
+        str(pr["user"]["login"]),
+    )
+
+
+def checklist_count_gap(cwd: Path, repository: str, title: str, body: str) -> str:
+    """Why a closing PR's graded checklist has fewer items than a bead it closes, or ""."""
+    numbers = closing_issue_numbers(f"{title}\n{body}")
+    if not numbers or repository == "":
+        return ""
+    graded = graded_checklist(body)
+    short: list[str] = []
+    for bead_id in linked_bead_ids(cwd, repository, numbers):
+        criteria = show_bead(cwd, bead_id).get("acceptance_criteria")
+        count = len(criteria_items(criteria if isinstance(criteria, str) else ""))
+        if len(graded) < count:
+            short.append(
+                f"the graded checklist has {len(graded)} item(s) but bead {bead_id} has "
+                f"{count} acceptance criterion(s)"
+            )
+    if not short:
+        return ""
+    return (
+        "; ".join(short)
+        + ". Give each criterion its own checklist line, or use Refs #N and leave the bead open"
+    )
+
+
 def cmd_check_pr(args: argparse.Namespace) -> int:
     if args.event != "":
-        result = check_from_event(_load_event(args.event))
+        event = _load_event(args.event)
+        result = check_from_event(event)
+        fields = pr_fields(event)
+        title, body, labels, author = fields.title, fields.body, fields.labels, fields.author
     else:
         body = Path(args.body_file).read_text(encoding="utf-8")
         labels = [label for label in args.labels.split(",") if label != ""]
-        result = evaluate_pr(args.title, body, args.branch, labels, args.author)
+        title, author = args.title, args.author
+        result = evaluate_pr(title, body, args.branch, labels, author)
+    if (
+        result.ok
+        and author not in EXEMPT_AUTHORS
+        and EXEMPT_LABEL not in labels
+        and closing_issue_numbers(f"{title}\n{body}")
+        and _repository() != ""
+    ):
+        cwd = Path.cwd()
+        ensure_database(cwd)
+        gap = checklist_count_gap(cwd, _repository(), title, body)
+        if gap != "":
+            result = PrBeadCheck(False, "acceptance criteria not graded: " + gap, result.bead_ids)
     print(result.reason)
     return 0 if result.ok else 1
 
@@ -881,6 +1382,13 @@ def close_pull_request(
             for bead_id in linked_bead_ids(cwd, repository, numbers)
             if (pr.number, bead_id) not in MERGE_CLOSE_SKIP
         ]
+        number_of_bead: dict[str, list[int]] = {}
+        for number in numbers:
+            if repository == "":
+                break
+            bead_id = find_bead(cwd, f"https://github.com/{repository}/issues/{number}")
+            if bead_id is not None:
+                number_of_bead.setdefault(bead_id, []).append(number)
     except SystemExit as exc:
         print(f"PR #{pr.number} failed: {exc}")
         return PrClose(changed=False, failed=True)
@@ -889,8 +1397,16 @@ def close_pull_request(
         return PrClose(changed=False, failed=False)
     changed = False
     failed = False
+    held_numbers: set[int] = set()
     for bead_id in bead_ids:
         try:
+            if show_bead(cwd, bead_id)["status"] != "closed":
+                gate_outcome = apply_merge_gate(cwd, bead_id, pr, dry_run=dry_run)
+                may_close, gate_changed = gate_outcome.may_close, gate_outcome.hive_changed
+                changed = changed or gate_changed
+                if not may_close:
+                    held_numbers.update(number_of_bead.get(bead_id, []))
+                    continue
             outcome = close_bead(
                 cwd,
                 bead_id,
@@ -909,6 +1425,9 @@ def close_pull_request(
     for number in numbers:
         if repository == "":
             print(f"issue #{number} not closed; GITHUB_REPOSITORY is unset")
+            continue
+        if number in held_numbers:
+            print(f"issue #{number} left open; its bead is held open")
             continue
         if dry_run:
             print(f"would close issue #{number}")
