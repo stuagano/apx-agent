@@ -557,3 +557,38 @@ def test_hub_fleet_malformed_env_table_is_503(dev_ui_app, monkeypatch):
     r = TestClient(dev_ui_app, raise_server_exceptions=False).get(
         "/_apx/hub/fleet", headers={"X-Forwarded-Access-Token": "t", "X-Forwarded-User": "a@x.com"})
     assert r.status_code == 503
+
+
+class _FakeRequest:
+    def __init__(self, headers):
+        self.headers = headers
+
+
+def test_hub_caller_principal_prefers_user_id():
+    """The shared hub principal helper resolves user_id when both headers are present."""
+    from apx_agent._dev_routes.hub import _hub_caller_principal
+
+    req = _FakeRequest({"X-Forwarded-User": "user-1", "X-Forwarded-Email": "user-1@example.com"})
+    assert _hub_caller_principal(req) == "user-1"
+
+
+def test_hub_caller_principal_falls_back_to_user_email():
+    """Without a user id header, the helper falls back to the email."""
+    from apx_agent._dev_routes.hub import _hub_caller_principal
+
+    req = _FakeRequest({"X-Forwarded-Email": "user-2@example.com"})
+    assert _hub_caller_principal(req) == "user-2@example.com"
+
+
+def test_hub_caller_principal_raises_401_without_identity():
+    """Without any identity header, the helper raises the 401 the routes return."""
+    import pytest
+    from fastapi import HTTPException
+
+    from apx_agent._dev_routes.hub import _hub_caller_principal
+
+    req = _FakeRequest({"X-Forwarded-Host": "app.example.databricksapps.com"})
+    with pytest.raises(HTTPException) as exc:
+        _hub_caller_principal(req)
+    assert exc.value.status_code == 401
+    assert exc.value.detail == "No user identity in request headers"
