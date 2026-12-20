@@ -32,7 +32,11 @@ from apx_agent._compile import (  # noqa: E402
     _gateway_refusal_middleware,
     _governance_exception_middleware,
 )
-from apx_agent._gateway_refusal import gateway_refusal  # noqa: E402
+from apx_agent._gateway_refusal import (  # noqa: E402
+    _reason_text,
+    _short_text,
+    gateway_refusal,
+)
 from apx_agent._llm import get_llm  # noqa: E402
 
 _POLICY_NAME = "main.governance.block_confidential_codename"
@@ -522,3 +526,21 @@ def test_mapper_does_not_swallow_exceptions() -> None:
 
     path = Path(__file__).resolve().parents[1] / "src" / "apx_agent" / "_gateway_refusal.py"
     assert find_swallowed_exceptions(str(path)) == []
+
+
+def test_reason_text_strips_and_rejects_non_strings_and_empty_text() -> None:
+    assert _reason_text(None) is None
+    assert _reason_text(123) is None
+    assert _reason_text("") is None
+    assert _reason_text("   \t ") is None
+    assert _reason_text("  policy reason  ") == "policy reason"
+
+
+def test_short_text_applies_limit_and_newline_checks_on_the_stripped_text() -> None:
+    assert _short_text(None, limit=16) is None
+    assert _short_text("", limit=16) is None
+    assert _short_text("   \t ", limit=16) is None
+    assert _short_text("  short text  ", limit=16) == "short text"
+    assert _short_text("a" * 17, limit=16) is None
+    assert _short_text("a" * 16, limit=16) == "a" * 16
+    assert _short_text("two\nlines", limit=16) is None

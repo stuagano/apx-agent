@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One stripped-text check for the gateway refusal text helpers (#1610).** The
+  identical string check, strip and empty check copied into `_short_text` and
+  `_reason_text` (`_gateway_refusal.py`) now lives once in `_reason_text`;
+  `_short_text` calls it and keeps its own limit and newline checks on the
+  stripped text. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
