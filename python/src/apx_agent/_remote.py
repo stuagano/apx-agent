@@ -40,6 +40,7 @@ from fastapi import Request
 
 from ._a2a_models import data_parts
 from ._agents import BaseAgent
+from ._app_url import _url_to_app_name
 from ._models import (
     A2ASkill,
     AgentCard,
@@ -234,31 +235,6 @@ def _trusted_origin(
     if c.scheme != "https" or not _is_apps_https_host(c.hostname):
         return False
     return _url_to_app_name(candidate) == expected_app_name
-
-
-def _url_to_app_name(url: str) -> str | None:
-    """Extract Databricks App name from URL.
-
-    Pattern: ``https://<app-name>-<workspace-id>.cloud.databricksapps.com``
-    or:      ``https://<app-name>.workspace.databricksapps.com``
-
-    Returns None if the URL is not a Databricks Apps URL.
-    """
-    if not url or "databricksapps.com" not in url:
-        return None
-    try:
-        host = urlparse(url).hostname or ""
-        parts = host.split(".")
-        if parts:
-            name_with_id = parts[0]
-            segments = name_with_id.split("-")
-            for i in range(len(segments) - 1, 0, -1):
-                if segments[i].isdigit() and len(segments[i]) > 8:
-                    return "-".join(segments[:i])
-            return name_with_id
-    except Exception:
-        pass
-    return None
 
 
 def _reply_text(data: Any, *, url: str, agent_name: str) -> str:

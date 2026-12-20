@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from ._example import ExampleResult, ExampleStore, FindSimilarOptions
 from ._memory_tools import NO_TOOL_PREFIX
+from ._scoped_id import _resolve_scoped_id
 from ._tool import tool
 
 # ---------------------------------------------------------------------------
@@ -111,14 +112,6 @@ def make_example_tools(
         else ["find_examples", "save_example", "remove_example"]
     )
 
-    def _resolve_agent() -> str | None:
-        """Run resolver-then-default lookup — once per tool call."""
-        if agent_id_resolver is not None:
-            from_resolver = agent_id_resolver()
-            if from_resolver:
-                return from_resolver
-        return default_agent_id
-
     tools: list[Any] = []
 
     for name in requested:
@@ -138,7 +131,7 @@ def make_example_tools(
                 ``\\n---\\n``. Returns ``"No examples found."`` when
                 nothing matches.
                 """
-                agent_id = _resolve_agent()
+                agent_id = _resolve_scoped_id(agent_id_resolver, default_agent_id)
                 if not agent_id:
                     return NO_AGENT
                 results = store.find_similar(
@@ -173,7 +166,7 @@ def make_example_tools(
                     raise ValueError(
                         f"score must be in [0, 1] when provided; got {score}"
                     )
-                agent_id = _resolve_agent()
+                agent_id = _resolve_scoped_id(agent_id_resolver, default_agent_id)
                 if not agent_id:
                     return NO_AGENT
                 example = store.add(
