@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One invalid-config check for Genie space plan and promote (#1629).** The
+  identical `validate_config` call and `GenieSpaceConfigError` raise copied
+  into `plan` and `push_to_recorded` (`_genie_space_as_code.py`) now lives
+  once in a private `_require_valid` helper; both call it first, still before
+  any workspace call. No behavior or public API change.
+
 - **One capability-pattern check for `StepUnavailableError` and
   `check_unavailable` (#1627).** The identical
   `[A-Za-z_][A-Za-z0-9_.-]{0,127}` fullmatch copied into
