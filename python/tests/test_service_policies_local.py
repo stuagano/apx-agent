@@ -125,3 +125,96 @@ def test_local_mode_off_does_not_evaluate_or_block() -> None:
     adapter.for_tool()("delete_repo", {"name": "demo"})
 
     assert adapter.decisions == []
+
+
+def test_for_input_disabled_lets_call_through() -> None:
+    adapter = LocalServicePolicyAdapter(
+        _config(local_mode="off"),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.DENY},
+    )
+
+    assert adapter.for_input()([{"role": "user", "content": "hi"}]) is None
+    assert adapter.decisions == []
+
+
+def test_for_input_allow_returns_none() -> None:
+    adapter = LocalServicePolicyAdapter(
+        _config(),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.ALLOW},
+    )
+
+    assert adapter.for_input()([{"role": "user", "content": "hi"}]) is None
+    assert adapter.decisions[-1].action == "ALLOW"
+
+
+def test_for_input_enforced_deny_returns_reason_or_default() -> None:
+    with_reason = LocalServicePolicyAdapter(
+        _config(),
+        local_evaluators={"policy": lambda event: PolicyResult(PolicyAction.DENY, "blocked")},
+    )
+    without_reason = LocalServicePolicyAdapter(
+        _config(),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.DENY},
+    )
+
+    assert with_reason.for_input()([{"role": "user", "content": "hi"}]) == "blocked"
+    assert without_reason.for_input()([{"role": "user", "content": "hi"}]) == "Request blocked by Service Policy."
+
+
+def test_for_input_non_enforce_deny_records_without_blocking() -> None:
+    adapter = LocalServicePolicyAdapter(
+        _config(mode="dry_run"),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.DENY},
+    )
+
+    assert adapter.for_input()([{"role": "user", "content": "hi"}]) is None
+    assert adapter.decisions[-1].action == "DENY"
+
+
+def test_for_model_disabled_does_not_raise() -> None:
+    adapter = LocalServicePolicyAdapter(
+        _config(local_mode="off"),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.DENY},
+    )
+
+    adapter.for_model()([["prompt"]])
+
+    assert adapter.decisions == []
+
+
+def test_for_model_allow_does_not_raise() -> None:
+    adapter = LocalServicePolicyAdapter(
+        _config(),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.ALLOW},
+    )
+
+    adapter.for_model()([["prompt"]])
+
+    assert adapter.decisions[-1].action == "ALLOW"
+
+
+def test_for_model_enforced_deny_raises_reason_or_default() -> None:
+    with_reason = LocalServicePolicyAdapter(
+        _config(),
+        local_evaluators={"policy": lambda event: PolicyResult(PolicyAction.DENY, "blocked")},
+    )
+    without_reason = LocalServicePolicyAdapter(
+        _config(),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.DENY},
+    )
+
+    with pytest.raises(PermissionError, match="blocked"):
+        with_reason.for_model()([["prompt"]])
+    with pytest.raises(PermissionError, match="Model call blocked by Service Policy."):
+        without_reason.for_model()([["prompt"]])
+
+
+def test_for_model_non_enforce_deny_records_without_raising() -> None:
+    adapter = LocalServicePolicyAdapter(
+        _config(mode="dry_run"),
+        local_evaluators={"policy": lambda event: ServicePolicyAction.DENY},
+    )
+
+    adapter.for_model()([["prompt"]])
+
+    assert adapter.decisions[-1].action == "DENY"

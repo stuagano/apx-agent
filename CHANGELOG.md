@@ -78,6 +78,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One enforced-deny loop for the local input and model Service Policy checks
+  (#1612).** The identical `_check` body copied into
+  `LocalServicePolicyAdapter.for_input` and `for_model`
+  (`_service_policies_local.py`) — the disabled check, the
+  `json.dumps(..., default=str)` content serialization, and the per-attachment
+  `ON_CALL` evaluation that stops at the first enforced deny — now lives once
+  in a private `_call_deny_message` method; `for_input` returns the message
+  and `for_model` raises it as `PermissionError`, each keeping its own default
+  message. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
