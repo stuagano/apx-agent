@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One reserved-state-key guard for the state proxy write and delete
+  (#1619).** The identical check copied into `StateProxy.__setitem__` and
+  `__delitem__` (`_state_proxy.py`) — the reserved native artifact key raises
+  `ValueError`, then `reject_app_write` rejects `app:` keys — now lives once
+  in a private `_reject_reserved_or_app_write` helper; both methods call it.
+  No behavior or public API change.
+
+
 - **One unknown-platform-operation error in the platform client resolver
   (#1618).** The identical `ValueError(f"{operation.operation} is not a
   WorkspaceClient operation")` raised five times in `_resolve`
