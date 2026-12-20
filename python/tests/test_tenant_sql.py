@@ -185,6 +185,47 @@ def test_header_source_and_conflict() -> None:
         resolve_tenant_id(cfg, callers=["gateway-sp"], fields={"tenant_id": "a"}, header_value="b")
 
 
+# --- request header reading (shared by the two request resolvers) ------------
+
+
+def _stub_resolver(
+    seen: list[dict[str, Any]], result: Any
+) -> Any:
+    def resolver(cfg: Any, **kw: Any) -> Any:
+        seen.append(kw)
+        return result
+
+    return resolver
+
+
+def test_request_tenant_reads_forwarded_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(_tenant_sql, "resolve_tenant_id", _stub_resolver(seen, "acme"))
+    cfg = _cfg()
+    headers = {"X-Forwarded-User": "gw-1", "X-Forwarded-Email": "gateway-sp"}
+    assert _tenant_sql.resolve_request_tenant_id(cfg, headers, {}) == "acme"
+    assert seen == [{"callers": ("gw-1", "gateway-sp"), "fields": {}, "header_value": None}]
+
+
+def test_request_tenant_reads_configured_tenant_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(_tenant_sql, "resolve_tenant_id", _stub_resolver(seen, "acme"))
+    cfg = _cfg(tenant_header="X-Tenant")
+    headers = {"X-Forwarded-Email": "gateway-sp", "X-Tenant": "acme"}
+    assert _tenant_sql.resolve_request_tenant_id(cfg, headers, None) == "acme"
+    assert seen == [{"callers": (None, "gateway-sp"), "fields": None, "header_value": "acme"}]
+
+
+def test_request_optional_tenant_shares_header_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(_tenant_sql, "resolve_optional_tenant_id", _stub_resolver(seen, None))
+    cfg = _cfg()
+    headers = {"X-Forwarded-User": "gw-1", "X-Forwarded-Email": "gateway-sp"}
+    fields = {"tenant_id": "acme"}
+    assert _tenant_sql.resolve_optional_request_tenant_id(cfg, headers, fields) is None
+    assert seen == [{"callers": ("gw-1", "gateway-sp"), "fields": fields, "header_value": None}]
+
+
 # --- config -----------------------------------------------------------------
 
 

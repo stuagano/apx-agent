@@ -78,6 +78,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One request-header reading for the two request tenant resolvers
+  (#1587).** The identical header reading copied into
+  `resolve_request_tenant_id` and `resolve_optional_request_tenant_id`
+  (`_tenant_sql.py`) — coercing the request headers, reading the upstream
+  caller from `X-Forwarded-User` / `X-Forwarded-Email`, and the tenant from
+  `cfg.tenant_header` — now lives once in a private `_resolve_request_tenant`
+  helper that receives the strict or optional resolver as an argument. No
+  behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
