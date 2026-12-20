@@ -1574,6 +1574,22 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Added
 
+- **`apx-agent migrate ka-to-genie` (#1517).** Turns a Knowledge Assistant
+  export into the document tools that replace it: for a files-based (volume)
+  Knowledge Assistant, one Genie Agent as code over the same volumes, called
+  in Agent mode; for each index-backed source, a Vector Search tool. Every
+  generated tool carries grounding rules — answer only from the documents,
+  cite the file or passage — so answers stay tied to the documents. The
+  command is a dry run by default and creates the Genie Agent only with
+  `--create` (a space already titled this is updated, never deleted); the
+  source agent is only read. Plan from the live workspace (`--ka` /
+  `--supervisor`, GET calls only) or from a saved `migrate export-ka` file
+  (`--from`). Managed-volume limits are checked and reported — more than 10
+  volumes on one agent, malformed volume paths, duplicates — and
+  `file_table` sources are reported as blockers needing a decision. The
+  same generation is a library function,
+  `apx_agent.migrate.plan_document_tools(export, warehouse_id=...)`, ready
+  for `migrate plan` (#1516) to emit.
 - **`apx-agent migrate export-supervisor` (#1514).** The first step of the
   Agent Bricks migration (epic #1513): capture a Supervisor Agent — its
   instructions, every tool with its type and verbatim spec (including volume
