@@ -110,6 +110,15 @@ All notable changes to apx-agent. Format loosely follows
   behavior or public API change.
 
 
+- **One trusted-principal gate and namespace-prefix rule for managed memory
+  list and recall (#1613).** The identical check and prefix shaping copied
+  into `ManagedMemoryStore.list` and `ManagedMemoryStore.recall`
+  (`_memory_managed.py`) — a blank `principal_id` raises the trusted-principal
+  `ValueError`, and the namespace becomes `/memories/<namespace>/` or `None` —
+  now live once in private `_require_trusted_principal` and
+  `_namespace_prefix` helpers; both methods call them. No behavior or public
+  API change.
+
 - **One enforced-deny loop for the local input and model Service Policy checks
   (#1612).** The identical `_check` body copied into
   `LocalServicePolicyAdapter.for_input` and `for_model`
