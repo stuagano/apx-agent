@@ -109,6 +109,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Gates verified for the shared trace-search-result normalization (#1564).**
+  On current main, `uv run pyright src/apx_agent/` (0 errors), the full
+  pytest suite and `pre-commit run --all-files` all pass for the
+  `_trace_records` helper shared by chain eval and trace export
+  (bead apx-0tpl). No behavior or public API change.
+
 - **One install-location suffix for the missing-SHA explanations (#1632).** The
   identical `location = f" from {url_str!r}" if url_str else ""` suffix built
   by both branches of `_explain_missing_vcs` (`_meta.py`) — editable install
