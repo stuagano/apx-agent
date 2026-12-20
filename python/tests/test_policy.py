@@ -303,6 +303,45 @@ def test_approval_unknown_id_raises():
         store.deny("appr-nope")
 
 
+def test_approval_restore_reinserts_persisted_record():
+    """A durable surface rebuilds the store across restarts, original id kept."""
+    # The persisted record carries the fingerprint the original request minted.
+    original = ApprovalStore().request("post_reimbursement", {"amount": 50.5})
+    store = ApprovalStore()
+    restored = store.restore(
+        Approval(
+            id="appr-persisted1",
+            tool_name=original.tool_name,
+            arguments=original.arguments,
+            fingerprint=original.fingerprint,
+            status="approved",
+            reason=original.reason,
+            decided_by="manager@corp",
+            decided_at="2026-12-19T12:00:00+00:00",
+        )
+    )
+    assert restored.id == "appr-persisted1"
+    # The gate consumes the restored grant by fingerprint, one-shot.
+    consumed = store.consume_granted("post_reimbursement", {"amount": 50.5})
+    assert consumed is not None and consumed.decided_by == "manager@corp"
+    assert store.consume_granted("post_reimbursement", {"amount": 50.5}) is None
+
+    # A restored refusal denies the retry instead of re-asking.
+    refused_store = ApprovalStore()
+    refused_store.restore(
+        Approval(
+            id="appr-persisted2",
+            tool_name=original.tool_name,
+            arguments=original.arguments,
+            fingerprint=original.fingerprint,
+            status="denied",
+            reason=None,
+        )
+    )
+    denied = refused_store.consume_denied("post_reimbursement", {"amount": 50.5})
+    assert denied is not None and denied.status == "denied"
+
+
 def test_approval_records_decider_and_timestamp():
     """#469: approve/deny stamp who decided and when (was: no attribution)."""
     store = ApprovalStore()
