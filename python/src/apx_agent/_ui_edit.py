@@ -16,6 +16,14 @@ from ._ui_nav import (
 )
 from ._ui_theme import apx_theme_style
 
+# Inline-script text shared by the Edit and Setup page templates; interpolated
+# as an f-string value, so its braces are single (not doubled).
+_ESC_HTML_JS = '''function escHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}'''
+
 # ---------------------------------------------------------------------------
 # /_apx/edit — in-browser agent_router.py editor
 # ---------------------------------------------------------------------------
@@ -1477,11 +1485,7 @@ async function refreshPreview(source) {{
 }}
 
 // Escape untrusted tool metadata before injecting into innerHTML (escapes " and ' too).
-function escHtml(s) {{
-  return String(s == null ? '' : s)
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-}}
+{_ESC_HTML_JS}
 
 function renderSchemas(schemas) {{
   const el = document.getElementById('schema-list');
