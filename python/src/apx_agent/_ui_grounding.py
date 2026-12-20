@@ -29,8 +29,6 @@ from ._ui_theme import apx_theme_style
 
 logger = logging.getLogger(__name__)
 
-_KNOWLEDGE_TOML = 'knowledge = "./.apx/okf"'
-
 
 def resolve_okf_root(start: "Path | str | None" = None) -> "Path | None":
     """First ``.apx/okf`` bundle directory walking up from ``start`` (cwd by

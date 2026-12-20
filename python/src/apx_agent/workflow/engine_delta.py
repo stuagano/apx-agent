@@ -51,15 +51,6 @@ def _safe_name(s: str, label: str) -> str:
     return s
 
 
-def _sql_literal(value: Any) -> str:
-    """Return a SQL literal for a Python value, using JSON for complex types."""
-    if value is None:
-        return "NULL"
-    if isinstance(value, (dict, list)):
-        return f"'{_esc(json.dumps(value))}'"
-    return f"'{_esc(str(value))}'"
-
-
 def _parse_json_or_none(s: Any) -> Any:
     if s is None or s == "":
         return None

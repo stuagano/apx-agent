@@ -107,6 +107,12 @@ All notable changes to apx-agent. Format loosely follows
   coding-agent prompt for the rest of the migration. Every probe is a read,
   so checking a production supervisor never modifies it.
 
+### Removed
+
+- **Dead `_run_probe` connectivity helper (apx-wkdx).** Nothing called it;
+  the dev probe route uses the separate `_run_probe_checks`, which stays
+  unchanged along with its callers.
+
 ### Changed
 
 - **One last-message content fallback in the LangGraph final-text helper
@@ -117,6 +123,13 @@ All notable changes to apx-agent. Format loosely follows
   `_last_message_text` helper; both paths call it. No behavior or public API
   change.
 
+
+- **One shared 503 response for the conversations dev routes (#1635).** The
+  identical `JSONResponse({"error": "conversation store unavailable"}, 503)`
+  returned by `list_conversations_api` and `list_conversation_items_api`
+  (`_dev_routes/conversations.py`) now lives once in a private
+  `_store_unavailable_response` helper in the same module; each route keeps
+  its own log line. No behavior or public API change.
 
 - **One violation message for the handoff non-fully-qualified table check
   (#1645).** The identical
@@ -658,6 +671,24 @@ All notable changes to apx-agent. Format loosely follows
   `_preview_override.py` helper that takes the environment variable name;
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
+
+### Removed
+
+- **Five unused private symbols (#1702).** `_outer_call_name`
+  (`_ui_edit.py`), `_sql_literal` (`workflow/engine_delta.py` — not
+  `catalog._to_sql_literal`, which is used and stays), `_APX_TAG_KEYS`
+  (`_trace_export.py`), `_ENV_MCP_TOOL` (`cli.py` — its neighbours
+  `_ENV_VIOLATIONS_TABLE`, `_ENV_MCP_URL` and `_ENV_STATUS_TOOL` stay) and
+  `_KNOWLEDGE_TOML` (`_ui_grounding.py`) were each defined but never
+  referenced anywhere in the repo. No public API, CLI output or runtime
+  behavior change; the helpers they called, such as `_call_func_name` and
+  `_esc`, stay because other code uses them.
+- **Dead first-run-wizard renderer (apx-fnh0, #1700).** The unused ~505-line
+  first-run-wizard HTML page in `_ui_setup.py` is gone — `GET /_apx/wizard`
+  has redirected to `/_apx/setup` (which renders `_render_setup_ui`) since
+  the wizard was replaced, and nothing called the old renderer. The
+  `/_apx/wizard/tables` and `/_apx/wizard/generate-tools` routes stay; the
+  setup page still uses them.
 
 ### Fixed
 
