@@ -78,6 +78,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One agent-card URL suffix helper for app authorization and doctor
+  (#1553).** The identical `_AGENT_CARD_SUFFIX` constant and trailing-suffix
+  strip copied into `_apps_authorization.py` and `_doctor.py` now lives once
+  in a private `_agent_card.py` helper; both callers import it. No behavior
+  or public API change.
+
 - **One runtime model-override lookup for the ChatAgent and Responses hosts
   (#1551).** The identical `_resolve_model` lookup copied into `_chat_agent.py`
   and `_responses_agent.py` now lives once in a private `_model_override.py`;
