@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, TypeVar
 
 from ._example import ExampleStore, FindSimilarOptions
 from ._memory import MemoryStore, RecallOptions
@@ -36,33 +36,25 @@ DEFAULT_EXAMPLE_HEADER = "### Relevant examples"
 # ---------------------------------------------------------------------------
 
 
-def _coerce_recall_options(opts: RecallOptions | Mapping[str, Any]) -> RecallOptions:
-    """Accept either a :class:`RecallOptions` or a plain dict.
+_OptionsT = TypeVar("_OptionsT", RecallOptions, FindSimilarOptions)
+
+
+def _coerce_options(
+    opts: _OptionsT | Mapping[str, Any], cls: type[_OptionsT]
+) -> _OptionsT:
+    """Accept either an options instance or a plain dict.
 
     Dicts are coerced via the dataclass constructor so callers can use
     the more Pythonic kwarg-style invocation. ``tags`` (if present as a
     list) is normalized to a tuple to satisfy the frozen dataclass.
     """
-    if isinstance(opts, RecallOptions):
+    if isinstance(opts, cls):
         return opts
     kwargs: dict[str, Any] = dict(opts)
     tags = kwargs.get("tags")
     if tags is not None and not isinstance(tags, tuple):
         kwargs["tags"] = tuple(tags)
-    return RecallOptions(**kwargs)
-
-
-def _coerce_find_options(
-    opts: FindSimilarOptions | Mapping[str, Any],
-) -> FindSimilarOptions:
-    """Accept either a :class:`FindSimilarOptions` or a plain dict."""
-    if isinstance(opts, FindSimilarOptions):
-        return opts
-    kwargs: dict[str, Any] = dict(opts)
-    tags = kwargs.get("tags")
-    if tags is not None and not isinstance(tags, tuple):
-        kwargs["tags"] = tuple(tags)
-    return FindSimilarOptions(**kwargs)
+    return cls(**kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +89,7 @@ def assemble_memory_context(
     Returns:
         A markdown block (header + bullets) or ``""`` when no memories.
     """
-    recall_opts = _coerce_recall_options(opts)
+    recall_opts = _coerce_options(opts, RecallOptions)
     if namespaces is None:
         recalled = store.recall(recall_opts)
     else:
@@ -137,7 +129,7 @@ def assemble_example_context(
         A markdown block (header + Q/A blocks) or ``""`` when no
         examples.
     """
-    find_opts = _coerce_find_options(opts)
+    find_opts = _coerce_options(opts, FindSimilarOptions)
     results = store.find_similar(find_opts)
     if len(results) == 0:
         return ""

@@ -40,6 +40,17 @@ def _first_line(text: str) -> str:
     return next((line.strip()[:120] for line in text.splitlines() if line.strip()), "(memory)")
 
 
+def _require_trusted_principal(principal_id: str) -> None:
+    """One trusted-principal gate shared by every read path (list, recall)."""
+    if not principal_id.strip():
+        raise ValueError("Managed memory requires a trusted principal_id")
+
+
+def _namespace_prefix(namespace: str | None) -> str | None:
+    """One rule for the actor-scoped path layout shared by list and recall."""
+    return f"/memories/{namespace}/" if namespace is not None else None
+
+
 def _is_not_found(exc: Exception) -> bool:
     from databricks.sdk.errors import NotFound  # noqa: PLC0415
 
@@ -128,9 +139,8 @@ class ManagedMemoryStore:
         return True
 
     def list(self, filter: MemoryFilter) -> list[Memory]:
-        if not filter.principal_id.strip():
-            raise ValueError("Managed memory requires a trusted principal_id")
-        prefix = f"/memories/{filter.namespace}/" if filter.namespace is not None else None
+        _require_trusted_principal(filter.principal_id)
+        prefix = _namespace_prefix(filter.namespace)
         entries = self._resource().list(actor_id=filter.principal_id, path_prefix=prefix, read_mask="*")
         return [self._to_memory(entry) for entry in islice(entries, max(0, filter.limit))
                 if entry.actor_id == filter.principal_id]
@@ -138,11 +148,10 @@ class ManagedMemoryStore:
     def recall(self, opts: RecallOptions) -> list[RecallResult]:
         """Service-ranked search (full-text BM25 plus semantic matching over content and
         description): at most 100 results, with no search pagination."""
-        if not opts.principal_id.strip():
-            raise ValueError("Managed memory requires a trusted principal_id")
+        _require_trusted_principal(opts.principal_id)
         if opts.k <= 0:
             return []
-        prefix = f"/memories/{opts.namespace}/" if opts.namespace is not None else None
+        prefix = _namespace_prefix(opts.namespace)
         results = self._resource().search(
             actor_id=opts.principal_id, query=opts.query, limit=min(opts.k, 100),
             path_prefix=prefix, read_mask="*",

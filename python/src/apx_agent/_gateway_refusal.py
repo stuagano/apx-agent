@@ -399,10 +399,8 @@ def _rank(value: Any) -> int | None:
 
 
 def _short_text(value: Any, *, limit: int) -> str | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text or len(text) > limit or "\n" in text:
+    text = _reason_text(value)
+    if text is None or len(text) > limit or "\n" in text:
         return None
     return text
 
