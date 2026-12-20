@@ -90,6 +90,26 @@ def _state_name(response: StatementResponse) -> str:
     return state.value if state is not None else "UNKNOWN"
 
 
+def _checkpoint_in_flight(
+    checkpoint_path: Path,
+    response: StatementResponse,
+    statement_id: str,
+    started_at: float,
+    on_progress: ProgressCallback | None,
+) -> None:
+    """Record a pending/running statement's state once: checkpoint and notify."""
+    state_name = _state_name(response)
+    _write_checkpoint(
+        checkpoint_path,
+        {
+            "state": state_name,
+            "statement_id": statement_id,
+            "updated_at": time.time(),
+        },
+    )
+    _notify(on_progress, state_name, started_at, statement_id)
+
+
 def run_sql_durable(
     ws: WorkspaceClient,
     sql: str,
@@ -170,31 +190,17 @@ def run_sql_durable(
     status = response.status
     state = status.state if status is not None else None
     if state in in_progress:
-        state_name = _state_name(response)
-        _write_checkpoint(
-            checkpoint_path,
-            {
-                "state": state_name,
-                "statement_id": statement_id,
-                "updated_at": time.time(),
-            },
+        _checkpoint_in_flight(
+            checkpoint_path, response, statement_id, started_at, on_progress
         )
-        _notify(on_progress, state_name, started_at, statement_id)
         deadline = time.monotonic() + poll_timeout_s
         while time.monotonic() < deadline:
             if poll_interval_s > 0:
                 time.sleep(poll_interval_s)
             response = ws.statement_execution.get_statement(statement_id)
-            state_name = _state_name(response)
-            _write_checkpoint(
-                checkpoint_path,
-                {
-                    "state": state_name,
-                    "statement_id": statement_id,
-                    "updated_at": time.time(),
-                },
+            _checkpoint_in_flight(
+                checkpoint_path, response, statement_id, started_at, on_progress
             )
-            _notify(on_progress, state_name, started_at, statement_id)
             status = response.status
             state = status.state if status is not None else None
             if state not in in_progress:

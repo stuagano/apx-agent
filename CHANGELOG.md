@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One checkpoint-and-notify step for pending and running durable SQL
+  statements (#1617).** The identical step copied into `run_sql_durable`
+  (`_sql_durable.py`) before polling starts and inside the polling loop —
+  reading the statement's state name, writing the `{state, statement_id,
+  updated_at}` checkpoint, and notifying progress — now lives once in a
+  private `_checkpoint_in_flight` helper; both call sites use it. No behavior
+  or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
