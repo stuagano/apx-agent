@@ -108,6 +108,47 @@ def load_okf_glossary(start: "Path | str | None" = None) -> "list[dict]":
     return []
 
 
+def _query_information_schema_columns(
+    ws: Any,
+    warehouse_id: str | None,
+    catalog: str,
+    schema: str,
+) -> dict[str, list[str]]:
+    """Run the ``information_schema.columns`` query and shape its response.
+
+    Returns ``{table_name: ["column(type)", ...]}``, or ``{}`` when the
+    response has no result rows. Raises on query/transport failure — callers
+    keep their own error policy (``introspect_schema`` swallows; the dev-UI
+    tools route propagates so it can retry other warehouses).
+    """
+    from databricks.sdk.service.sql import StatementParameterListItem
+
+    resp = ws.statement_execution.execute_statement(
+        warehouse_id=warehouse_id,
+        statement=(
+            "SELECT table_name, column_name, data_type "
+            "FROM information_schema.columns "
+            "WHERE table_schema = :schema "
+            "ORDER BY table_name, ordinal_position"
+        ),
+        parameters=[
+            StatementParameterListItem(name="schema", value=schema, type="STRING")
+        ],
+        catalog=catalog,
+        schema=schema,
+    )
+    if not resp.result or not resp.result.data_array:
+        return {}
+    col_names = [c.name for c in resp.manifest.schema.columns]
+    result: dict[str, list[str]] = {}
+    for row in resp.result.data_array:
+        r = dict(zip(col_names, row))
+        result.setdefault(r["table_name"], []).append(
+            f"{r['column_name']}({r['data_type']})"
+        )
+    return result
+
+
 def introspect_schema(
     ws: Any,
     catalog: str,
@@ -123,35 +164,10 @@ def introspect_schema(
     """
     if not (ws and catalog and schema):
         return {}
-    from databricks.sdk.service.sql import StatementParameterListItem
-
     try:
-        resp = ws.statement_execution.execute_statement(
-            warehouse_id=warehouse_id,
-            statement=(
-                "SELECT table_name, column_name, data_type "
-                "FROM information_schema.columns "
-                "WHERE table_schema = :schema "
-                "ORDER BY table_name, ordinal_position"
-            ),
-            parameters=[
-                StatementParameterListItem(name="schema", value=schema, type="STRING")
-            ],
-            catalog=catalog,
-            schema=schema,
-        )
+        return _query_information_schema_columns(ws, warehouse_id, catalog, schema)
     except Exception:
         return {}
-    if not resp.result or not resp.result.data_array:
-        return {}
-    col_names = [c.name for c in resp.manifest.schema.columns]
-    result: dict[str, list[str]] = {}
-    for row in resp.result.data_array:
-        r = dict(zip(col_names, row))
-        result.setdefault(r["table_name"], []).append(
-            f"{r['column_name']}({r['data_type']})"
-        )
-    return result
 
 
 def introspect_schema_columns(

@@ -19,9 +19,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from ._session_state import note_unpersisted_scope
+from ._session_state import _APP_PREFIX, note_unpersisted_scope
 
-_APP_PREFIX = "app:"
 _KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
