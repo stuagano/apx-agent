@@ -220,6 +220,10 @@ def build_prompt(name: str, record: Any | None, tools: tuple[Any, ...] | None) -
         "2. Plan the tool mapping into an apx-agent project (`apx-agent migrate plan`).",
         "3. Apply the plan, then run the acceptance checks and the parity comparison.",
         "",
+        "Follow the bundled skill apx_agent/_skills/migrate-agent-bricks/SKILL.md "
+        "(inside your installed apx-agent package) for the full procedure, "
+        "decisions and pitfalls.",
+        "",
         "Treat the source supervisor and its tools as read-only at every step.",
     ]
     return "\n".join(lines) + "\n"

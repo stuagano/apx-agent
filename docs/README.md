@@ -7,6 +7,7 @@
 
 - [get-started/quickstart.md](get-started/quickstart.md) — install, scaffold, run locally, first deploy
 - [get-started/migration.md](get-started/migration.md) — **Coming from ADK or OpenAI Agents SDK?** concept-mapping table and translation guide
+- [get-started/migrate-agent-bricks.md](get-started/migrate-agent-bricks.md) — **Coming from Agent Bricks Supervisor Agents or Knowledge Assistants?** the `apx-agent migrate` flow: preflight, export, plan, build, check, deploy with approval, parity, cutover or rollback
 - [get-started/cli.md](get-started/cli.md) — full CLI reference (`apx-agent agents scaffold`, `apx-agent agents run`, `apx-agent agents deploy`, `apx-agent eval`, ...)
 - [get-started/dev-ui.md](get-started/dev-ui.md) — built-in tooling at `/_apx/*` (chat, traces, topology, probe)
 - [discovery-data-audit-2026-08-24.md](discovery-data-audit-2026-08-24.md) — Discover Data audit and delivered table/schema sampling contract
@@ -97,7 +98,7 @@
 
 ## Migration guide
 
-Coming from Google ADK or OpenAI Agents SDK? See [get-started/migration.md](get-started/migration.md) for a concept-by-concept translation: `Agent`, `Runner`, `@function_tool`, guardrails, memory, sessions, handoffs, and Databricks-specific additions.
+Coming from Google ADK or OpenAI Agents SDK? See [get-started/migration.md](get-started/migration.md) for a concept-by-concept translation: `Agent`, `Runner`, `@function_tool`, guardrails, memory, sessions, handoffs, and Databricks-specific additions. Coming from a Databricks Agent Bricks Supervisor Agent or Knowledge Assistant? See [get-started/migrate-agent-bricks.md](get-started/migrate-agent-bricks.md) for the `apx-agent migrate` command-group flow.
 
 ## Proposed integration projects
 
