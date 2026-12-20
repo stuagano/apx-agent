@@ -102,6 +102,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One best-effort attribute cleanup for the checkpointer-pool and store-engine
+  shutdown helpers (#1597).** The identical best-effort shape copied into
+  `close_checkpointer` and `dispose_store_engine` (`_memory_wiring.py`) —
+  read a pool-owning attribute, call its `close`/`dispose`, swallow and
+  debug-log any failure — now lives once in a private
+  `_best_effort_attr_cleanup` helper; both helpers keep their names,
+  signatures, docstrings, attribute, method and exact debug message. No
+  behavior or public API change.
+
+
 - **One attachment-field lookup for the two Genie message extractors (#1596).**
   The identical loop copied into `_extract_text` and `_extract_generated_sql`
   (`genie.py`) — returning `str(...)` of the first attachment whose field and
