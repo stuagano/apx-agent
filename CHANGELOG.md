@@ -8,6 +8,53 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration guide and coding-agent skill (#1521).** The documented path for
+  moving a Supervisor Agent or Knowledge Assistant to an apx-agent project:
+  `docs/get-started/migrate-agent-bricks.md` covers preflight, export, plan
+  and blockers, build, deploy with approval, parity, and cutover or rollback,
+  plus the known pitfalls (turn limits, app request timeouts, grounding, user
+  auth, version pins), the request-shape change for callers, and the
+  standalone Knowledge Assistant to Genie Agent path (`migrate ka-to-genie`).
+  A coding-agent skill ships with the package at
+  `apx_agent/_skills/migrate-agent-bricks/SKILL.md`, and the
+  `migrate preflight` prompt points at it.
+
+- **Event dispatcher adapter extensions (#1571).** Conditions take a dotted
+  `field` path into nested payloads and the comparators `eq`, `ne`, `gt`,
+  `gte`, `lt`, `lte`, `in`, `exists` and `truthy` (the existing `equals`,
+  `is_true`, `greater_than` stay as aliases, one comparator per condition);
+  `EventDispatcher` accepts a pluggable `dedupe_store=` (`has`/`add`) so
+  fingerprints persist across restarts, `scope_field=` to take the dedupe
+  scope from an event/request-context field, and `fingerprint_excludes=` to
+  keep named payload keys out of the fingerprint. Subscriptions may rename
+  their skip event per subscriber (`skipped_event_type`, e.g.
+  `<subscriber>.skipped`), and the registry's top-level `subscriptions` list
+  declares specs that name their subscriber — dispatched like per-leaf ones.
+  All defaults unchanged.
+
+- **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
+  migration-parity mode compares a source Supervisor Agent with the migrated
+  apx-agent app or local dev server (`--current-url`, or `--current-callable`
+  for in-process iteration) on one dataset, read-only toward the source.
+  Cases may be multi-turn (`turns`) and may carry deterministic expectations
+  — `forbidden` text and `expected_tools` — grouped by `route`. The report
+  shows a per-route table with pass rate and p50/p95 latency, the regressed /
+  fixed / both-fail counts, and a per-case diff naming each violated
+  expectation (`--format json` carries the same report). Also reachable as
+  `apx-agent migrate parity`, an alias of the same comparison.
+
+- **Offline plan application (`apx-agent migrate apply`, #1518).** The new
+  command writes a reviewed `migrate plan` mapping into an existing apx
+  scaffold: the rewritten instructions, generated Knowledge Assistant document
+  tools and turn limit go into `agent.py`'s agent declaration, the platform
+  bindings into `agent.toml` `[[tools]]`, the user API scopes the tools need
+  into `[auth.user]` (with `required = true`), and the generated Genie Agent
+  into a pushable `genie-spaces/<name>.json`. It refuses a plan with
+  unresolved blockers, validates every anchor before any write (a failed apply
+  never leaves a half-migrated project), preserves TOML formatting outside the
+  values being set, and is idempotent — a rerun with the same plan changes
+  nothing. Offline: no API calls, and only the target project is written.
+
 - **Migration acceptance checks (`apx-agent migrate check`, #1519).** The new
   command runs the static acceptance checks on a migrated apx-agent project,
   offline and read-only: every tool in the plan (`mapping.json` from
@@ -61,6 +108,177 @@ All notable changes to apx-agent. Format loosely follows
   `_fleet` imports it and keeps `_fleet.APP_NAME_TAG` importable. No behavior
   or public API change.
 
+
+- **One decision path for the approve and deny approval routes (#1588).** The
+  two dev-UI routes `POST /_apx/approvals/{id}/approve` and `…/deny` —
+  identical apart from the store method they call: store lookup, the
+  no-store and unknown-id 404s, and the `{id, status, decided_by, decided_at}`
+  body — now share one private `_decide_approval` helper in
+  `_dev_routes/approvals.py`; each route keeps its own decorator, docstring
+  and store method. No behavior or public API change.
+
+- **One request-header reading for the two request tenant resolvers
+  (#1587).** The identical header reading copied into
+  `resolve_request_tenant_id` and `resolve_optional_request_tenant_id`
+  (`_tenant_sql.py`) — coercing the request headers, reading the upstream
+  caller from `X-Forwarded-User` / `X-Forwarded-Email`, and the tenant from
+  `cfg.tenant_header` — now lives once in a private `_resolve_request_tenant`
+  helper that receives the strict or optional resolver as an argument. No
+  behavior or public API change.
+
+
+- **One dict-or-instance options coercion for recall and find-similar prompt
+  assembly (#1585).** The identical coercion copied into
+  `_coerce_recall_options` and `_coerce_find_options` (`_prompt_assembly.py`)
+  — instance passthrough, mapping copy, `tags` list-to-tuple normalization,
+  dataclass construction — now lives once in a private `_coerce_options`
+  helper; both call sites call it with their options class. No behavior or
+  public API change.
+
+- **One bundle-deploy failure check for Apps hot-swap and canary promote
+  (#1583).** The identical `returncode` check and `RuntimeError` copied into
+  `hot_swap_apps` (`_hot_swap_apps.py`) and `promote_canary_app`
+  (`_canary_apps.py`) now lives once in a private `_raise_if_deploy_failed`
+  helper in `_canary_apps.py`; each caller keeps its own command description
+  (hot-swap's includes the `--var` override). No behavior or public API change.
+
+- **One HTML-escape `esc` helper for the Hub and Probe dev UI pages (#1581).**
+  The identical `const esc = (s) => String(...)` arrow function copied into the
+  Hub (`_ui_hub.py`) and Probe (`_ui_probe.py`) page scripts now lives once as
+  `_ESC_JS` in `_ui_nav.py`; both templates interpolate it, keeping each page's
+  own comment and indentation. No behavior or public API change.
+
+- **One inline `escHtml` helper for the dev UI Setup and Edit pages (#1579).**
+  The identical HTML-escape function embedded in the Setup page template
+  (`_ui_setup.py`) and the Edit page template (`_ui_edit.py`) now lives once
+  in `_ESC_HTML_JS` in `_ui_edit.py`; both templates interpolate it, each page
+  keeping its own comment line above the helper. No behavior or public API
+  change; the rendered pages are byte-for-byte unchanged.
+
+- **One human-source conversion for the trace feedback MLflow wrappers
+  (#1577).** The identical string-source-to-`AssessmentSource` conversion in
+  `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
+  `_OBOTraceFeedbackApi.log_feedback` (`_trace_feedback_api.py`) now lives
+  once in a private `_human_source` helper in `_trace_feedback.py`; both
+  wrappers import it and keep their own call paths. No behavior or public API
+  change.
+
+
+- **One caller-OBO-token lookup for the sync delegation path and the sub-agent
+  task snapshot (#1576).** The identical `headers.token` → durable-host
+  `auth_headers()` fallback written out in `_agent_tool.py` and
+  `_sub_agent_tasks.py` now lives once in `_obo.resolve_caller_token`; both
+  call sites use it, each keeping its own no-token / no-headers handling. No
+  behavior or public API change.
+
+- **One Lakebase OAuth token lookup for the checkpointer pool and the SQLAlchemy
+  engine (#1568).** The identical
+  `ws.config.authenticate()["Authorization"].split(" ", 1)[1]` written out in
+  the checkpoint pool's `_mint_token` and the engine's `do_connect` listener now
+  lives once in a private `_lakebase_oauth_token` helper in
+  `_lakebase_engine.py`; both hooks call it and still mint fresh per connection.
+  No behavior or public API change.
+
+- **One tool-name slugifier for publish, HTTP tools and MCP consumption
+  (#1566).** The slug rule duplicated into `_publish.py` now delegates to the
+  shared `_tool_slug._slug` with the same `"tool"` fallback; `_publish._slug`
+  stays importable and callable with one argument. No behavior or public API
+  change.
+
+
+- **One built-page server for the Topology and Discover dev UI routes
+  (#1565).** The identical exists-check / 503 "not built" response /
+  `FileResponse` serving copied into `topology_index` and `discover_ui` now
+  lives once in a private `_built_page.py`; both routes call it with their own
+  page file and UI name. No behavior or public API change.
+
+- **One run-or-offload coroutine runner for the MCP consumer and stateful
+  tools (#1563).** The identical run-in-a-worker-thread-when-a-loop-is-running
+  bridge copied into `_run_sync` (`mcp_consume.py`) and the async-stateful
+  `_sync_bridge` (`_state_tool.py`) now lives once in a private
+  `_coro_runner.py`; both call it and keep the same behavior (current thread
+  with no running loop, one worker thread with its own loop otherwise, and no
+  contextvars copy into the worker). No behavior or public API change.
+
+- **One model-choice and model-client start for the dev UI judge and replay
+  routes (#1562).** The identical model pick, "No model configured" 400 and
+  lazy `databricks_openai` import with its 500 copied into the judge route
+  (`_dev_routes/eval_ui.py`) and the replay route (`_dev_routes/replay.py`)
+  now live once in a private `_model_call.py`; both routes import it. The
+  import still resolves `databricks_openai.AsyncDatabricksOpenAI` at request
+  time. No behavior or public API change.
+
+- **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
+  providers (#1560).** The identical missing-setting and non-blank-string-list
+  validation in `resolve_genie_space_files` (`_preview_genie.py`) and
+  `_uc_include_list` (`_preview_uc.py`) now lives once in a private
+  `_preview_string_list` helper in `_preview_lakebase.py`; each provider keeps
+  its own error message. No behavior or public API change.
+
+- **One cached-step replay rule for the Delta and in-memory workflow engines
+  (#1559).** The identical replay branch copied into `DeltaEngine.step` and
+  `InMemoryEngine.step` — a completed step returns a deep copy of its stored
+  output, any other status raises `StepFailedError` — now lives once in a
+  private `_replay_cached_step` helper in `workflow/engine.py`; both engines
+  call it after their own store lookup. No behavior or public API change.
+
+- **One `information_schema.columns` query for schema introspection and the
+  dev UI tools route (#1556).** The identical statement execution and
+  `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
+  (`_schema.py`) and the tools route's `_fetch_schemas` (`_dev_routes/tools.py`)
+  now lives once in a private `_query_information_schema_columns` helper; each
+  caller keeps its own error handling (swallow vs retry on other warehouses).
+  No behavior or public API change.
+
+- **One OKF bundle folder-and-index setup for the OKF and industry-model
+  writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
+  (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —
+  creating `datasets/` and `tables/` and writing `tables/index.md` and the
+  bundle `index.md` — now lives once in a private `_init_okf_bundle` helper in
+  `_okf.py`; both writers call it. No behavior or public API change.
+
+- **One `app:` state-key prefix for the session-state scopes and the declared
+  app state (#1555).** The identical `_APP_PREFIX = "app:"` in
+  `_session_state.py` and `_app_state.py` now lives once in
+  `_session_state.py`; `_app_state.py` imports it. No behavior or public API
+  change.
+
+- **One agent-card URL suffix helper for app authorization and doctor
+  (#1553).** The identical `_AGENT_CARD_SUFFIX` constant and trailing-suffix
+  strip copied into `_apps_authorization.py` and `_doctor.py` now lives once
+  in a private `_agent_card.py` helper; both callers import it. No behavior
+  or public API change.
+
+- **One runtime model-override lookup for the ChatAgent and Responses hosts
+  (#1551).** The identical `_resolve_model` lookup copied into `_chat_agent.py`
+  and `_responses_agent.py` now lives once in a private `_model_override.py`;
+  `_responses_agent._resolve_model` stays importable with the same signature
+  and the `_chat_agent` method delegates to the shared helper. No behavior or
+  public API change.
+
+- **One chat-completion reply-text reader for the dev UI setup route and
+  grounding (#1548).** The identical first-choice message extraction and
+  code-fence stripping written out in the setup route and
+  `generate_column_descriptions` now lives once in a private `_model_reply.py`
+  helper; both call sites use it. No behavior or public API change.
+
+- **One trace-search-result normalization for chain eval and trace export
+  (#1547).** The identical DataFrame-or-list normalization copied into
+  `_collect_chain_cases` and `export_traces` now lives once in a private
+  `_trace_records.py`; both import it. No behavior or public API change.
+
+- **One Lakebase row tags/metadata/embedding parser for the example and
+  memory stores (#1546).** The identical column parsing in `_row_to_example`
+  (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
+  lives once in a private `_lakebase_row.py`; both converters use it and keep
+  their old private names importable. No behavior or public API change.
+
+- **One attribute-or-dict-key lookup for the tool list and the Genie trace
+  reader (#1545).** The identical `_attr` / `_field` helper copied into
+  `_tools_list.py` and `genie_trace.py` now lives once in a private
+  `_attr_lookup.py`; both import it and keep their old private names
+  importable. No behavior or public API change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
@@ -95,6 +313,16 @@ All notable changes to apx-agent. Format loosely follows
   `_preview_override.py` helper that takes the environment variable name;
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
+
+### Fixed
+
+- **Async streaming through the gateway chat client works with traceparent
+  propagation on (#1572).** The per-request wrapper `get_llm` attaches wrapped
+  `_astream` as a plain coroutine, so any `async for` over a streamed async
+  call raised `TypeError`. `_astream` is now wrapped as an async generator
+  that yields through to the original — same chunks as without the wrapper —
+  and the `traceparent` header is still built per request from the active
+  span, at first iteration when the request goes out.
 
 ### Migration / behavior changes
 
@@ -1741,6 +1969,14 @@ handoff graph) describes the current graph and how wrappers should adapt.
   envelope validation refused the request. The curl now generates the id with
   `$(uuidgen)` — the envelope model requires a UUID, and a fresh one per
   invocation, since resubmitting the same id is treated as a retry. Docs only.
+
+### Removed
+
+- **The strands-migration example README (#1501).** Its invoke examples sent
+  the literal placeholder `"<uuid>"` as the envelope `id` and `session_id`, so
+  a reader copying them unchanged sent the text `<uuid>` where a UUID is
+  required. The walkthrough is removed rather than fixed; the example itself —
+  `before/`, `after/` and `MIGRATION.patch` — is unchanged.
 
 ## [0.7.3] — 2026-11-08
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from ._attr_lookup import _attr_lookup as _attr
 from ._doctor import _checking_principal, _uc_lookup_error
 from ._registry import held_privileges
 
@@ -85,14 +86,6 @@ class _Acc:
     entries: list[ToolEntry] = field(default_factory=list)
     failures: dict[str, list[_Failure]] = field(default_factory=dict)
     tag_failures: list[_Failure] = field(default_factory=list)
-
-
-def _attr(obj: Any, name: str) -> Any:
-    """Attribute (or dict key) lookup; None when absent. SDK objects, REST
-    dicts and test fakes all flow through here."""
-    if isinstance(obj, dict):
-        return obj.get(name)
-    return getattr(obj, name, None)
 
 
 def _str_attr(obj: Any, name: str) -> str | None:

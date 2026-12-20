@@ -45,6 +45,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from ._lakebase_engine import _import_sqlalchemy_or_raise
+from ._lakebase_row import _parse_row_columns
 from ._memory import (
     EmbeddingFn,
     Memory,
@@ -103,56 +104,20 @@ def _vector_literal(embedding: Sequence[float] | None) -> str | None:
 def _row_to_memory(row: Mapping[str, Any]) -> Memory:
     """Convert a SQL row to a :class:`Memory`.
 
-    Handles all the DB-type → Python-type quirks: pgvector strings, JSONB
-    coming back as a string from psycopg, TEXT[] arrays, epoch timestamps.
+    Column quirks (pgvector strings, JSONB coming back as a string from
+    psycopg, TEXT[] arrays) are parsed once by ``_parse_row_columns``; epoch
+    timestamps are converted here.
     """
-    tags_raw = row.get("tags")
-    if tags_raw is None:
-        tags: tuple[str, ...] = ()
-    elif isinstance(tags_raw, (list, tuple)):
-        tags = tuple(str(t) for t in tags_raw)
-    else:
-        # Unusual driver shape — best-effort
-        tags = (str(tags_raw),) if tags_raw else ()
-
-    metadata_raw = row.get("metadata")
-    if metadata_raw is None:
-        metadata: dict[str, Any] = {}
-    elif isinstance(metadata_raw, str):
-        try:
-            metadata = json.loads(metadata_raw)
-        except json.JSONDecodeError:
-            metadata = {}
-    elif isinstance(metadata_raw, dict):
-        metadata = dict(metadata_raw)
-    else:
-        metadata = {}
-
-    embedding_raw = row.get("embedding")
-    embedding: tuple[float, ...] | None
-    if embedding_raw is None:
-        embedding = None
-    elif isinstance(embedding_raw, str):
-        # pgvector returns '[v1,v2,...]'
-        stripped = embedding_raw.strip().strip("[]")
-        if not stripped:
-            embedding = ()
-        else:
-            embedding = tuple(float(v) for v in stripped.split(","))
-    elif isinstance(embedding_raw, (list, tuple)):
-        embedding = tuple(float(v) for v in embedding_raw)
-    else:
-        embedding = None
-
+    parsed = _parse_row_columns(row)
     return Memory(
         id=str(row["id"]),
         principal_id=str(row["principal_id"]),
         namespace=str(row.get("namespace") or "default"),
         content=str(row.get("content") or ""),
-        tags=tags,
+        tags=parsed.tags,
         importance=float(row.get("importance") or 0.0),
-        embedding=embedding,
-        metadata=metadata,
+        embedding=parsed.embedding,
+        metadata=parsed.metadata,
         created_at=_epoch_to_iso(row.get("created_at")),
         updated_at=_epoch_to_iso(row.get("updated_at")),
     )

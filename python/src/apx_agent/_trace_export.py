@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 from ._coerce import _coerce_int
 from ._data_governance import apply_default_agent_tags
 from ._sql import run_sql
+from ._trace_records import _trace_records
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
@@ -252,13 +253,7 @@ def export_traces(
         raise RuntimeError(f"mlflow.search_traces failed: {e}") from e
 
     # Handle both DataFrame and list returns
-    if hasattr(traces_raw, "to_dict"):
-        try:
-            traces_iter: Any = traces_raw.to_dict(orient="records")
-        except Exception:
-            traces_iter = []
-    else:
-        traces_iter = traces_raw or []
+    traces_iter = _trace_records(traces_raw)
 
     rows: list[dict[str, Any]] = []
     skipped = 0

@@ -13,6 +13,7 @@ design spec at `docs/superpowers/specs/2026-04-19-durable-workflows-design.md`.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Protocol, TypeVar, runtime_checkable
 
@@ -73,6 +74,13 @@ class StepFailedError(Exception):
     def __init__(self, step_key: str, message: str):
         super().__init__(message)
         self.step_key = step_key
+
+
+def _replay_cached_step(step_key: str, cached: StepRecord) -> Any:
+    """Shared replay rule for a previously recorded step: a completed step returns a deep copy of its output, any other status re-raises the stored failure."""
+    if cached.status == "completed":
+        return copy.deepcopy(cached.output)
+    raise StepFailedError(step_key, cached.error or "step failed")
 
 
 @runtime_checkable

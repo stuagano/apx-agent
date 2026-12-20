@@ -111,6 +111,38 @@ With `--experiment`, both runs are logged to one MLflow experiment, tagged
 `apx.handoff.role=current|supervisor` and with the dataset version, so
 they can be compared in the MLflow UI.
 
+### Parity mode — compare a source supervisor with its migration
+
+`--parity` retargets the same command at a migration: the *supervisor* is
+the source Supervisor Agent and the *current agent* is the migrated
+apx-agent app or local dev server (`--current-url`, or
+`--current-callable` for in-process iteration). It is also reachable as
+`apx-agent migrate parity DATASET --supervisor ID --current-url URL`, an
+alias for `handoff compare --parity`. Comparing is read-only toward the
+source — only its serving endpoint is invoked, with the same invocation
+path the default mode uses.
+
+In parity mode the cases carry expectations that are checked
+deterministically, not with a judge, so scorer bundles and `--experiment`
+do not apply:
+
+- `question` — one turn, or `turns` — the case's turns in order. A
+  multi-turn case runs as one conversation per target: every turn is sent
+  with the answers so far.
+- `route` — which route the case exercises (default `default`).
+- `forbidden` — substrings that must not appear in the answer.
+- `expected_tools` — tool names that must be called, read best-effort from
+  each target's response payload (Responses-API `function_call` items,
+  OpenAI-style `tool_calls`, or a name paired with `arguments`).
+
+A case passes for a target when the target answered without error, no
+forbidden substring appeared, and every expected tool was called. The
+report is a per-route table — pass rate and p50/p95 latency per target —
+with the counts of regressed (source passed, migrated failed), fixed
+(source failed, migrated passed) and both-fail cases, followed by a
+per-case diff naming each violated expectation and showing both answers.
+`--format json` carries the same report as JSON.
+
 ## What carries over, and what does not
 
 Carries over to the supervisor:
