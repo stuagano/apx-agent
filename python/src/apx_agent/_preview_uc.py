@@ -44,7 +44,6 @@ warehouse.
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from dataclasses import dataclass
@@ -55,6 +54,7 @@ import click
 
 from ._genie_access import GenieGrantPlan, _quoted, apply_grant_plan
 from ._preview_lakebase import read_preview_table
+from ._resource_spec import _resource_spec_identifiers
 from ._sql import run_sql
 from ._sql_escape import sql_str_literal
 from .catalog import UC_TABLE_OVERRIDES_ENV
@@ -143,39 +143,13 @@ def clone_schema_name(source_schema: str, slug: str) -> str:
 def _uc_table_identifiers(agent_py: Path) -> list[str]:
     """Statically read ``ResourceSpec("uc_table", "<table>")`` literals from agent.py.
 
-    Mirrors the Lakebase provider's reader: never imports, so ``--dry-run``
-    stays side-effect free and a static read cannot run another project's
-    import-time code. Specs attached dynamically (DataAgent grounding) are not
-    visible here — declare those under ``[tool.apx.preview] uc_tables``.
+    The shared static reader in ``_resource_spec`` never imports, so
+    ``--dry-run`` stays side-effect free and a static read cannot run another
+    project's import-time code. Specs attached dynamically (DataAgent
+    grounding) are not visible here — declare those under
+    ``[tool.apx.preview] uc_tables``.
     """
-    if not agent_py.is_file():
-        return []
-    try:
-        tree = ast.parse(agent_py.read_text())
-    except (OSError, SyntaxError, ValueError):
-        return []
-    found: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-        if name != "ResourceSpec":
-            continue
-        args: dict[str, Any] = {}
-        for position, key in enumerate(("kind", "identifier")):
-            if position >= len(node.args):
-                continue
-            arg = node.args[position]
-            if isinstance(arg, ast.Constant):
-                args[key] = arg.value
-        for keyword in node.keywords:
-            value = keyword.value
-            if keyword.arg in ("kind", "identifier") and isinstance(value, ast.Constant):
-                args[keyword.arg] = value.value
-        if args.get("kind") == "uc_table" and isinstance(args.get("identifier"), str):
-            found.append(args["identifier"])
-    return list(dict.fromkeys(found))
+    return _resource_spec_identifiers(agent_py, "uc_table")
 
 
 def _uc_include_list(cwd: Path) -> list[str]:
