@@ -1964,3 +1964,99 @@ class TestExistingAgentCard:
         )
         (tool,) = await agent.fetch_remote_tools()
         assert tool.name == "search"
+
+
+class TestSharedHttpPost:
+    """The one place that opens the client, posts JSON and raises on a bad
+    status is shared by the plain and durable remote paths."""
+
+    def _agent(self, durable_url: str | None = None) -> RemoteDatabricksAgent:
+        agent = make_plain_agent()
+        agent._durable_url = durable_url
+        return agent
+
+    def _patch_client(self, MockClient, resp):
+        instance = AsyncMock()
+        instance.post = AsyncMock(return_value=resp)
+        MockClient.return_value.__aenter__ = AsyncMock(return_value=instance)
+        MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
+        return instance
+
+    @pytest.mark.asyncio
+    async def test_post_via_http_success(self):
+        agent = self._agent()
+        resp = make_httpx_response(make_responses_payload("ok"))
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = self._patch_client(MockClient, resp)
+            data = await agent._post_via_http(
+                [Message(role="user", content="hi")], {"x-custom": "v"}
+            )
+
+        MockClient.assert_called_once_with(timeout=120.0)
+        url, kwargs = instance.post.await_args.args[0], instance.post.await_args.kwargs
+        assert url == "https://data-inspector.workspace.databricksapps.com/invocations"
+        assert kwargs["headers"] == {
+            "Content-Type": "application/json",
+            "x-custom": "v",
+        }
+        assert kwargs["json"] == {"input": [{"role": "user", "content": "hi"}]}
+        assert data == make_responses_payload("ok")
+        assert agent._last_http_url == url
+
+    @pytest.mark.asyncio
+    async def test_post_via_http_raises_reply_error_on_bad_status(self):
+        agent = self._agent()
+        agent._last_http_url = None
+        resp = make_httpx_response({"detail": "boom"}, status_code=502)
+
+        with patch("httpx.AsyncClient") as MockClient:
+            self._patch_client(MockClient, resp)
+            with pytest.raises(RuntimeError, match=r"returned 502: .*boom"):
+                await agent._post_via_http([Message(role="user", content="hi")], {})
+
+        assert agent._last_http_url is None
+
+    @pytest.mark.asyncio
+    async def test_post_durable_success(self):
+        agent = self._agent()
+        durable_url = "https://peer.example.com/invocations"
+        resp = make_httpx_response(
+            {"output": {"messages": [{"type": "ai", "content": "ok"}]}}
+        )
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = self._patch_client(MockClient, resp)
+            data = await agent._post_durable(
+                [Message(role="user", content="hi")], {"x-custom": "v"}, durable_url
+            )
+
+        MockClient.assert_called_once_with(timeout=120.0)
+        url, kwargs = instance.post.await_args.args[0], instance.post.await_args.kwargs
+        assert url == durable_url
+        assert kwargs["headers"] == {
+            "Content-Type": "application/json",
+            "x-custom": "v",
+        }
+        payload = kwargs["json"]
+        assert payload["input"] == [{"role": "user", "content": "hi"}]
+        assert set(payload) == {"id", "session_id", "input"}
+        assert data == {"messages": [{"role": "assistant", "content": "ok"}]}
+        assert agent._last_http_url == durable_url
+
+    @pytest.mark.asyncio
+    async def test_post_durable_raises_reply_error_on_bad_status(self):
+        agent = self._agent()
+        agent._last_http_url = None
+        resp = make_httpx_response({"detail": "boom"}, status_code=502)
+
+        with patch("httpx.AsyncClient") as MockClient:
+            self._patch_client(MockClient, resp)
+            with pytest.raises(RuntimeError, match=r"returned 502: .*boom"):
+                await agent._post_durable(
+                    [Message(role="user", content="hi")],
+                    {},
+                    "https://peer.example.com/invocations",
+                )
+
+        assert agent._last_http_url is None
