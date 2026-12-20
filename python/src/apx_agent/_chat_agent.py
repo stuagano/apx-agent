@@ -51,6 +51,7 @@ from ._audit import (
 from ._compaction import SUMMARY_PREFIX, maybe_compact_history
 from ._compile import _build_chat_databricks, compile_to_langgraph
 from ._request_context import extract_request_context
+from ._tool_args import _coerce_tool_args
 from ._conversation import (
     CompactionData,
     ConversationItem,
@@ -424,28 +425,6 @@ def _end_steering(conv_id: str | None) -> None:
 # ---------------------------------------------------------------------------
 # Message conversion: ChatAgentMessage ↔ langchain BaseMessage
 # ---------------------------------------------------------------------------
-
-
-def _coerce_tool_args(arguments: Any) -> dict[str, Any]:
-    """Coerce a tool-call ``arguments`` value to the dict langchain requires.
-
-    ``ChatAgentMessage`` tool calls carry ``arguments`` as a JSON string on the
-    wire (and so does anything round-tripped through ``session.history``);
-    langchain ``AIMessage.tool_calls[*].args`` validates as a dict and raises on
-    a string. Parse JSON strings; fall back to an empty dict for unparseable or
-    non-dict values rather than crashing the whole conversion.
-    """
-    import json
-
-    if isinstance(arguments, dict):
-        return arguments
-    if isinstance(arguments, str) and arguments.strip():
-        try:
-            parsed = json.loads(arguments)
-        except (ValueError, TypeError):
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
 
 
 def _to_langchain_messages(messages: list["ChatAgentMessage"]) -> list[Any]:

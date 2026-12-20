@@ -16,6 +16,16 @@ All notable changes to apx-agent. Format loosely follows
   coding-agent prompt for the rest of the migration. Every probe is a read,
   so checking a production supervisor never modifies it.
 
+### Changed
+
+- **One tool-call arguments coercion helper for the ChatAgent and Responses
+  hosts (#1526).** The identical `_coerce_tool_args` / `_coerce_args` helper
+  copied into `_chat_agent.py` and `_responses_agent.py` now lives once in a
+  private `_tool_args.py`; both hosts import it, and each keeps its old
+  private name (`_chat_agent._coerce_tool_args`,
+  `_responses_agent._coerce_args`) importable. No behavior or public API
+  change.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that
