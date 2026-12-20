@@ -65,6 +65,7 @@ workaround*; don't preserve it "just in case."
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from ._audit import TRACEPARENT_HEADER, gateway_traceparent
@@ -312,6 +313,9 @@ def _attach_gateway_traceparent(llm: Any) -> Any:
     sync, async and streaming. Same instance-attr wrap as
     ``_attach_gateway_denial``; the header build itself never raises (see
     ``gateway_traceparent``), so propagation failures never fail the call.
+    The async-generator path (``_astream``) is wrapped as an async generator
+    that yields through to the original (#1572), so ``async for`` keeps
+    working; the header builds at first iteration, when the request goes out.
     """
     for names, wrapped in (
         (("_generate", "_stream"), False),
@@ -322,7 +326,17 @@ def _attach_gateway_traceparent(llm: Any) -> Any:
             if original is None:
                 continue
 
-            if wrapped:
+            if wrapped and inspect.isasyncgenfunction(original.__func__):
+
+                async def _async_gen_wrapped(
+                    *args: Any, _original: Any = original, **kwargs: Any
+                ) -> Any:
+                    _with_traceparent(kwargs)
+                    async for chunk in _original(*args, **kwargs):
+                        yield chunk
+
+                object.__setattr__(llm, name, _async_gen_wrapped)
+            elif wrapped:
 
                 async def _async_wrapped(
                     *args: Any, _original: Any = original, **kwargs: Any

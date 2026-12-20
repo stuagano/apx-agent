@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 
@@ -10,6 +11,7 @@ from apx_agent.workflow import (
     RunFilter,
     StepFailedError,
 )
+from apx_agent.workflow.engine import StepRecord, _replay_cached_step
 from apx_agent.workflow.engine_delta import DeltaEngine, _esc
 
 
@@ -494,3 +496,50 @@ class TestDeltaEngine:
 
 async def _fail():
     raise AssertionError("handler must not run on replay of a completed step")
+
+
+class TestReplayCachedStep:
+    """Focused tests for the shared cached-step replay helper."""
+
+    @staticmethod
+    def _record(status: str, output: Any = None, error: str | None = None) -> StepRecord:
+        return StepRecord(step_key="k", status=status, output=output, error=error, recorded_at="t")
+
+    def test_completed_step_returns_deep_copy_of_output(self):
+        stored = {"nested": [1, 2]}
+        replayed = _replay_cached_step("k", self._record("completed", output=stored))
+        assert replayed == {"nested": [1, 2]}
+        # A deep copy, not the stored object: mutating the replay must not
+        # touch the record.
+        assert replayed is not stored
+        replayed["nested"].append(3)
+        assert stored["nested"] == [1, 2]
+
+    def test_completed_step_with_none_output_returns_none(self):
+        assert _replay_cached_step("k", self._record("completed", output=None)) is None
+
+    def test_failed_step_raises_with_stored_error(self):
+        with pytest.raises(StepFailedError) as excinfo:
+            _replay_cached_step("k", self._record("failed", error="boom"))
+        assert excinfo.value.step_key == "k"
+        assert "boom" in str(excinfo.value)
+
+    def test_failed_step_without_error_raises_default_message(self):
+        with pytest.raises(StepFailedError, match="step failed"):
+            _replay_cached_step("k", self._record("failed", error=None))
+
+    @pytest.mark.asyncio
+    async def test_no_cached_step_runs_handler_in_each_engine(self):
+        # Cache miss: neither engine reaches the replay helper; the handler
+        # runs and its result is recorded.
+        for engine in (InMemoryEngine(), _delta_engine()):
+            run_id = await engine.start_run("wf", {})
+            calls = 0
+
+            async def handler():
+                nonlocal calls
+                calls += 1
+                return {"n": calls}
+
+            assert await engine.step(run_id, "k", handler) == {"n": 1}
+            assert calls == 1
