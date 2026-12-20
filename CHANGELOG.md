@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One tool-name slugifier for publish, HTTP tools and MCP consumption
+  (#1566).** The slug rule duplicated into `_publish.py` now delegates to the
+  shared `_tool_slug._slug` with the same `"tool"` fallback; `_publish._slug`
+  stays importable and callable with one argument. No behavior or public API
+  change.
+
+
 - **One built-page server for the Topology and Discover dev UI routes
   (#1565).** The identical exists-check / 503 "not built" response /
   `FileResponse` serving copied into `topology_index` and `discover_ui` now
