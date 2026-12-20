@@ -102,6 +102,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One regular-expression compile check for the tenant and identity pattern
+  fields (#1595).** The identical `_compiles` field validator copied into
+  `TenantSqlConfig` (on `tenant_pattern`) and `QueryIdentityConfig` (on
+  `claim_pattern`) — try `re.compile(value)`, raise a `ValueError` naming the
+  field on `re.error` — now lives once in a private `_compiling_pattern`
+  helper in `_models.py` that takes the field name; both validators call it.
+  No behavior or public API change.
+
+
 - **One accessor for an agent's tool functions and sub-agent URLs (#1594).**
   The identical "if it's an `LlmAgent`, copy the attribute, else `[]`" logic in
   `_agent_tools` and `_agent_sub_agent_urls` (`_topology.py`) now lives once in
