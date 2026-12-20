@@ -13329,12 +13329,18 @@ def _echo_compare_report(report: "_handoff_compare.CompareReport") -> None:
 @click.option("--default-scorers/--no-default-scorers", default=True,
               help="Include the default judge scorers (default on).")
 @click.option("--max-turns", type=int, default=None, help="Score at most this many dataset records.")
+@click.option("--parity", is_flag=True,
+              help="Migration parity (#1520): compare the source supervisor with the migrated app "
+                   "or dev server (--current-url/--current-callable) on the dataset's "
+                   "deterministic expectations (route, turns, forbidden, expected_tools) — "
+                   "per-route pass rate and latency, regressed/fixed/both-fail counts and a "
+                   "per-case diff. Scorer bundles and --experiment are not used.")
 @click.option("--format", "fmt", type=click.Choice(["table", "json"]), default="table", show_default=True)
 def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: str | None,
                         current_callable: str | None, token: str | None, profile: str | None,
                         experiment: str | None, judge_model: str | None,
                         genie_scorers: bool, default_scorers: bool, max_turns: int | None,
-                        fmt: str) -> None:
+                        parity: bool, fmt: str) -> None:
     """Score DATASET against the current agent and a supervisor, side by side.
 
     DATASET is a local eval file or a catalog.schema.table Unity Catalog eval
@@ -13382,6 +13388,24 @@ def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: st
     case_count = len(data) if isinstance(data, list) else 0
 
     ws = _require_sdk(profile)
+    if parity:
+        from .migrate.parity import echo_parity_report, run_parity_compare
+
+        try:
+            report = run_parity_compare(
+                ws, data, supervisor_id=supervisor_id, dataset=dataset,
+                current_url=current_url, current_callable=current_callable,
+                token=token, profile=profile,
+            )
+        except _handoff_compare.HandoffCompareError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except RuntimeError as exc:  # token resolution failure
+            raise click.ClickException(str(exc)) from exc
+        if fmt == "json":
+            click.echo(json.dumps(asdict(report), indent=2, allow_nan=False))
+        else:
+            echo_parity_report(report)
+        return
     try:
         invocation = _handoff_compare.resolve_supervisor_invocation(ws, supervisor_id)
         if current_url is not None:
@@ -19788,6 +19812,40 @@ def migrate_preflight(supervisor: str, model: str, output: Path | None) -> None:
     if not report.ok:
         sys.exit(1)
     click.echo(f"\nwrote {report.prompt_path}")
+
+
+@migrate.command("parity")
+@click.argument("dataset", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--supervisor", "supervisor_id", required=True,
+              help="Source Supervisor Agent ID to compare against (read-only).")
+@click.option("--current-url", required=True,
+              help="Migrated apx-agent app or local dev server base URL (its /invocations endpoint).")
+@click.option("--token", default=None, help="Databricks bearer token for --current-url.")
+@click.option("--profile", default=None, help="Databricks CLI profile for the workspace client.")
+def migrate_parity(dataset: Path, supervisor_id: str, current_url: str,
+                   token: str | None, profile: str | None) -> None:
+    """Compare a source Supervisor Agent with the migrated agent (read-only) (#1520).
+
+    Alias of `handoff compare --parity`: sends each case's turns to both
+    targets and reports per-route pass rate and latency, the regressed /
+    fixed / both-fail counts and a per-case diff. Only the supervisor's
+    serving endpoint is invoked; nothing on the source is modified.
+    """
+    from . import _handoff_compare
+    from ._eval_datasets import eval_rows_from_file
+    from .migrate.parity import echo_parity_report, run_parity_compare
+
+    ws = _require_sdk(profile)
+    try:
+        report = run_parity_compare(
+            ws, eval_rows_from_file(dataset), supervisor_id=supervisor_id,
+            dataset=str(dataset), current_url=current_url, token=token,
+        )
+    except _handoff_compare.HandoffCompareError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except RuntimeError as exc:  # token resolution failure
+        raise click.ClickException(str(exc)) from exc
+    echo_parity_report(report)
 
 
 # Names the navigation tests import. ``main`` is the real Click root.
