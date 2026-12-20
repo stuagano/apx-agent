@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `Annotated` marker scan for the FastAPI and state dependency checks
+  (#1605).** The identical `get_origin(annotation) is Annotated` gate and
+  `get_args` scan copied into `_is_fastapi_dependency` and
+  `_is_state_dependency` (`_inspection.py`) now lives once in a private
+  `_annotated_args` helper; each checker keeps its own metadata test
+  (`isinstance` vs identity). No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
