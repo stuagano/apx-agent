@@ -2,8 +2,11 @@
 
 A composition registry's agent leaves can declare ``subscriptions`` — pure
 JSON: an ``event_type`` and/or a ``source_agent``, plus declarative payload
-conditions (``equals``, ``is_true``, ``greater_than``). No code lives in the
-registry; :func:`registry_subscribers` pairs the declarations with invokers.
+conditions (``equals``/``eq``, ``ne``, ``greater_than``/``gt``, ``gte``,
+``lt``, ``lte``, ``in``, ``exists``, ``is_true``/``truthy`` over a possibly
+dotted ``field`` path). The registry can also declare top-level
+``subscriptions``, each naming its subscriber. No code lives in the registry;
+:func:`registry_subscribers` pairs the declarations with invokers.
 
 :class:`EventDispatcher` is an :class:`~apx_agent._event_sink.EventSink`
 wrapper. Each event first goes to the wrapped (persisting) sink; then matching
@@ -15,7 +18,13 @@ Safety rules, all enforced here:
 
 - **Dedupe** on a fingerprint of (subscriber, scope key, triggering payload);
   the scope key is the event's ``request_id`` unless the app passes
-  ``scope_key=``. A duplicate emits a ``subscription.skipped`` event.
+  ``scope_key=`` (a callable) or ``scope_field=`` (a possibly dotted path
+  into the event, e.g. a request-context field). Payload keys named in
+  ``fingerprint_excludes=`` stay out of the fingerprint, and the fingerprints
+  live in a :class:`DedupeStore` — in-memory by default, or an app-provided
+  store (``dedupe_store=``) so they survive a restart. A duplicate emits a
+  ``subscription.skipped`` event, renamed per subscription by
+  ``skipped_event_type`` (e.g. ``<subscriber>.skipped``).
 - **Depth cap and cycle blocking**: a chain longer than ``max_depth`` stops
   (``subscription.skipped``, reason ``max_depth``), and a subscriber that
   already produced an event in the current chain is not invoked again
@@ -43,11 +52,11 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Coroutine, Mapping
+from collections.abc import Collection, Coroutine, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple, Protocol
 
 from pydantic import BaseModel, ValidationError
 
@@ -61,7 +70,16 @@ SUBSCRIPTION_FAILED = "subscription.failed"
 SUBSCRIPTION_SKIPPED = "subscription.skipped"
 # Failed/skipped events are forwarded to the wrapped sink but never matched —
 # they are diagnostics, not steps, and matching them could loop on failures.
+# Per-subscription skip names (``<subscriber>.skipped``) share the suffixes.
 _NON_DISPATCHABLE = frozenset({SUBSCRIPTION_FAILED, SUBSCRIPTION_SKIPPED})
+_DIAGNOSTIC_SUFFIXES = (".failed", ".skipped")
+
+
+def _dispatchable(event: Mapping[str, Any]) -> bool:
+    type_ = event.get("type")
+    if not isinstance(type_, str):
+        return True  # as before: only known diagnostic type names are excluded
+    return type_ not in _NON_DISPATCHABLE and not type_.endswith(_DIAGNOSTIC_SUFFIXES)
 
 Invoker = Callable[[dict[str, Any], dict[str, Any]], Any]
 """Runs a subscriber: ``(payload, request) -> output``, sync or awaitable.
@@ -83,6 +101,33 @@ class Subscriber:
     invoke: Invoker
 
 
+class DedupeStore(Protocol):
+    """Where the dispatcher keeps seen dedupe fingerprints.
+
+    The default :class:`InMemoryDedupeStore` forgets on restart; an app passes
+    its own store (e.g. backed by its database) via ``EventDispatcher(
+    dedupe_store=...)`` so fingerprints persist. Called under the dispatcher's
+    lock, so a store needs no internal locking.
+    """
+
+    def has(self, fingerprint: str) -> bool: ...
+
+    def add(self, fingerprint: str) -> None: ...
+
+
+class InMemoryDedupeStore:
+    """The default :class:`DedupeStore`: a process-local set of fingerprints."""
+
+    def __init__(self) -> None:
+        self._seen: set[str] = set()
+
+    def has(self, fingerprint: str) -> bool:
+        return fingerprint in self._seen
+
+    def add(self, fingerprint: str) -> None:
+        self._seen.add(fingerprint)
+
+
 def registry_subscribers(
     registry: CompositionRegistry,
     invokers: Mapping[str, Invoker],
@@ -98,8 +143,12 @@ def registry_subscribers(
     :raises ValueError: If a declaring entry has no invoker, naming the entry.
     """
     subscribers: dict[str, Subscriber] = {}
+    top_level: dict[str, list[SubscriptionSpec]] = {}
+    for declared in registry.subscriptions or ():
+        top_level.setdefault(declared.subscriber, []).append(declared)
     for agent_id, entry in registry.agents.items():
-        if not entry.subscriptions:
+        specs = [*(entry.subscriptions or ()), *top_level.get(agent_id, ())]
+        if not specs:
             continue
         invoker = invokers.get(agent_id)
         if invoker is None:
@@ -108,7 +157,7 @@ def registry_subscribers(
             )
         subscribers[agent_id] = Subscriber(
             agent_id=agent_id,
-            subscriptions=tuple(entry.subscriptions),
+            subscriptions=tuple(specs),
             input_model=(
                 contract_model(entry.input, name_hint=f"{agent_id}_input")
                 if entry.input is not None
@@ -150,6 +199,55 @@ def _request_scope(event: dict[str, Any]) -> str:
     return request_id if isinstance(request_id, str) else ""
 
 
+def _event_field_scope(field: str) -> Callable[[dict[str, Any]], str]:
+    """Dedupe scope from a (possibly dotted) event field, e.g. a request context."""
+
+    def scope(event: dict[str, Any]) -> str:
+        value, found = _resolve_field(event, field)
+        if not found or value is None:
+            return ""
+        return value if isinstance(value, str) else str(value)
+
+    return scope
+
+
+class _Resolved(NamedTuple):
+    """A resolved payload field: its value, and whether the path exists."""
+
+    value: Any
+    found: bool
+
+
+def _resolve_field(payload: Mapping[str, Any], field: str) -> _Resolved:
+    """Resolve a condition/scope ``field`` against a mapping.
+
+    A literal top-level key wins (keys containing dots keep working); a dotted
+    path then resolves through nested mappings. A missing segment resolves to
+    ``(None, False)``, never an error.
+    """
+    if field in payload:
+        return _Resolved(payload[field], True)
+    if "." not in field:
+        return _Resolved(None, False)
+    current: Any = payload
+    for segment in field.split("."):
+        if not isinstance(current, Mapping) or segment not in current:
+            return _Resolved(None, False)
+        current = current[segment]
+    return _Resolved(current, True)
+
+
+def _equals(value: Any, expected: Any) -> bool:
+    if isinstance(expected, bool) != isinstance(value, bool):
+        return False  # Python equality would make True == 1; the registry means types
+    return value == expected
+
+
+_COMPARATORS = frozenset(
+    {"equals", "eq", "ne", "greater_than", "gt", "gte", "lt", "lte", "in_", "is_true", "truthy"}
+)
+
+
 def _matches(event: Mapping[str, Any], spec: SubscriptionSpec) -> bool:
     if spec.event_type is not None and event.get("type") != spec.event_type:
         return False
@@ -157,22 +255,36 @@ def _matches(event: Mapping[str, Any], spec: SubscriptionSpec) -> bool:
         return False
     payload = event.get("payload")
     for condition in spec.conditions:
-        if not isinstance(payload, Mapping) or condition.field not in payload:
-            return False
-        if not _condition_holds(payload[condition.field], condition):
+        value, found = _resolve_field(payload if isinstance(payload, Mapping) else {}, condition.field)
+        if not _condition_holds(value, found, condition):
             return False
     return True
 
 
-def _condition_holds(value: Any, condition: Any) -> bool:
-    if "equals" in condition.model_fields_set:
-        expected = condition.equals
-        if isinstance(expected, bool) != isinstance(value, bool):
-            return False  # Python equality would make True == 1; the registry means types
-        return value == expected
-    if "is_true" in condition.model_fields_set:
-        return value is condition.is_true
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > condition.greater_than
+def _condition_holds(value: Any, found: bool, condition: Any) -> bool:
+    if "exists" in condition.model_fields_set:
+        return found is condition.exists
+    if not found:
+        return False  # a missing payload field never matches, as before
+    name = next(name for name in condition.model_fields_set if name in _COMPARATORS)
+    expected = getattr(condition, name)
+    if name in ("equals", "eq"):
+        return _equals(value, expected)
+    if name == "ne":
+        return not _equals(value, expected)
+    if name == "in_":
+        return any(_equals(value, item) for item in expected)
+    if name in ("is_true", "truthy"):
+        return value is expected
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False  # ordering comparators match numbers only
+    if name in ("greater_than", "gt"):
+        return value > expected
+    if name == "gte":
+        return value >= expected
+    if name == "lt":
+        return value < expected
+    return value <= expected  # lte
 
 
 class EventDispatcher:
@@ -190,6 +302,14 @@ class EventDispatcher:
     is invoked with ``(payload, request)``; its validated output becomes a new
     ``step.output`` event with ``parent_event_id``, dispatched like any other
     event. ``emit`` never raises.
+
+    Optional constructor arguments, all defaulting to the behavior above:
+    ``dedupe_store=`` persists dedupe fingerprints in an app-provided
+    :class:`DedupeStore`, ``scope_field=`` takes the dedupe scope from a
+    (possibly dotted) event field instead of ``request_id``, and
+    ``fingerprint_excludes=`` names payload keys that stay out of the
+    fingerprint. ``scope_key=`` (a callable) keeps working; pass it or
+    ``scope_field=``, not both.
     """
 
     def __init__(
@@ -200,17 +320,25 @@ class EventDispatcher:
         max_depth: int = 8,
         max_concurrency: int = 4,
         scope_key: Callable[[dict[str, Any]], str] | None = None,
+        scope_field: str | None = None,
+        dedupe_store: DedupeStore | None = None,
+        fingerprint_excludes: Collection[str] | None = None,
     ) -> None:
         if max_depth < 1:
             raise ValueError("max_depth must be at least 1")
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be at least 1")
+        if scope_key is not None and scope_field is not None:
+            raise ValueError("pass only one of scope_key= or scope_field=")
+        if scope_field is not None and not scope_field:
+            raise ValueError("scope_field must be a non-empty field path")
         self._sink = sink
         self._subscribers: dict[str, Subscriber] = dict(subscribers or {})
         self._max_depth = max_depth
         self._max_concurrency = max_concurrency
-        self._scope_key = scope_key or _request_scope
-        self._seen: set[str] = set()
+        self._scope_key = scope_key or (_event_field_scope(scope_field) if scope_field else _request_scope)
+        self._dedupe: DedupeStore = dedupe_store if dedupe_store is not None else InMemoryDedupeStore()
+        self._fingerprint_excludes = frozenset(fingerprint_excludes or ())
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pending: set[Future[None]] = set()
@@ -230,7 +358,7 @@ class EventDispatcher:
     def _emit(self, event: dict[str, Any], chain: _Chain) -> None:
         event.setdefault("event_id", _new_event_id())
         self._forward(event)
-        if event.get("type") in _NON_DISPATCHABLE or not self._subscribers:
+        if not _dispatchable(event) or not self._subscribers:
             return
         self._schedule(self._dispatch(event, chain))
 
@@ -285,27 +413,36 @@ class EventDispatcher:
             self._skipped(event, "max_depth", f"chain depth reached {self._max_depth}")
             return
         for subscriber in self._subscribers.values():
-            if not any(_matches(event, spec) for spec in subscriber.subscriptions):
+            matched = next((spec for spec in subscriber.subscriptions if _matches(event, spec)), None)
+            if matched is None:
                 continue
+            skip_type = matched.skipped_event_type or SUBSCRIPTION_SKIPPED
             if subscriber.agent_id in chain.agents:
-                self._skipped(event, "cycle", f"{subscriber.agent_id!r} already ran in this chain")
+                self._skipped(event, "cycle", f"{subscriber.agent_id!r} already ran in this chain", skip_type)
                 continue
             if not self._claim(subscriber.agent_id, chain.scope, event.get("payload")):
                 self._skipped(
                     event, "duplicate",
                     f"{subscriber.agent_id!r} already dispatched this payload in scope {chain.scope!r}",
+                    skip_type,
                 )
                 continue
             self._schedule(self._invoke(event, subscriber, chain))
 
-    def _claim(self, subscriber_id: str, scope: str, payload: Any) -> bool:
-        fingerprint = hashlib.sha256(
-            json.dumps([subscriber_id, scope, payload], sort_keys=True, default=repr).encode()
+    def _fingerprint(self, subscriber_id: str, scope: str, payload: Any) -> str:
+        material: Any = payload
+        if self._fingerprint_excludes and isinstance(payload, Mapping):
+            material = {key: value for key, value in payload.items() if key not in self._fingerprint_excludes}
+        return hashlib.sha256(
+            json.dumps([subscriber_id, scope, material], sort_keys=True, default=repr).encode()
         ).hexdigest()
+
+    def _claim(self, subscriber_id: str, scope: str, payload: Any) -> bool:
+        fingerprint = self._fingerprint(subscriber_id, scope, payload)
         with self._lock:
-            if fingerprint in self._seen:
+            if self._dedupe.has(fingerprint):
                 return False
-            self._seen.add(fingerprint)
+            self._dedupe.add(fingerprint)
             return True
 
     async def _invoke(self, event: dict[str, Any], subscriber: Subscriber, chain: _Chain) -> None:
@@ -380,10 +517,10 @@ class EventDispatcher:
         })
         logger.warning("event dispatcher: subscriber %r failed: %s", subscriber.agent_id, error)
 
-    def _skipped(self, event: dict[str, Any], reason: str, detail: str) -> None:
+    def _skipped(self, event: dict[str, Any], reason: str, detail: str, type_: str = SUBSCRIPTION_SKIPPED) -> None:
         self._forward({
             "agent": event.get("agent"),
-            "type": SUBSCRIPTION_SKIPPED,
+            "type": type_,
             "payload": {},
             "reason": reason,
             "detail": detail,
