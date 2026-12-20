@@ -109,6 +109,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One fail-closed guard for native policy apply and verify (#1639).** The
+  identical `_require_profile(profile)` call plus the
+  `ServicePolicyCapabilityError` on unsupported operations written out at the
+  top of `apply_native_policy_plan` and `verify_native_policy_plan`
+  (`_service_policies_native.py`) now lives once in a private
+  `_require_executable_plan` helper in the same module; both entry points call
+  it and the profile check still runs first, before any transport call. No
+  behavior or public API change.
+
+
 - **One before_model hook check for `on_llm_start` and `on_chat_model_start`
   (#1637).** The duplicated None check, `_run_hook` call and log-and-reraise
   in `_callbacks.py` now live once in a private `_fire_before_model` helper;
