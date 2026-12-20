@@ -102,6 +102,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One fail-closed guard for native policy apply and verify (#1639).** The
+  identical `_require_profile(profile)` call plus the
+  `ServicePolicyCapabilityError` on unsupported operations written out at the
+  top of `apply_native_policy_plan` and `verify_native_policy_plan`
+  (`_service_policies_native.py`) now lives once in a private
+  `_require_executable_plan` helper in the same module; both entry points call
+  it and the profile check still runs first, before any transport call. No
+  behavior or public API change.
+
 - **One human-source conversion for the trace feedback MLflow wrappers
   (#1577).** The identical string-source-to-`AssessmentSource` conversion in
   `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
