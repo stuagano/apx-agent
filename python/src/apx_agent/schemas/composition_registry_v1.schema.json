@@ -1,5 +1,67 @@
 {
   "$defs": {
+    "DeclaredSubscription": {
+      "additionalProperties": false,
+      "description": "A top-level subscription: a :class:`SubscriptionSpec` plus the\n``subscriber`` \u2014 an ``agents`` entry id \u2014 it dispatches to, declared in\nthe registry's top-level ``subscriptions`` list instead of on the leaf.",
+      "properties": {
+        "conditions": {
+          "items": {
+            "$ref": "#/$defs/SubscriptionCondition"
+          },
+          "title": "Conditions",
+          "type": "array"
+        },
+        "event_type": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Type"
+        },
+        "skipped_event_type": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skipped Event Type"
+        },
+        "source_agent": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Agent"
+        },
+        "subscriber": {
+          "minLength": 1,
+          "title": "Subscriber",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subscriber"
+      ],
+      "title": "DeclaredSubscription",
+      "type": "object"
+    },
     "HandoffSpec": {
       "additionalProperties": false,
       "description": "A handoff composition: members that may transfer control to each other,\nand the member every conversation starts with.\n\nThe optional fields pass straight to ``HandoffAgent``: ``max_handoffs``,\n``transfer_ends_turn``, the per-member ``handoffs`` allowlist (#1452),\nand the ``model`` / ``description`` settings.",
@@ -397,8 +459,29 @@
     },
     "SubscriptionCondition": {
       "additionalProperties": false,
-      "description": "One declarative payload condition: a top-level payload ``field`` and\nexactly one comparator.\n\n``equals`` matches the value (booleans only ever equal booleans),\n``is_true`` matches the boolean exactly, ``greater_than`` matches a\nnumber. Declaring none or more than one comparator is an error naming the\nfield; a missing payload field simply never matches.",
+      "description": "One declarative payload condition: a payload ``field`` and exactly one\ncomparator.\n\n``field`` names a payload field; a dotted path (``a.b.c``) resolves\nthrough nested payload objects, and a missing segment never matches.\n\nComparators \u2014 exactly one per condition (an alias pair counts once):\n``equals``/``eq`` matches the value (booleans only ever equal booleans),\n``ne`` is its negation, ``greater_than``/``gt``, ``gte``, ``lt`` and\n``lte`` match a number, ``in`` matches any listed value, ``exists``\nmatches the field's presence (``exists: false`` its absence), and\n``is_true``/``truthy`` matches the boolean exactly. Declaring none or\nmore than one comparator is an error naming the field; a missing payload\nfield simply never matches (except ``exists``, which is about presence).",
       "properties": {
+        "eq": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Eq"
+        },
         "equals": {
           "anyOf": [
             {
@@ -420,6 +503,18 @@
           "default": null,
           "title": "Equals"
         },
+        "exists": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exists"
+        },
         "field": {
           "minLength": 1,
           "title": "Field",
@@ -440,6 +535,64 @@
           "default": null,
           "title": "Greater Than"
         },
+        "gt": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gt"
+        },
+        "gte": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gte"
+        },
+        "in": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "In"
+        },
         "is_true": {
           "anyOf": [
             {
@@ -451,6 +604,69 @@
           ],
           "default": null,
           "title": "Is True"
+        },
+        "lt": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lt"
+        },
+        "lte": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lte"
+        },
+        "ne": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ne"
+        },
+        "truthy": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Truthy"
         }
       },
       "required": [
@@ -461,7 +677,7 @@
     },
     "SubscriptionSpec": {
       "additionalProperties": false,
-      "description": "One event subscription: which events a leaf agent subscribes to, and\nthe declarative payload conditions that narrow the match (#1541).\n\n``event_type`` matches the event's ``type`` and ``source_agent`` its\n``agent``; an omitted field matches any value, so at least one must be\ndeclared. All listed ``conditions`` must hold; a missing payload field\nnever matches. The registry holds data only \u2014 no expressions, imports or\ncode.",
+      "description": "One event subscription: which events a leaf agent subscribes to, and\nthe declarative payload conditions that narrow the match (#1541).\n\n``event_type`` matches the event's ``type`` and ``source_agent`` its\n``agent``; an omitted field matches any value, so at least one must be\ndeclared. All listed ``conditions`` must hold; a missing payload field\nnever matches. ``skipped_event_type`` optionally renames the\n``subscription.skipped`` event this subscription's skips emit (e.g.\n``<subscriber>.skipped``). The registry holds data only \u2014 no expressions,\nimports or code.",
       "properties": {
         "conditions": {
           "items": {
@@ -482,6 +698,19 @@
           ],
           "default": null,
           "title": "Event Type"
+        },
+        "skipped_event_type": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skipped Event Type"
         },
         "source_agent": {
           "anyOf": [
@@ -588,7 +817,7 @@
   "$id": "https://github.com/stuagano/apx-agent/blob/main/python/src/apx_agent/schemas/composition_registry_v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A declarative composition registry (v1).\n\n``agents`` declares the entries. ``compositions`` optionally declares\ncompositions whose ids may repeat an agent entry's id \u2014 a sequence named\nlike one of its steps. References resolve to the ``agents`` entry first,\nand a shared-id composition builds under ``<id>#composition``.",
+  "description": "A declarative composition registry (v1).\n\n``agents`` declares the entries. ``compositions`` optionally declares\ncompositions whose ids may repeat an agent entry's id \u2014 a sequence named\nlike one of its steps. References resolve to the ``agents`` entry first,\nand a shared-id composition builds under ``<id>#composition``.\n``subscriptions`` optionally declares event subscriptions at the top\nlevel, each naming its subscriber \u2014 an alternative to per-leaf\n``subscriptions``.",
   "properties": {
     "agents": {
       "additionalProperties": {
@@ -604,6 +833,21 @@
       },
       "title": "Compositions",
       "type": "object"
+    },
+    "subscriptions": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/DeclaredSubscription"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subscriptions"
     },
     "tools": {
       "additionalProperties": {

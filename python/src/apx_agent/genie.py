@@ -33,7 +33,7 @@ import re
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -269,20 +269,28 @@ def sweep_genie_conversations(
     return deleted
 
 
+def _first_attachment_value(
+    msg: Any, get_field: Callable[[Any], Any], get_nested: Callable[[Any], Any]
+) -> str:
+    """Return str() of the first attachment whose field and nested value are both truthy."""
+    for att in (msg.attachments or []):
+        field = get_field(att)
+        if not field:
+            continue
+        nested = get_nested(field)
+        if nested:
+            return str(nested)
+    return ""
+
+
 def _extract_text(msg: Any) -> str:
     """Pull the narrative text answer out of a Genie message's attachments."""
-    for att in (msg.attachments or []):
-        if att.text and att.text.content:
-            return str(att.text.content)
-    return ""
+    return _first_attachment_value(msg, lambda att: att.text, lambda text: text.content)
 
 
 def _extract_generated_sql(msg: Any) -> str:
     """Pull the SQL Genie generated out of a query attachment."""
-    for att in (msg.attachments or []):
-        if att.query and att.query.query:
-            return str(att.query.query)
-    return ""
+    return _first_attachment_value(msg, lambda att: att.query, lambda query: query.query)
 
 
 @dataclass
