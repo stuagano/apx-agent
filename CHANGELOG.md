@@ -78,6 +78,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One cancellation-token lifecycle for the sync and async `cancellable`
+  wrappers (#1603).** The identical setup and cleanup copied into `_wrapper`
+  and `_async_wrapper` (`_cancellation.py`) — creating the `CancelToken`,
+  registering it when a registry is given, injecting it as `cancel_token` for
+  cooperative targets via `setdefault`, and unregistering it in `finally` —
+  now lives once in a private `_token_lifecycle` context manager; both
+  wrappers run their supervised call inside it. No behavior or public API
+  change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
