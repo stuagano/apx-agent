@@ -109,6 +109,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One violation message for the handoff non-fully-qualified table check
+  (#1645).** The identical
+  `"{location} references non-fully-qualified table {ref!r} (want catalog.schema.table)"`
+  f-string written out in `check_tables_fqn` (`_handoff_lint.py`) for a string
+  under a table key and for a string inside a `tables` list now lives once in
+  a private `_fqn_violation` helper; both call sites use it, keeping their own
+  locations (`here` vs `here[i]`). No behavior or public API change.
+
 - **One failed-tool-call record for the OpenAI-compatible executor (#1642).**
   The error `ToolCallComplete` yield and the `{"error": ...}` tool message
   append written out twice in `OpenAICompatExecutor.run_turn`
