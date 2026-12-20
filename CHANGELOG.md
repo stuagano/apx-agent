@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One attachment-field lookup for the two Genie message extractors (#1596).**
+  The identical loop copied into `_extract_text` and `_extract_generated_sql`
+  (`genie.py`) — returning `str(...)` of the first attachment whose field and
+  nested value are both truthy, `""` otherwise — now lives once in a private
+  `_first_attachment_value` helper; both extractors call it with their own
+  field accessors. No behavior or public API change.
+
 - **One regular-expression compile check for the tenant and identity pattern
   fields (#1595).** The identical `_compiles` field validator copied into
   `TenantSqlConfig` (on `tenant_pattern`) and `QueryIdentityConfig` (on
