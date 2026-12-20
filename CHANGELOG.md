@@ -8,6 +8,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Offline plan application (`apx-agent migrate apply`, #1518).** The new
+  command writes a reviewed `migrate plan` mapping into an existing apx
+  scaffold: the rewritten instructions, generated Knowledge Assistant document
+  tools and turn limit go into `agent.py`'s agent declaration, the platform
+  bindings into `agent.toml` `[[tools]]`, the user API scopes the tools need
+  into `[auth.user]` (with `required = true`), and the generated Genie Agent
+  into a pushable `genie-spaces/<name>.json`. It refuses a plan with
+  unresolved blockers, validates every anchor before any write (a failed apply
+  never leaves a half-migrated project), preserves TOML formatting outside the
+  values being set, and is idempotent — a rerun with the same plan changes
+  nothing. Offline: no API calls, and only the target project is written.
+
 - **Offline migration planning (`apx-agent migrate plan`, #1516).** The new
   command reads a saved `migrate export-supervisor` or `migrate export-ka`
   JSON file and maps every source tool to an apx-agent or Agent Bricks

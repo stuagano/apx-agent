@@ -73,6 +73,7 @@ apx-agent migrate export-ka --supervisor <supervisor-id> --output ka.json   # ex
 apx-agent migrate ka-to-genie --ka <ka-id> --warehouse <warehouse-id>   # dry run: plan the Genie Agent (Agent mode) over the KA's volumes, plus Vector Search tools for index sources, with grounding rules
 apx-agent migrate ka-to-genie --from ka.json --create   # create the Genie Agent from a saved export (dry run by default; --create is the only step that writes)
 apx-agent migrate plan supervisor.export.json --warehouse <warehouse-id>   # offline tool mapping from a saved export: mapping.json + mapping.md + instructions.md; exits 2 with a blocker list when a tool type needs a decision; see docs/design/migrate-plan-format.md
+apx-agent migrate apply mapping.json --project my-agent   # offline: write a reviewed plan into an apx scaffold (instructions, [[tools]] bindings, generated document tools, user-auth scopes, turn limit); idempotent; refuses a plan with unresolved blockers; see docs/design/migrate-plan-format.md
 ```
 
 ## Native App release snapshots
