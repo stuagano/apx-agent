@@ -9,9 +9,12 @@ A GitHub issue and its bead share the issue URL as external_ref. Opening the
 issue creates the bead. Closing the issue closes that bead, and reopening the
 issue reopens it. The daily sync does the same for issues that already moved.
 
-A merged pull request closes only the bead for each issue it links with a
-closing keyword (Fixes/Closes #N and the other GitHub keywords) in the title
-or body; a bead id merely named in the title, body, or branch never closes.
+A merged pull request closes the bead of each issue it links with a closing
+keyword (Fixes/Closes #N and the other GitHub keywords) in the title or body,
+and any issue-less bead named on its own `Bead: <id>` line in the body; the
+same graded-checklist gate applies to both. A bead id merely named in the
+title, other body text, or branch never closes, and a `Bead:`-named bead that
+has a linked GitHub issue still follows that issue.
 --force overrides the assignee when there is no open blocker or every open
 blocker is an intake-hold gate; any other open blocker leaves the bead open.
 The linked GitHub issue is closed
@@ -53,6 +56,9 @@ NOT_A_BEAD = frozenset({"apx-agent"})
 BEAD_ID = re.compile(
     r"(?<![A-Za-z0-9])apx-(?:merge-slot|[a-z0-9]{3,8}(?:\.[0-9]+)?)(?![A-Za-z0-9])"
 )
+# A `Bead: <id>` line names a bead for the merge close; an id mentioned
+# anywhere else in a PR never closes anything. The id must be alone on the line.
+_BEAD_LINE = re.compile(r"(?im)^[ \t]*Bead:[ \t]+(" + BEAD_ID.pattern + r")[ \t]*$")
 # GitHub's closing keywords. Longer forms come first so "closes" is not read
 # as "close". The number has to follow on the same line; "fixed in #12" does not.
 _CLOSING_ISSUE = re.compile(
@@ -143,6 +149,15 @@ def referenced_bead_ids(title: str, body: str, branch: str) -> list[str]:
                 continue
             seen.add(bead_id)
             found.append(bead_id)
+    return found
+
+
+def bead_line_ids(body: str) -> list[str]:
+    """Bead ids on their own `Bead: <id>` line of a PR body, in order, without duplicates."""
+    found: list[str] = []
+    for match in _BEAD_LINE.finditer(body):
+        if match.group(1) not in found:
+            found.append(match.group(1))
     return found
 
 
@@ -371,6 +386,12 @@ def show_bead(cwd: Path, bead_id: str) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise SystemExit(f"bd show {bead_id} did not return an object")
     return row
+
+
+def linked_issue_url(row: dict[str, Any]) -> str:
+    """The GitHub issue URL linked to a bead, or "" when the bead has no linked issue."""
+    value = row.get("external_ref")
+    return value if isinstance(value, str) else ""
 
 
 def blocking_ids(row: dict[str, Any]) -> list[str]:
@@ -790,6 +811,42 @@ class MergeGateOutcome:
     hive_changed: bool
 
 
+@dataclass(frozen=True)
+class BeadGateClose:
+    may_close: bool
+    hive_changed: bool
+    outcome: str
+
+
+def gate_and_close_one(
+    cwd: Path,
+    bead_id: str,
+    pr: PrSnapshot,
+    reason: str,
+    *,
+    dry_run: bool,
+) -> BeadGateClose:
+    """Run the merge gate on one of a merged PR's beads, then close it.
+
+    An already-closed bead skips the gate, so a re-run never re-grades or
+    re-closes it. ``outcome`` is "" when the gate held the bead open.
+    """
+    hive_changed = False
+    if show_bead(cwd, bead_id)["status"] != "closed":
+        gate = apply_merge_gate(cwd, bead_id, pr, dry_run=dry_run)
+        hive_changed = gate.hive_changed
+        if not gate.may_close:
+            return BeadGateClose(False, hive_changed, "")
+    outcome = close_bead(
+        cwd,
+        bead_id,
+        reason,
+        dry_run=dry_run,
+        force=merge_close_force(cwd, bead_id),
+    )
+    return BeadGateClose(True, hive_changed, outcome)
+
+
 def apply_merge_gate(
     cwd: Path,
     bead_id: str,
@@ -1185,9 +1242,14 @@ def pr_fields(event: dict[str, Any]) -> PrFields:
 
 
 def checklist_count_gap(cwd: Path, repository: str, title: str, body: str) -> str:
-    """Why a closing PR's graded checklist has fewer items than a bead it closes, or ""."""
+    """Why a PR's graded checklist would hold the beads its merge would close, or "".
+
+    Covers the beads of closing-keyword issues and, with the same fully-checked
+    and item-count rule, issue-less beads named on a `Bead: <id>` line.
+    """
     numbers = closing_issue_numbers(f"{title}\n{body}")
-    if not numbers or repository == "":
+    named = bead_line_ids(body)
+    if (not numbers and not named) or repository == "":
         return ""
     graded = graded_checklist(body)
     short: list[str] = []
@@ -1199,11 +1261,38 @@ def checklist_count_gap(cwd: Path, repository: str, title: str, body: str) -> st
                 f"the graded checklist has {len(graded)} item(s) but bead {bead_id} has "
                 f"{count} acceptance criterion(s)"
             )
+    for bead_id in named:
+        try:
+            row = show_bead(cwd, bead_id)
+        except SystemExit:
+            print(f"{bead_id} is not on the hive; skipping the Bead: line")
+            continue
+        if linked_issue_url(row) != "":
+            continue
+        criteria = row.get("acceptance_criteria")
+        count = len(criteria_items(criteria if isinstance(criteria, str) else ""))
+        unmet = [item for item in graded if not item.checked]
+        if not graded:
+            short.append(
+                f"bead {bead_id} closes only with a graded acceptance-criteria checklist "
+                "in the PR body, and there is none"
+            )
+        elif unmet:
+            short.append(
+                f"{len(unmet)} of {len(graded)} checklist item(s) for bead {bead_id} "
+                "are not checked"
+            )
+        elif len(graded) < count:
+            short.append(
+                f"the graded checklist has {len(graded)} item(s) but bead {bead_id} has "
+                f"{count} acceptance criterion(s)"
+            )
     if not short:
         return ""
     return (
         "; ".join(short)
-        + ". Give each criterion its own checklist line, or use Refs #N and leave the bead open"
+        + ". Give each criterion its own checked checklist line, or use Refs #N "
+        "(and drop the Bead: line) to leave the bead open"
     )
 
 
@@ -1222,7 +1311,7 @@ def cmd_check_pr(args: argparse.Namespace) -> int:
         result.ok
         and author not in EXEMPT_AUTHORS
         and EXEMPT_LABEL not in labels
-        and closing_issue_numbers(f"{title}\n{body}")
+        and (closing_issue_numbers(f"{title}\n{body}") or bead_line_ids(body))
         and _repository() != ""
     ):
         cwd = Path.cwd()
@@ -1392,7 +1481,12 @@ def close_pull_request(
     except SystemExit as exc:
         print(f"PR #{pr.number} failed: {exc}")
         return PrClose(changed=False, failed=True)
-    if not bead_ids and not numbers:
+    named = [
+        bead_id
+        for bead_id in bead_line_ids(pr.body)
+        if bead_id not in bead_ids and (pr.number, bead_id) not in MERGE_CLOSE_SKIP
+    ]
+    if not bead_ids and not numbers and not named:
         print(f"PR #{pr.number}: no closing keyword; nothing to close")
         return PrClose(changed=False, failed=False)
     changed = False
@@ -1400,26 +1494,38 @@ def close_pull_request(
     held_numbers: set[int] = set()
     for bead_id in bead_ids:
         try:
-            if show_bead(cwd, bead_id)["status"] != "closed":
-                gate_outcome = apply_merge_gate(cwd, bead_id, pr, dry_run=dry_run)
-                may_close, gate_changed = gate_outcome.may_close, gate_outcome.hive_changed
-                changed = changed or gate_changed
-                if not may_close:
-                    held_numbers.update(number_of_bead.get(bead_id, []))
-                    continue
-            outcome = close_bead(
-                cwd,
-                bead_id,
-                reason,
-                dry_run=dry_run,
-                force=merge_close_force(cwd, bead_id),
-            )
+            gated = gate_and_close_one(cwd, bead_id, pr, reason, dry_run=dry_run)
         except SystemExit as exc:
             print(f"{bead_id} failed: {exc}")
             failed = True
             continue
-        print(f"{bead_id} {outcome}")
-        if outcome == "closed":
+        changed = changed or gated.hive_changed
+        if not gated.may_close:
+            held_numbers.update(number_of_bead.get(bead_id, []))
+            continue
+        print(f"{bead_id} {gated.outcome}")
+        if gated.outcome == "closed":
+            changed = True
+    for bead_id in named:
+        try:
+            row = show_bead(cwd, bead_id)
+        except SystemExit:
+            print(f"{bead_id} is not on the hive; skipping the Bead: line")
+            continue
+        if linked_issue_url(row) != "":
+            print(f"{bead_id} has a linked issue; the Bead: line does not close it")
+            continue
+        try:
+            gated = gate_and_close_one(cwd, bead_id, pr, reason, dry_run=dry_run)
+        except SystemExit as exc:
+            print(f"{bead_id} failed: {exc}")
+            failed = True
+            continue
+        changed = changed or gated.hive_changed
+        if not gated.may_close:
+            continue
+        print(f"{bead_id} {gated.outcome}")
+        if gated.outcome == "closed":
             changed = True
     note = issue_close_note(pr)
     for number in numbers:
@@ -1469,7 +1575,7 @@ def cmd_close_pr(args: argparse.Namespace) -> int:
         )
         reason = args.reason
     numbers = closing_issue_numbers(f"{snapshot.title}\n{snapshot.body}")
-    if not numbers:
+    if not numbers and not bead_line_ids(snapshot.body):
         print("no closing keyword on the pull request; nothing to close")
         return 0
     ensure_database(cwd)

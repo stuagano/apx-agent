@@ -109,6 +109,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Bead-line PRs join the bead-close merge gate.** On merge, the beads
+  close gate now also grades an issue-less bead named on a `Bead: <id>` line
+  of the pull-request body, with the same rule as a closing-keyword issue's
+  bead: the graded acceptance-criteria checklist must be fully checked with at
+  least as many items as the bead's criteria, and the bead closes, is ticked
+  and graded, or is held with a comment. A `Bead:`-named bead that has a
+  linked GitHub issue still follows that issue; a bead reachable by both paths
+  is graded at most once; a `Bead:` id that is not on the hive is logged and
+  skipped; re-running the merge job posts nothing new and leaves closed beads
+  closed. The `bead-ref` check applies the same graded-checklist requirement
+  to a PR whose only bead reference is such a `Bead:` line, so the check and
+  the merge gate agree.
+
 - **One install-location suffix for the missing-SHA explanations (#1632).** The
   identical `location = f" from {url_str!r}" if url_str else ""` suffix built
   by both branches of `_explain_missing_vcs` (`_meta.py`) — editable install

@@ -1,15 +1,20 @@
 name: beads merge
 
 # A merged pull request closes the bead of each issue it links with a closing
-# keyword (Fixes/Closes #N) in the title or body, then pushes refs/dolt/data.
-# A bead id merely named in the title, body, or branch never closes a bead.
-# --force is passed only when every open blocker is an intake-hold gate. Any
-# other open blocker leaves the bead open. The linked issue is closed in the
-# same job: a squash commit often drops the keyword, and an issue left open
-# would make the daily sync reopen the bead. A pull request with no closing
-# keyword is a no-op. An id that is already closed is left closed.
-# MERGE_CLOSE_SKIP in scripts/beads/beads.py lists the (PR, bead) pairs a
-# merge never closes.
+# keyword (Fixes/Closes #N) in the title or body, and any issue-less bead named
+# on a `Bead: <id>` line of the body, then pushes refs/dolt/data. The same
+# graded-checklist gate (every item checked, at least as many items as the
+# bead's criteria) applies to both paths; a gate failure posts a held comment
+# and leaves the bead open. A bead id merely named in the title, other body
+# text, or branch never closes a bead, and a `Bead:`-named bead that has a
+# linked issue still follows that issue. A `Bead:` id that is not on the hive
+# is logged and skipped. --force is passed only when every open blocker is an
+# intake-hold gate. Any other open blocker leaves the bead open. The linked
+# issue is closed in the same job: a squash commit often drops the keyword, and
+# an issue left open would make the daily sync reopen the bead. A pull request
+# with neither a closing keyword nor a `Bead:` line is a no-op. An id that is
+# already closed is left closed. MERGE_CLOSE_SKIP in scripts/beads/beads.py
+# lists the (PR, bead) pairs a merge never closes.
 #
 # GITHUB_TOKEN squash auto-merge does not emit pull_request or push.
 # pull_request_target is suppressed the same way, so it is not a fix.
