@@ -102,6 +102,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One recall and remember body for the dep-injected and resolver memory
+  tools (#1602).** The identical post-principal bodies copied into
+  `_recall_dep` / `_recall_resolver` and `_remember_dep` /
+  `_remember_resolver` in `_memory_tools.py` — the `NO_PRINCIPAL` guard,
+  the `RecallOptions` call with the namespace and tag defaults and the
+  markdown formatting, and the `store.add` + saved-id message — now live
+  once in private `_recall_shared` / `_remember_shared` helpers; each tool
+  version passes its own principal provider (a zero-arg callable, so
+  `remember` still validates `importance` before any resolver runs). The
+  `forget` tools are unchanged. No behavior or public API change.
+
 - **One Genie binding-call tagging rule for the sync and async wrappers
   (#1601).** The identical time-and-tag body copied into `tagged_func` and
   `tagged_coroutine` in `_tag_genie_bindings` (`_platform_tools.py`) — timing
