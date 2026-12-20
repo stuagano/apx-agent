@@ -78,6 +78,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One recall and remember body for the dep-injected and resolver memory
+  tools (#1602).** The identical post-principal bodies copied into
+  `_recall_dep` / `_recall_resolver` and `_remember_dep` /
+  `_remember_resolver` in `_memory_tools.py` — the `NO_PRINCIPAL` guard,
+  the `RecallOptions` call with the namespace and tag defaults and the
+  markdown formatting, and the `store.add` + saved-id message — now live
+  once in private `_recall_shared` / `_remember_shared` helpers; each tool
+  version passes its own principal provider (a zero-arg callable, so
+  `remember` still validates `importance` before any resolver runs). The
+  `forget` tools are unchanged. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
