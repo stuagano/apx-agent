@@ -266,6 +266,12 @@ def _session_state_client(store_name: str, service_ws: Any) -> Any:
     return SessionStoreClient(service_ws).set_session_store(store_name)
 
 
+def _require_service_ws(service_ws: Any) -> None:
+    """One explicit-service_ws check for both session-store branches of the server builder."""
+    if service_ws is None:
+        raise ValueError("session_store requires an explicit service_ws runtime binding")
+
+
 def compile_durable_handlers(
     agent: BaseAgent,
     *,
@@ -581,12 +587,10 @@ def compile_to_durable_agent_server(
         store = session_store or inspect_target(agent, target="durable_agent_server", config=config).session_store
         if store is None:
             raise ValueError("session_keys on a durable composite require a session store (AGENT_SESSION_STORE)")
-        if service_ws is None:
-            raise ValueError("session_store requires an explicit service_ws runtime binding")
+        _require_service_ws(service_ws)
         session_state_client = _session_state_client(store, service_ws)
     elif session_store is not None:
-        if service_ws is None:
-            raise ValueError("session_store requires an explicit service_ws runtime binding")
+        _require_service_ws(service_ws)
         if build_saver is not None:
             checkpointer = build_saver(session_store)
         else:

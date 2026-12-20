@@ -32,20 +32,25 @@ _STATE_KEY = "session_tokens"
 _USD_KEY = "session_usd"
 
 
+def _budget_value(agent: Any, key: str) -> Any:
+    """``agent._session_budget[key]``, or ``None`` when there is no budget or key."""
+    sb = getattr(agent, "_session_budget", None)
+    if sb is None or key not in sb:
+        return None
+    return sb[key]
+
+
 def cap_for(agent: Any) -> int | None:
     """The declared cumulative token cap for ``agent``, or ``None`` if uncapped."""
-    sb = getattr(agent, "_session_budget", None)
-    if sb is None or "tokens" not in sb:
-        return None
-    return sb["tokens"]
+    return _budget_value(agent, "tokens")
 
 
 def usd_cap_for(agent: Any) -> float | None:
     """The declared cumulative dollar cap for ``agent``, or ``None`` if uncapped."""
-    sb = getattr(agent, "_session_budget", None)
-    if sb is None or "usd" not in sb:
+    usd = _budget_value(agent, "usd")
+    if usd is None:
         return None
-    return float(sb["usd"])
+    return float(usd)
 
 
 def turn_usage(messages: list[Any]) -> int:
