@@ -31,6 +31,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One static `ResourceSpec` identifier reader for the preview providers
+  (#1532).** The identical `_uc_table_identifiers` /
+  `_lakebase_instance_identifiers` reader copied into `_preview_uc.py` and
+  `_preview_lakebase.py` now lives once in a private `_resource_spec.py`,
+  parameterized by resource kind; both providers import it and keep their old
+  private names importable. No behavior or public API change.
+
 - **One tool-call arguments coercion helper for the ChatAgent and Responses
   hosts (#1526).** The identical `_coerce_tool_args` / `_coerce_args` helper
   copied into `_chat_agent.py` and `_responses_agent.py` now lives once in a
@@ -38,6 +45,13 @@ All notable changes to apx-agent. Format loosely follows
   private name (`_chat_agent._coerce_tool_args`,
   `_responses_agent._coerce_args`) importable. No behavior or public API
   change.
+
+- **One preview override lookup for the Genie and catalog factories
+  (#1533).** The identical lookup copied into `genie.apply_space_override`
+  and `catalog.apply_table_override` now lives once in a private
+  `_preview_override.py` helper that takes the environment variable name;
+  both factories delegate to it. Names, signatures, docstrings and behavior
+  are unchanged.
 
 ### Migration / behavior changes
 
@@ -1541,6 +1555,18 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Changed
 
+- **One `_find_pyproject_upward` helper (#1529).** The identical nearest
+  `pyproject.toml` walk copied into `_tool_config.py` and (nested) into
+  `_inspection.py`'s `_resolve_agent_pyproject` now lives once in a private
+  `_pyproject_finder.py`; both import it, and `_tool_config._find_pyproject_upward`
+  stays importable. The search order in `_resolve_agent_pyproject` (cwd with
+  agent config, then `__main__`, then cwd) and the cwd-only tools lookup are
+  unchanged. No behavior or public API change.
+- **One `_trace_attrs` helper for eval chain and canary apps (#1527).** The
+  identical trace-attributes helper copied into `_eval_chain.py` and
+  `_canary_apps.py` now lives once in a private `_trace_attrs.py`; both
+  import it. Dict traces still prefer `tags` over `attributes`, and object
+  traces still return a copy of `info.tags`. No behavior or public API change.
 - **One tool-name `_slug` helper for HTTP and MCP tools (#1511).** The
   identical tool-name slugifier copied into `http_tools.py` and
   `mcp_consume.py` now lives once in a private `_tool_slug.py` that takes the

@@ -29,7 +29,6 @@ import asyncio
 import collections
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -45,6 +44,7 @@ from . import genie_trace
 from ._errors import ToolError
 from ._mlflow_tracing import current_session_id, emit_progress
 from ._obo import reauthorize_hint
+from ._preview_override import _lookup_override
 
 logger = logging.getLogger(__name__)
 
@@ -61,17 +61,7 @@ def apply_space_override(space_id: str) -> str:
     instead. Outside a preview the var is unset and the id passes through. A
     malformed map changes nothing — this never raises at import time.
     """
-    raw = os.environ.get(GENIE_SPACE_OVERRIDES_ENV)
-    if not raw:
-        return space_id
-    try:
-        mapping = json.loads(raw)
-    except ValueError:
-        return space_id
-    if not isinstance(mapping, dict):
-        return space_id
-    override = mapping.get(space_id)
-    return override if isinstance(override, str) and override else space_id
+    return _lookup_override(GENIE_SPACE_OVERRIDES_ENV, space_id)
 
 
 # ---------------------------------------------------------------------------
