@@ -112,6 +112,14 @@ All notable changes to apx-agent. Format loosely follows
   and `for_model` raises it as `PermissionError`, each keeping its own default
   message. No behavior or public API change.
 
+- **One owner check for the A2A task store's `get` and `get_inflight` lookups
+  (#1611).** The identical lookup-and-owner-check copied into `TaskStore.get`
+  and `TaskStore.get_inflight` (`_a2a.py`) — a missing id and a mismatched
+  owner both return `None` so callers cannot probe other users' task ids, and
+  a `None` owner matches only a `None` caller — now lives once in a private
+  `TaskStore._owner_matched` helper; both lookups call it, still under the
+  same lock. No behavior or public API change.
+
 - **One stripped-text check for the gateway refusal text helpers (#1610).** The
   identical string check, strip and empty check copied into `_short_text` and
   `_reason_text` (`_gateway_refusal.py`) now lives once in `_reason_text`;
