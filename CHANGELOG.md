@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One last-message content fallback in the LangGraph final-text helper
+  (#1640).** The identical last-message read written out twice in
+  `_final_text_from_messages` (`_langgraph_executor.py`) — once on the
+  `langchain_core` ImportError path and once after the reverse loop finds no
+  AI message without tool calls — now lives once in a private
+  `_last_message_text` helper; both paths call it. No behavior or public API
+  change.
+
 - **One human-source conversion for the trace feedback MLflow wrappers
   (#1577).** The identical string-source-to-`AssessmentSource` conversion in
   `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
