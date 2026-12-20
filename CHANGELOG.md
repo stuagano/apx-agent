@@ -67,6 +67,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `app:` state-key prefix for the session-state scopes and the declared
+  app state (#1555).** The identical `_APP_PREFIX = "app:"` in
+  `_session_state.py` and `_app_state.py` now lives once in
+  `_session_state.py`; `_app_state.py` imports it. No behavior or public API
+  change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
