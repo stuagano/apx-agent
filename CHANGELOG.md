@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One failed-tool-call record for the OpenAI-compatible executor (#1642).**
+  The error `ToolCallComplete` yield and the `{"error": ...}` tool message
+  append written out twice in `OpenAICompatExecutor.run_turn`
+  (`_claude_sdk_executor.py`) — once for an unknown tool, once for a tool
+  that raises — now live once in a `_record_tool_failure` helper; both paths
+  call it and keep their own warning line. No behavior or public API change.
+
 - **One inline `escHtml` helper for the dev UI Setup and Edit pages (#1579).**
   The identical HTML-escape function embedded in the Setup page template
   (`_ui_setup.py`) and the Edit page template (`_ui_edit.py`) now lives once
