@@ -24,6 +24,7 @@ from typing import Any, Literal
 
 from ._defaults import PrincipalDependency  # module-level — resolvable by get_type_hints
 from ._memory import MemoryStore, RecallOptions, RecallResult
+from ._scoped_id import _resolve_scoped_id
 from ._tool import tool
 
 # The default tool-name prefix is none: minted tools keep their bare names
@@ -144,14 +145,6 @@ def make_memory_tools(
         list(include) if include is not None else ["recall", "remember", "forget"]
     )
 
-    def _resolve_principal() -> str | None:
-        """Run resolver-then-default lookup — once per tool call."""
-        if principal_id_resolver is not None:
-            from_resolver = principal_id_resolver()
-            if from_resolver:
-                return from_resolver
-        return default_principal_id
-
     def _scoped_forget(id: str, principal: str | None) -> str:
         """Delete a memory by id, but only within *principal*'s own scope.
 
@@ -233,7 +226,9 @@ def make_memory_tools(
                     list. Each line is ``"- [score=X.XX] {content}"``.
                     Returns ``"No memories found."`` when nothing matches.
                     """
-                    principal_id = _resolve_principal()
+                    principal_id = _resolve_scoped_id(
+                        principal_id_resolver, default_principal_id
+                    )
                     if not principal_id:
                         return NO_PRINCIPAL
                     results = store.recall(
@@ -309,7 +304,9 @@ def make_memory_tools(
                         raise ValueError(
                             f"importance must be in [0, 1]; got {importance}"
                         )
-                    principal_id = _resolve_principal()
+                    principal_id = _resolve_scoped_id(
+                        principal_id_resolver, default_principal_id
+                    )
                     if not principal_id:
                         return NO_PRINCIPAL
                     memory = store.add(
@@ -354,7 +351,9 @@ def make_memory_tools(
                     Returns ``"Forgot memory {id}."`` on hit or
                     ``"No memory with id {id}."`` on miss / not-owned.
                     """
-                    return _scoped_forget(id, _resolve_principal())
+                    return _scoped_forget(
+                        id, _resolve_scoped_id(principal_id_resolver, default_principal_id)
+                    )
 
                 tools.append(forget)
 
