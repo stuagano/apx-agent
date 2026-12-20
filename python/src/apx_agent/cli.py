@@ -19707,6 +19707,83 @@ def migrate_plan(export: Path, warehouse: str | None, output_dir: Path | None) -
         sys.exit(2)
 
 
+@migrate.command("apply")
+@click.argument("mapping", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--project", type=click.Path(file_okay=False, path_type=Path), default=None,
+              help="Target apx-agent project directory (default: the current directory).")
+def migrate_apply(mapping: Path, project: Path | None) -> None:
+    """Apply a reviewed migrate plan to an apx-agent project (#1518).
+
+    Reads mapping.json (written by `migrate plan`, plan format 1) and writes
+    it into an existing apx scaffold: the rewritten instructions, the
+    generated Knowledge Assistant document tools and the turn limit go into
+    agent.py, the platform bindings into agent.toml [[tools]], and the
+    generated Genie Agent into genie-spaces/<name>.json, ready for
+    `apx-agent genie-space push`. Refuses a plan with unresolved blockers.
+    Idempotent: a rerun with the same plan changes nothing, and TOML
+    formatting outside the values being set is preserved. Offline: apply
+    makes no API calls and writes only the target project.
+    """
+    from .migrate.apply import apply_plan
+
+    try:
+        parsed = json.loads(mapping.read_text())
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(f"cannot read {mapping}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise click.ClickException(f"{mapping} is not a `migrate plan` mapping.json object")
+    target = project if project is not None else Path.cwd()
+    try:
+        outcome = apply_plan(parsed, target)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    for change in outcome.changes:
+        click.echo(f"applied: {change}")
+    for note in outcome.pending:
+        click.echo(f"pending: {note}")
+    if not outcome.changes and not outcome.pending:
+        click.echo(f"{target}: already matches the plan; nothing to do")
+    elif outcome.pending:
+        click.echo(
+            f"\n{len(outcome.pending)} pending step(s) above; resolve them and rerun "
+            "`migrate apply`. Verify with `apx-agent doctor` in the project.",
+            err=True,
+        )
+
+
+@migrate.command("check")
+@click.argument("project", type=click.Path(file_okay=False, path_type=Path), default=Path("."), required=False)
+@click.option("--plan", "plan_path", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="The plan to check against (default: <project>/mapping.json).")
+@click.option("--parity", "parity_path", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Optional parity results JSON from the comparison step.")
+def migrate_check(project: Path, plan_path: Path | None, parity_path: Path | None) -> None:
+    """Run static acceptance checks on a migrated project (offline) (#1519).
+
+    Reads the plan (mapping.json from `migrate plan`) and the project's
+    agent.toml, agent.py and pyproject.toml: every planned tool is bound, the
+    instructions use the new tool ids (not the old source names), the user API
+    scopes are declared and the runtime version pin is present. Unmapped tools
+    fail unless they were explicitly accepted in
+    <project>/migrate-accepted.json. Reads only — the project is never
+    modified and no API calls are made. Exits 1 on failure; items that need a
+    human look are WARN.
+    """
+    from ._doctor import Status
+    from .migrate.check import check_migrated_project
+
+    findings = check_migrated_project(project.resolve(), plan_path, parity_path=parity_path)
+    for check in findings:
+        click.echo(f"{check.status.value:<5}{check.name}: {check.detail}")
+        if check.fix:
+            click.echo(f"      fix: {check.fix}")
+    counts = {status: sum(1 for c in findings if c.status is status)
+              for status in (Status.OK, Status.WARN, Status.FAIL)}
+    click.echo(f"\nmigrate check: {counts[Status.OK]} ok, {counts[Status.WARN]} warn, {counts[Status.FAIL]} fail")
+    if counts[Status.FAIL]:
+        sys.exit(1)
+
+
 @migrate.command("preflight")
 @click.argument("supervisor")
 @click.option("--model", default="databricks-claude-sonnet-4-6", show_default=True,

@@ -19,6 +19,42 @@ All notable changes to apx-agent. Format loosely follows
   expectation (`--format json` carries the same report). Also reachable as
   `apx-agent migrate parity`, an alias of the same comparison.
 
+- **Offline plan application (`apx-agent migrate apply`, #1518).** The new
+  command writes a reviewed `migrate plan` mapping into an existing apx
+  scaffold: the rewritten instructions, generated Knowledge Assistant document
+  tools and turn limit go into `agent.py`'s agent declaration, the platform
+  bindings into `agent.toml` `[[tools]]`, the user API scopes the tools need
+  into `[auth.user]` (with `required = true`), and the generated Genie Agent
+  into a pushable `genie-spaces/<name>.json`. It refuses a plan with
+  unresolved blockers, validates every anchor before any write (a failed apply
+  never leaves a half-migrated project), preserves TOML formatting outside the
+  values being set, and is idempotent — a rerun with the same plan changes
+  nothing. Offline: no API calls, and only the target project is written.
+
+- **Migration acceptance checks (`apx-agent migrate check`, #1519).** The new
+  command runs the static acceptance checks on a migrated apx-agent project,
+  offline and read-only: every tool in the plan (`mapping.json` from
+  `migrate plan`) is bound in the project, the instructions use the new tool
+  ids instead of the old source names, the user API scopes the bindings need
+  are declared in `agent.toml`, and the runtime version pin is present. It
+  exits 1 on failure and reports items that need a human look as WARN —
+  including a missing optional parity comparison. Unmapped tools fail the
+  check unless they were explicitly accepted in
+  `<project>/migrate-accepted.json`.
+
+- **Event subscriptions and dispatcher (#1541).** A declarative composition
+  registry's agent leaves can declare `subscriptions` — pure JSON naming an
+  `event_type` and/or `source_agent` plus declarative payload conditions
+  (`equals`, `is_true`, `greater_than`), rejected at parse time with the
+  entry and field named. The new `EventDispatcher` (`_event_dispatch.py`)
+  wraps an app's persisting event sink: each event is forwarded to it first,
+  then matching subscribers run asynchronously with bounded concurrency, the
+  triggering payload validated against the subscriber's declared `input`
+  contract and the result against its `output` contract, and the validated
+  output is emitted as a new `step.output` event carrying `parent_event_id`.
+  Dedupe on (subscriber, scope, payload), a chain depth cap, cycle blocking
+  and failure isolation into `subscription.failed` events keep dispatch safe;
+  without subscriptions or a dispatcher nothing changes.
 - **Offline migration planning (`apx-agent migrate plan`, #1516).** The new
   command reads a saved `migrate export-supervisor` or `migrate export-ka`
   JSON file and maps every source tool to an apx-agent or Agent Bricks
@@ -41,6 +77,24 @@ All notable changes to apx-agent. Format loosely follows
   so checking a production supervisor never modifies it.
 
 ### Changed
+
+- **One Lakebase row tags/metadata/embedding parser for the example and
+  memory stores (#1546).** The identical column parsing in `_row_to_example`
+  (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
+  lives once in a private `_lakebase_row.py`; both converters use it and keep
+  their old private names importable. No behavior or public API change.
+
+- **One attribute-or-dict-key lookup for the tool list and the Genie trace
+  reader (#1545).** The identical `_attr` / `_field` helper copied into
+  `_tools_list.py` and `genie_trace.py` now lives once in a private
+  `_attr_lookup.py`; both import it and keep their old private names
+  importable. No behavior or public API change.
+
+- **One Databricks Apps URL to app-name parser for remote resolution and
+  LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
+  into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
+  `_app_url.py`; both import it and keep their old private names importable.
+  No behavior or public API change.
 
 - **One resolver-then-default id lookup for the example and memory tools
   (#1539).** The identical `_resolve_agent` / `_resolve_principal` nested

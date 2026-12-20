@@ -170,6 +170,7 @@ class Hypothesis:
         return h
 
 
+from .._app_url import _url_to_app_name
 from .population_store import PopulationStore, pareto_frontier  # noqa: E402
 
 
@@ -410,19 +411,7 @@ class LoopAgent:
     @staticmethod
     def _url_to_app_name(url: str) -> str | None:
         """Extract Databricks App name from URL hostname."""
-        from urllib.parse import urlparse
-        if not url or "databricksapps.com" not in url:
-            return None
-        try:
-            host = urlparse(url).hostname or ""
-            name_with_id = host.split(".")[0]
-            segments = name_with_id.split("-")
-            for i in range(len(segments) - 1, 0, -1):
-                if segments[i].isdigit() and len(segments[i]) > 8:
-                    return "-".join(segments[:i])
-            return name_with_id
-        except Exception:
-            return None
+        return _url_to_app_name(url)
 
     @staticmethod
     async def _call_app(app_name: str, content: str, timeout: float = 120.0) -> str:
