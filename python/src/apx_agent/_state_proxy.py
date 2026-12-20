@@ -17,6 +17,13 @@ from ._native_input import NATIVE_ARTIFACTS_KEY
 from ._session_state import note_unpersisted_scope
 
 
+def _reject_reserved_or_app_write(key: str) -> None:
+    """Reserved framework state and deploy-time ``app:`` keys are not writable."""
+    if key == NATIVE_ARTIFACTS_KEY:
+        raise ValueError("Native artifact state is reserved for the framework")
+    reject_app_write(key)
+
+
 class StateProxy(MutableMapping[str, Any]):
     """Read-through, write-tracking view of the keyed ``state`` dict.
 
@@ -38,16 +45,12 @@ class StateProxy(MutableMapping[str, Any]):
         return self._source[key]
 
     def __setitem__(self, key: str, value: Any) -> None:
-        if key == NATIVE_ARTIFACTS_KEY:
-            raise ValueError("Native artifact state is reserved for the framework")
-        reject_app_write(key)
+        _reject_reserved_or_app_write(key)
         note_unpersisted_scope(key)
         self._writes[key] = value
 
     def __delitem__(self, key: str) -> None:
-        if key == NATIVE_ARTIFACTS_KEY:
-            raise ValueError("Native artifact state is reserved for the framework")
-        reject_app_write(key)
+        _reject_reserved_or_app_write(key)
         # Deletion is recorded as a write of None (the reducer can't remove a
         # key; this is the closest in-graph semantic). Documented limitation.
         if key not in self._source and key not in self._writes:
