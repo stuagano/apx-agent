@@ -109,6 +109,15 @@ All notable changes to apx-agent. Format loosely follows
   keeping its own comment line above the helper. No behavior or public API
   change; the rendered pages are byte-for-byte unchanged.
 
+- **One human-source conversion for the trace feedback MLflow wrappers
+  (#1577).** The identical string-source-to-`AssessmentSource` conversion in
+  `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
+  `_OBOTraceFeedbackApi.log_feedback` (`_trace_feedback_api.py`) now lives
+  once in a private `_human_source` helper in `_trace_feedback.py`; both
+  wrappers import it and keep their own call paths. No behavior or public API
+  change.
+
+
 - **One caller-OBO-token lookup for the sync delegation path and the sub-agent
   task snapshot (#1576).** The identical `headers.token` → durable-host
   `auth_headers()` fallback written out in `_agent_tool.py` and
