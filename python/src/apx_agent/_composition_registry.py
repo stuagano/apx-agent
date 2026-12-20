@@ -7,8 +7,10 @@ is one of:
 
 - an agent leaf: ``prompt`` (inline text or ``prompt_file``), optional
   ``tools`` (ids resolved from the registry's ``tools`` map or the caller's
-  mapping), and optional ``input``/``output`` contracts declared as inline
-  JSON Schema (with the matching ``input_key``/``output_key`` state slots);
+  mapping), optional ``input``/``output`` contracts declared as inline
+  JSON Schema (with the matching ``input_key``/``output_key`` state slots),
+  and optional ``subscriptions`` — declarative event subscriptions the
+  event dispatcher honours (#1541);
 - a sequence: ``{"sequence": [ids]}`` — a ``SequentialAgent`` over the ids. A
   step may be an object ``{"id": ..., "input"/"input_key"/"output"/
   "output_key": ...}`` when that one use needs different contracts; the leaf
@@ -59,6 +61,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
     ValidationError,
     create_model,
     field_validator,
@@ -167,14 +173,67 @@ class SequenceStep(BaseModel):
         return self
 
 
+class SubscriptionCondition(BaseModel):
+    """One declarative payload condition: a top-level payload ``field`` and
+    exactly one comparator.
+
+    ``equals`` matches the value (booleans only ever equal booleans),
+    ``is_true`` matches the boolean exactly, ``greater_than`` matches a
+    number. Declaring none or more than one comparator is an error naming the
+    field; a missing payload field simply never matches.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1)
+    equals: StrictBool | StrictInt | StrictFloat | StrictStr | None = None
+    is_true: StrictBool | None = None
+    greater_than: StrictInt | StrictFloat | None = None
+
+    @model_validator(mode="after")
+    def _one_comparator(self) -> "SubscriptionCondition":
+        declared = [name for name in ("equals", "is_true", "greater_than") if name in self.model_fields_set]
+        if not declared:
+            raise ValueError("declare one of 'equals', 'is_true', 'greater_than'")
+        if len(declared) > 1:
+            raise ValueError(
+                f"declare only one of 'equals', 'is_true', 'greater_than'; got {', '.join(declared)}"
+            )
+        return self
+
+
+class SubscriptionSpec(BaseModel):
+    """One event subscription: which events a leaf agent subscribes to, and
+    the declarative payload conditions that narrow the match (#1541).
+
+    ``event_type`` matches the event's ``type`` and ``source_agent`` its
+    ``agent``; an omitted field matches any value, so at least one must be
+    declared. All listed ``conditions`` must hold; a missing payload field
+    never matches. The registry holds data only — no expressions, imports or
+    code.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_type: str | None = Field(default=None, min_length=1)
+    source_agent: str | None = Field(default=None, min_length=1)
+    conditions: list[SubscriptionCondition] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _names_a_match(self) -> "SubscriptionSpec":
+        if self.event_type is None and self.source_agent is None:
+            raise ValueError("declare 'event_type' and/or 'source_agent'")
+        return self
+
+
 class RegistryEntry(BaseModel):
     """One registry entry: an agent leaf, a sequence, or a handoff.
 
     A leaf declares ``prompt`` or ``prompt_file`` (never both) plus optional
-    ``description``, ``tools``, ``input``/``input_key`` and
-    ``output``/``output_key``. A composition declares exactly one of
-    ``sequence`` or ``handoff`` and no leaf fields; a sequence step is an
-    entry id, or an object carrying that step's contract overrides.
+    ``description``, ``tools``, ``input``/``input_key``,
+    ``output``/``output_key`` and ``subscriptions``. A composition declares
+    exactly one of ``sequence`` or ``handoff`` and no leaf fields; a sequence
+    step is an entry id, or an object carrying that step's contract overrides.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -188,6 +247,7 @@ class RegistryEntry(BaseModel):
     input_key: str | None = None
     output: JsonSchemaNode | None = None
     output_key: str | None = None
+    subscriptions: list[SubscriptionSpec] | None = None
     # compositions
     sequence: list["str | SequenceStep"] | None = Field(default=None, min_length=1)
     handoff: HandoffSpec | None = None
@@ -207,6 +267,7 @@ class RegistryEntry(BaseModel):
                     ("input_key", self.input_key),
                     ("output", self.output),
                     ("output_key", self.output_key),
+                    ("subscriptions", self.subscriptions),
                 )
                 if value is not None
             ]
