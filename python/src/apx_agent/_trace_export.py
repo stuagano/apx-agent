@@ -52,13 +52,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-_APX_TAG_KEYS = {
-    "apx.agent.name", "apx.operation", "apx.session.id",
-    "apx.user.token_provided", "apx.model.endpoint",
-    "apx.tool.name", "apx.governance.action", "apx.governance.policy_id",
-}
-
-
 @dataclass(frozen=True)
 class ExportResult:
     """Summary of one export run."""
