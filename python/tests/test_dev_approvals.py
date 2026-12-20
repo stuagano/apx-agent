@@ -15,6 +15,7 @@ Covers:
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -223,6 +224,81 @@ async def test_approve_without_store_404():
     app = _make_app(agent=None)
     r = await _post(app, "/_apx/approvals/appr-x/approve")
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Shared decision path — both POST routes run through one helper
+# ---------------------------------------------------------------------------
+
+
+class _FakeDecisionStore:
+    """ApprovalStore stand-in: raises KeyError for ids it wasn't seeded with
+    (the real store's unknown-id contract) and records which decision method
+    was called, so the tests can prove the approve route hits
+    ``store.approve`` and the deny route hits ``store.deny``."""
+
+    def __init__(self, known: set[str] | None = None) -> None:
+        self.known = known or set()
+        self.calls: list[tuple[str, str, str | None]] = []
+
+    def _record(self, method: str, approval_id: str, decided_by: str | None) -> Any:
+        if approval_id not in self.known:
+            raise KeyError(approval_id)
+        self.calls.append((method, approval_id, decided_by))
+        status = "approved" if method == "approve" else "denied"
+        return SimpleNamespace(id=approval_id, status=status,
+                               decided_by=decided_by, decided_at="2026-01-01T00:00:00")
+
+    def approve(self, approval_id: str, decided_by: str | None = None) -> Any:
+        return self._record("approve", approval_id, decided_by)
+
+    def deny(self, approval_id: str, decided_by: str | None = None) -> Any:
+        return self._record("deny", approval_id, decided_by)
+
+
+@pytest.mark.asyncio
+async def test_decision_routes_without_store_404_for_both_decisions():
+    app = _make_app(agent=None)
+    for decision in ("approve", "deny"):
+        r = await _post(app, f"/_apx/approvals/appr-x/{decision}")
+        assert r.status_code == 404
+        assert r.json() == {"error": "no approval store configured"}
+
+
+@pytest.mark.asyncio
+async def test_decision_routes_unknown_approval_404_for_both_decisions():
+    store = _FakeDecisionStore(set())
+    app = _make_app(agent=None)
+    app.state.approval_store = store
+    for decision in ("approve", "deny"):
+        r = await _post(app, f"/_apx/approvals/appr-nope/{decision}")
+        assert r.status_code == 404
+        assert r.json() == {"error": "unknown approval appr-nope"}
+    # A unknown id must not decide anything.
+    assert store.calls == []
+
+
+@pytest.mark.asyncio
+async def test_decision_routes_call_the_right_store_method_and_body():
+    store = _FakeDecisionStore({"appr-1", "appr-2"})
+    app = _make_app(agent=None)
+    app.state.approval_store = store
+
+    r = await _post(app, "/_apx/approvals/appr-1/approve",
+                    headers={"X-Forwarded-Email": "alice@corp"})
+    assert r.status_code == 200
+    assert r.json() == {"id": "appr-1", "status": "approved",
+                        "decided_by": "alice@corp", "decided_at": "2026-01-01T00:00:00"}
+
+    r = await _post(app, "/_apx/approvals/appr-2/deny")
+    assert r.status_code == 200
+    assert r.json() == {"id": "appr-2", "status": "denied",
+                        "decided_by": None, "decided_at": "2026-01-01T00:00:00"}
+
+    # approve route → store.approve, deny route → store.deny, each with the
+    # path id and the forwarded decider identity.
+    assert store.calls == [("approve", "appr-1", "alice@corp"),
+                           ("deny", "appr-2", None)]
 
 
 # ---------------------------------------------------------------------------
