@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One suggest-then-create tool flow for the setup and wizard dev UI routes
+  (#1599).** The identical description-to-tool chain copied into
+  `setup_create_tool` and `wizard_generate_tools` (`_dev_routes/setup.py`) —
+  stripping the description, the 400 on a blank one, and the
+  `/_apx/tools/suggest` then `/_apx/tools/new` calls over the ASGI transport —
+  now lives once in a private `_suggest_then_create_tool` helper; both routes
+  call it. No behavior or public API change.
+
 - **One explicit-value-or-env default lookup for the bootstrap target and
   tracking URI (#1598).** The identical defaulting copied into
   `_resolve_target` and `_resolve_tracking_uri` (`bootstrap.py`) — return the
