@@ -512,3 +512,237 @@ def test_without_subscribers_events_are_forwarded_only() -> None:
     dispatcher.drain()
 
     assert sink.events == [{**event, "event_id": sink.events[0]["event_id"]}]
+
+
+# ---------------------------------------------------------------------------
+# #1571: adapter extensions — nested fields, operators, dedupe options,
+# per-subscriber skip names, top-level subscriptions
+# ---------------------------------------------------------------------------
+
+
+def _watcher_registry(condition: dict[str, Any], **spec_extra: Any) -> Any:
+    subscription = {"source_agent": "source", "conditions": [condition], **spec_extra}
+    return _registry(source=_leaf(), watcher=_leaf(subscriptions=[subscription]))
+
+
+def _dispatch_once(spec: Any, event: dict[str, Any]) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}))
+    dispatcher.emit(event)
+    dispatcher.drain()
+    return calls
+
+
+def test_nested_condition_field_resolves_dotted_path() -> None:
+    spec = _watcher_registry({"field": "context.urgency", "equals": "high"})
+    assert len(_dispatch_once(spec, _event("source", {"context": {"urgency": "high"}}, request_id="r1"))) == 1
+    # A missing segment never matches, as today.
+    for payload in ({"context": {}}, {"urgency": "high"}, {}, {"context": {"urgency": "low"}}):
+        assert _dispatch_once(spec, _event("source", payload, request_id="r2")) == []
+
+
+def test_condition_field_literal_dotted_key_still_wins() -> None:
+    spec = _watcher_registry({"field": "a.b", "equals": 1})
+    assert len(_dispatch_once(spec, _event("source", {"a.b": 1}, request_id="r1"))) == 1  # as before
+    assert len(_dispatch_once(spec, _event("source", {"a": {"b": 1}}, request_id="r2"))) == 1  # dotted path
+
+
+@pytest.mark.parametrize(
+    ("condition", "payload", "matches"),
+    [
+        ({"field": "n", "eq": 2}, {"n": 2}, True),
+        ({"field": "n", "eq": 2}, {"n": 3}, False),
+        ({"field": "n", "eq": True}, {"n": 1}, False),  # booleans only equal booleans
+        ({"field": "n", "ne": 2}, {"n": 3}, True),
+        ({"field": "n", "ne": 2}, {"n": 2}, False),
+        ({"field": "n", "ne": True}, {"n": 1}, True),  # ne negates the eq rule
+        ({"field": "n", "gt": 2}, {"n": 3}, True),
+        ({"field": "n", "gt": 2}, {"n": 2}, False),
+        ({"field": "n", "gt": 2}, {"n": True}, False),  # ordering matches numbers only
+        ({"field": "n", "gt": 2}, {"n": "3"}, False),
+        ({"field": "n", "gte": 2}, {"n": 2}, True),
+        ({"field": "n", "lt": 2}, {"n": 1}, True),
+        ({"field": "n", "lt": 2}, {"n": 2}, False),
+        ({"field": "n", "lte": 2}, {"n": 2}, True),
+        ({"field": "n", "in": [1, 2]}, {"n": 2}, True),
+        ({"field": "n", "in": [1, 2]}, {"n": 3}, False),
+        ({"field": "n", "in": [True]}, {"n": 1}, False),  # the eq bool rule holds inside `in`
+        ({"field": "n", "exists": True}, {"n": None}, True),
+        ({"field": "n", "exists": True}, {}, False),
+        ({"field": "n", "exists": False}, {}, True),
+        ({"field": "n", "exists": False}, {"n": 1}, False),
+        ({"field": "n", "truthy": True}, {"n": True}, True),
+        ({"field": "n", "truthy": True}, {"n": "yes"}, False),  # truthy ≡ is_true: the boolean exactly
+        ({"field": "n.dept", "in": ["ops"]}, {"n": {"dept": "ops"}}, True),
+        ({"field": "n", "equals": "high"}, {"n": "high"}, True),  # the old names keep working
+        ({"field": "n", "is_true": True}, {"n": True}, True),
+        ({"field": "n", "greater_than": 2}, {"n": 3}, True),
+    ],
+)
+def test_condition_operators(condition: dict[str, Any], payload: dict[str, Any], matches: bool) -> None:
+    calls = _dispatch_once(_watcher_registry(condition), _event("source", payload, request_id="r1"))
+    assert len(calls) == (1 if matches else 0)
+
+
+def test_pluggable_dedupe_store_persists_fingerprints() -> None:
+    class _FakeStore:
+        def __init__(self) -> None:
+            self.fingerprints: list[str] = []
+
+        def has(self, fingerprint: str) -> bool:
+            return fingerprint in self.fingerprints
+
+        def add(self, fingerprint: str) -> None:
+            self.fingerprints.append(fingerprint)
+
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    store = _FakeStore()
+    calls: list[dict[str, Any]] = []
+    first = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}), dedupe_store=store)
+    first.emit(_event("source", {"n": 1}, request_id="r1"))
+    first.drain()
+    assert len(calls) == 1
+    assert len(store.fingerprints) == 1 and isinstance(store.fingerprints[0], str)
+
+    # A restarted app re-solving the same store sees the fingerprint: skipped.
+    sink = _RecordingSink()
+    second = EventDispatcher(sink, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}), dedupe_store=store)
+    second.emit(_event("source", {"n": 1}, request_id="r1"))
+    second.drain()
+    assert len(calls) == 1
+    assert sink.events[-1]["type"] == SUBSCRIPTION_SKIPPED
+    assert sink.events[-1]["reason"] == "duplicate"
+
+
+def test_default_dedupe_store_stays_per_dispatcher() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    calls: list[dict[str, Any]] = []
+    invoker = {"watcher": _sync_invoker(calls, {})}
+    for _ in range(2):  # each dispatcher dedupes in its own memory, as before
+        dispatcher = EventDispatcher(None, registry_subscribers(spec, invoker))
+        dispatcher.emit(_event("source", {"n": 1}, request_id="r1"))
+        dispatcher.drain()
+    assert len(calls) == 2
+
+
+def test_scope_field_takes_the_dedupe_scope_from_the_event() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(
+        None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}), scope_field="request.user_id"
+    )
+    dispatcher.emit({**_event("source", {"n": 1}, request_id="r1"), "request": {"user_id": "u1"}})
+    dispatcher.emit({**_event("source", {"n": 1}, request_id="r2"), "request": {"user_id": "u1"}})  # same scope
+    dispatcher.emit({**_event("source", {"n": 1}, request_id="r3"), "request": {"user_id": "u2"}})  # other scope
+    dispatcher.drain()
+    assert len(calls) == 2
+
+
+def test_scope_field_default_stays_request_id() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}))
+    dispatcher.emit(_event("source", {"n": 1}, request_id="r1"))
+    dispatcher.emit(_event("source", {"n": 1}, request_id="r2"))
+    dispatcher.drain()
+    assert len(calls) == 2  # different request ids, same payload: both dispatch, as before
+
+
+def test_scope_key_callable_still_works_and_excludes_scope_field() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(
+        None,
+        registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}),
+        scope_key=lambda event: str(event["payload"]["tenant"]),
+    )
+    dispatcher.emit(_event("source", {"n": 1, "tenant": "t1"}, request_id="r1"))
+    dispatcher.emit(_event("source", {"n": 1, "tenant": "t1"}, request_id="r2"))  # same tenant scope
+    dispatcher.drain()
+    assert len(calls) == 1
+    with pytest.raises(ValueError, match="scope_key"):
+        EventDispatcher(None, {}, scope_key=lambda event: "", scope_field="request.user_id")
+
+
+def test_fingerprint_excludes_named_payload_keys() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(
+        None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}), fingerprint_excludes=["summary"]
+    )
+    dispatcher.emit(_event("source", {"n": 1, "summary": "first"}, request_id="r1"))
+    dispatcher.emit(_event("source", {"n": 1, "summary": "second"}, request_id="r1"))  # same figures
+    dispatcher.drain()
+    assert len(calls) == 1
+
+
+def test_without_exclusions_the_fingerprint_is_unchanged() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"source_agent": "source"}]))
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}))
+    dispatcher.emit(_event("source", {"n": 1, "summary": "first"}, request_id="r1"))
+    dispatcher.emit(_event("source", {"n": 1, "summary": "second"}, request_id="r1"))
+    dispatcher.drain()
+    assert len(calls) == 2  # free text still counts, as before
+
+
+def test_skipped_event_type_renames_the_skip_event_per_subscriber() -> None:
+    spec = _registry(
+        source=_leaf(),
+        watcher=_leaf(subscriptions=[{"source_agent": "source", "skipped_event_type": "watcher.skipped"}]),
+        other=_leaf(subscriptions=[{"source_agent": "source"}]),  # the default name stays
+    )
+    calls: list[dict[str, Any]] = []
+    sink = _RecordingSink()
+    invokers = {"watcher": _sync_invoker(calls, {}), "other": _sync_invoker(calls, {})}
+    dispatcher = EventDispatcher(sink, registry_subscribers(spec, invokers))
+    dispatcher.emit(_event("source", {"n": 1}, request_id="r1"))
+    duplicate = _event("source", {"n": 1}, request_id="r1")
+    dispatcher.emit(duplicate)
+    dispatcher.drain()
+
+    assert len(calls) == 2  # two subscribers ran once each
+    types = [e["type"] for e in sink.events]
+    assert "watcher.skipped" in types and "subscription.skipped" in types
+    skipped = [e for e in sink.events if e["type"] == "watcher.skipped"][0]
+    assert skipped["reason"] == "duplicate"
+    assert skipped["parent_event_id"] == sink.events[1]["event_id"]  # the duplicate event's id
+
+
+def test_top_level_subscription_dispatches_like_a_leaf_one() -> None:
+    spec = parse_composition_registry({
+        "version": 1,
+        "agents": {"source": _leaf(), "other": _leaf(), "watcher": _leaf()},
+        "subscriptions": [
+            {"subscriber": "watcher", "source_agent": "source", "conditions": [{"field": "n", "gt": 0}]},
+        ],
+    })
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}))
+    dispatcher.emit(_event("source", {"n": 1}, request_id="r1"))
+    dispatcher.drain()
+    assert len(calls) == 1
+    assert calls[0]["request"]["source_agent"] == "source"
+
+
+def test_top_level_subscriptions_merge_with_the_leafs_own() -> None:
+    spec = parse_composition_registry({
+        "version": 1,
+        "agents": {"a": _leaf(), "b": _leaf(), "watcher": _leaf(subscriptions=[{"source_agent": "b"}])},
+        "subscriptions": [{"subscriber": "watcher", "source_agent": "a"}],
+    })
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}))
+    dispatcher.emit(_event("a", {"n": 1}, request_id="r1"))  # only the top-level spec matches
+    dispatcher.emit(_event("b", {"n": 1}, request_id="r2"))  # only the leaf spec matches
+    dispatcher.drain()
+    assert len(calls) == 2
+
+
+def test_custom_skip_event_types_are_never_dispatched() -> None:
+    spec = _registry(source=_leaf(), watcher=_leaf(subscriptions=[{"event_type": "watcher.skipped"}]))
+    calls: list[dict[str, Any]] = []
+    dispatcher = EventDispatcher(None, registry_subscribers(spec, {"watcher": _sync_invoker(calls, {})}))
+    dispatcher.emit(_event("source", {}, type_="watcher.skipped", request_id="r1"))
+    dispatcher.drain()
+    assert calls == []  # diagnostics never match, whatever they are named
