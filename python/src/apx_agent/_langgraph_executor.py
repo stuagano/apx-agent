@@ -33,12 +33,26 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _last_message_text(messages: list[Any]) -> str:
+    """Read the last message's ``content`` as a plain string.
+
+    :param messages: A list of LangChain ``BaseMessage`` objects.
+    :returns: The last message's ``content`` — a missing ``content`` reads as
+        ``""``, non-string content is converted with ``str``, and an empty
+        *messages* list yields ``""``.
+    """
+    if not messages:
+        return ""
+    content = getattr(messages[-1], "content", "")
+    return content if isinstance(content, str) else str(content)
+
+
 def _final_text_from_messages(messages: list[Any]) -> str:
     """Extract the last non-tool-call assistant text from a list of LangChain messages.
 
     Iterates in reverse to find the most-recent :class:`~langchain_core.messages.AIMessage`
     that carries no tool calls.  Falls back to the content of the very last message
-    if no such AI message is found.
+    (via :func:`_last_message_text`) if no such AI message is found.
 
     :param messages: A list of LangChain ``BaseMessage`` objects as returned by
         a compiled LangGraph ``ainvoke`` or collected from ``astream`` chunks.
@@ -49,21 +63,13 @@ def _final_text_from_messages(messages: list[Any]) -> str:
         from langchain_core.messages import AIMessage
     except ImportError:  # pragma: no cover
         # If langchain_core is absent we cannot inspect message types; return last content.
-        if messages:
-            last = messages[-1]
-            content = getattr(last, "content", "")
-            return content if isinstance(content, str) else str(content)
-        return ""
+        return _last_message_text(messages)
 
     for msg in reversed(messages):
         if isinstance(msg, AIMessage) and not getattr(msg, "tool_calls", None):
             content = msg.content
             return content if isinstance(content, str) else str(content)
-    if messages:
-        last = messages[-1]
-        content = getattr(last, "content", "")
-        return content if isinstance(content, str) else str(content)
-    return ""
+    return _last_message_text(messages)
 
 
 def _texts_from_chunk(
