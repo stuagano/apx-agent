@@ -31,6 +31,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One Lakebase row tags/metadata/embedding parser for the example and
+  memory stores (#1546).** The identical column parsing in `_row_to_example`
+  (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
+  lives once in a private `_lakebase_row.py`; both converters use it and keep
+  their old private names importable. No behavior or public API change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
