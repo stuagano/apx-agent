@@ -35,7 +35,6 @@ Requires the ``eval`` extra (mlflow)::
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generator, cast
@@ -64,6 +63,7 @@ from ._conversation import (
     synthesize_conversation_title,
 )
 from ._mlflow_tracing import safe_span, set_span_outputs
+from ._model_override import _resolve_model
 from ._stream import (
     is_completion_echo,
     is_control_flow_message,
@@ -752,11 +752,12 @@ def chat_agent_for(
         def _resolve_model(self) -> str:
             """Return the model endpoint to use for this request.
 
-            Honors the ``APX_AGENT_MODEL_OVERRIDE`` env var if set — lets an
-            operator change a deployed agent's LLM without rebuilding it. Falls back to the compile-time model
+            Honors the ``APX_AGENT_MODEL_OVERRIDE`` env var via the shared
+            ``_model_override`` helper — lets an operator change a deployed
+            agent's LLM without rebuilding it. Falls back to the compile-time model
             otherwise.
             """
-            return os.environ.get("APX_AGENT_MODEL_OVERRIDE") or self._model
+            return _resolve_model(self._model)
 
         def thread_interrupt(
             self, session_id: str, custom_inputs: dict[str, Any] | None = None

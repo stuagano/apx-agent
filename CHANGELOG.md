@@ -55,6 +55,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One runtime model-override lookup for the ChatAgent and Responses hosts
+  (#1551).** The identical `_resolve_model` lookup copied into `_chat_agent.py`
+  and `_responses_agent.py` now lives once in a private `_model_override.py`;
+  `_responses_agent._resolve_model` stays importable with the same signature
+  and the `_chat_agent` method delegates to the shared helper. No behavior or
+  public API change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
