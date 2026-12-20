@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One identifier slug and digest for the two resource name helpers (#1591).**
+  The identical slug construction copied into `_slugify` and `_bounded_name`
+  (`_resources.py`) — catalog/schema prefix drop, `_YML_NAME_SAFE` filter,
+  `./: ` → `-`, `-_` strip, `--` collapse — now lives once in a private
+  `_resource_slug` helper, and the 8-character `sha256(f"{kind}:{identifier}")`
+  digest in a private `_resource_digest` helper; both callers keep their own
+  fallback, kind suffix and truncation. No behavior or public API change.
+
 - **One `apx.apps.app_name` tag key for the Apps registry and the fleet
   resolver (#1552).** The `APP_NAME_TAG` constant defined twice, in
   `_apps_registry.py` and `_fleet.py`, now lives once in `_apps_registry`;
