@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One decision path for the approve and deny approval routes (#1588).** The
+  two dev-UI routes `POST /_apx/approvals/{id}/approve` and `…/deny` —
+  identical apart from the store method they call: store lookup, the
+  no-store and unknown-id 404s, and the `{id, status, decided_by, decided_at}`
+  body — now share one private `_decide_approval` helper in
+  `_dev_routes/approvals.py`; each route keeps its own decorator, docstring
+  and store method. No behavior or public API change.
+
 - **One request-header reading for the two request tenant resolvers
   (#1587).** The identical header reading copied into
   `resolve_request_tenant_id` and `resolve_optional_request_tenant_id`
