@@ -67,6 +67,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One model-choice and model-client start for the dev UI judge and replay
+  routes (#1562).** The identical model pick, "No model configured" 400 and
+  lazy `databricks_openai` import with its 500 copied into the judge route
+  (`_dev_routes/eval_ui.py`) and the replay route (`_dev_routes/replay.py`)
+  now live once in a private `_model_call.py`; both routes import it. The
+  import still resolves `databricks_openai.AsyncDatabricksOpenAI` at request
+  time. No behavior or public API change.
+
 - **One Lakebase row tags/metadata/embedding parser for the example and
   memory stores (#1546).** The identical column parsing in `_row_to_example`
   (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
