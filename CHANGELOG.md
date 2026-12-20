@@ -67,6 +67,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One cached-step replay rule for the Delta and in-memory workflow engines
+  (#1559).** The identical replay branch copied into `DeltaEngine.step` and
+  `InMemoryEngine.step` — a completed step returns a deep copy of its stored
+  output, any other status raises `StepFailedError` — now lives once in a
+  private `_replay_cached_step` helper in `workflow/engine.py`; both engines
+  call it after their own store lookup. No behavior or public API change.
+
 - **One Lakebase row tags/metadata/embedding parser for the example and
   memory stores (#1546).** The identical column parsing in `_row_to_example`
   (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
