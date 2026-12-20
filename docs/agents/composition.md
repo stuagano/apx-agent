@@ -503,6 +503,56 @@ digests (`output_artifact={artifact_id, sha256}`) instead of the output
 itself, and is not pluggable. It is unchanged by the sink; a durable native
 step can emit both.
 
+#### Dispatching subscribers (event dispatcher)
+
+An app that persists events can also run subscribers on them.
+`EventDispatcher` (`_event_dispatch.py`, kept separate from the sink and the
+registry so an app can swap in its own dispatcher) wraps the persisting sink:
+each event is forwarded to it first, then matching subscribers run.
+
+```python
+from apx_agent import EventDispatcher, registry_subscribers
+
+dispatcher = EventDispatcher(
+    PostgresSink(),
+    registry_subscribers(spec, {"escalate": lambda payload, request: run_escalate(payload, request)}),
+)
+root.configure(event_sink=dispatcher)   # or the EVENT_SINK contextvar
+```
+
+`spec` is the parsed registry and `registry_subscribers` turns every leaf
+that declares `subscriptions` (see [Subscriptions](#subscriptions)) into a
+subscriber, pairing it with the app-provided invoker — only the app knows how
+to run its agents. The invoker receives `(payload, request)`: the payload
+validated against the subscriber's declared `input` contract, and a request
+context of `request_id`, `source_agent`, `event_type`, `parent_event_id` and
+`chain_depth`. The result is validated against the declared `output` contract
+(a JSON object is required when no contract is declared) and emitted as a new
+`step.output` event with `parent_event_id` set to the triggering event's id,
+then dispatched like any other event — so subscriber chains form.
+
+Events carry a generated `event_id` (`evt-<hex>`); the dispatcher adds it
+when absent, and existing sinks that ignore unknown keys are unaffected.
+
+Safety rules, all enforced by the dispatcher:
+
+- **Dedupe** on a fingerprint of (subscriber, scope key, triggering payload);
+  the scope key is the event's `request_id` unless `scope_key=` is passed. A
+  duplicate emits a `subscription.skipped` event (reason `duplicate`) and is
+  not invoked again.
+- **Depth cap and cycle blocking**: a chain stops after `max_depth` hops
+  (default 8), and a subscriber that already produced an event in the current
+  chain is not invoked again (reasons `max_depth` and `cycle`).
+- **Async, bounded**: invocations run on a private background event loop, at
+  most `max_concurrency` (default 4) at once, never inside the step that
+  produced the event.
+- **Failure isolation**: an input/output contract rejection or an invocation
+  error emits a `subscription.failed` event carrying an `error` message and
+  never raises into the originating request; a wrapped-sink error is logged
+  and swallowed, like any failing sink.
+- Without subscriptions or a dispatcher nothing changes: the default sink is
+  still a no-op, and a plain sink only persists.
+
 ## ParallelAgent
 
 Use parallel composition for independent work that can run concurrently.
@@ -783,6 +833,48 @@ All four build offline; the workspace client is injected per call, except an
 `mcp_service` without a `tools` allowlist, which discovers the service's
 tools with one live call. An unknown tool id fails the build with an error
 naming the entry and the tool.
+
+### Subscriptions
+
+An agent leaf can declare `subscriptions` — pure JSON data, no code — naming
+the events it reacts to:
+
+```json
+"escalate": {
+  "prompt_file": "escalate.txt",
+  "input": {"type": "object", "properties": {"urgency": {"type": "string"}}, "required": ["urgency"]},
+  "input_key": "finding",
+  "output": {"type": "object", "properties": {"ticket": {"type": "string"}}, "required": ["ticket"]},
+  "output_key": "ticket",
+  "subscriptions": [
+    {
+      "event_type": "step.output",
+      "source_agent": "classify",
+      "conditions": [
+        {"field": "urgency", "equals": "high"},
+        {"field": "needs_review", "is_true": true},
+        {"field": "score", "greater_than": 0.8}
+      ]
+    }
+  ]
+}
+```
+
+- A subscription names an `event_type` (matched against the event's `type`)
+  and/or a `source_agent` (matched against the event's `agent`); at least one
+  is required, and an omitted field matches any value.
+- `conditions` are declarative conditions on the event payload's top-level
+  fields: `equals`, `is_true` (the boolean exactly) and `greater_than`. All
+  listed conditions must hold; a missing field never matches.
+- The registry holds data only. Unknown keys, a subscription with neither
+  match field, and malformed conditions are rejected at parse time with an
+  error naming the entry and the field.
+- Declaring subscriptions makes the leaf a subscriber for the event
+  dispatcher (see [Dispatching subscribers](#dispatching-subscribers-event-dispatcher)):
+  it pairs each subscriber with an app-provided invoker, validates the
+  triggering payload against the leaf's `input` contract and the result
+  against its `output` contract, and emits the validated output as a new
+  event.
 
 ### Relation to the workflow spec
 
