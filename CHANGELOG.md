@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One install-location suffix for the missing-SHA explanations (#1632).** The
+  identical `location = f" from {url_str!r}" if url_str else ""` suffix built
+  by both branches of `_explain_missing_vcs` (`_meta.py`) — editable install
+  and local-path install — is now computed once above the branches; each keeps
+  its own message. No behavior or public API change.
+
 - **One built-page server for the Topology and Discover dev UI routes
   (#1565).** The identical exists-check / 503 "not built" response /
   `FileResponse` serving copied into `topology_index` and `discover_ui` now
