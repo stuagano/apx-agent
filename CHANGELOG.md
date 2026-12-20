@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One dict-or-instance options coercion for recall and find-similar prompt
+  assembly (#1585).** The identical coercion copied into
+  `_coerce_recall_options` and `_coerce_find_options` (`_prompt_assembly.py`)
+  — instance passthrough, mapping copy, `tags` list-to-tuple normalization,
+  dataclass construction — now lives once in a private `_coerce_options`
+  helper; both call sites call it with their options class. No behavior or
+  public API change.
+
 - **One `information_schema.columns` query for schema introspection and the
   dev UI tools route (#1556).** The identical statement execution and
   `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`

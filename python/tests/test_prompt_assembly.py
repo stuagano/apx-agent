@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from apx_agent import (
     InMemoryExampleStore,
     InMemoryMemoryStore,
@@ -12,7 +14,7 @@ from apx_agent import (
 )
 from apx_agent._example import FindSimilarOptions
 from apx_agent._memory import RecallOptions
-from apx_agent._prompt_assembly import compose_instructions
+from apx_agent._prompt_assembly import _coerce_options, compose_instructions
 
 
 # ---------------------------------------------------------------------------
@@ -309,3 +311,64 @@ def test_compose_returns_single_side_when_other_empty():
     assert compose_instructions(base="GROUNDING", overlay="") == "GROUNDING"
     assert compose_instructions(base="", overlay="PERSONA") == "PERSONA"
     assert compose_instructions(base="  ", overlay=None) == ""
+
+
+# ---------------------------------------------------------------------------
+# _coerce_options (shared dict-or-instance coercion)
+# ---------------------------------------------------------------------------
+
+
+class TestCoerceOptions:
+    def test_instance_passthrough_returns_same_object(self) -> None:
+        recall = RecallOptions(principal_id="u1", query="x", tags=("a",))
+        assert _coerce_options(recall, RecallOptions) is recall
+        find = FindSimilarOptions(agent_id="a1", query="x", tags=("a",))
+        assert _coerce_options(find, FindSimilarOptions) is find
+
+    def test_list_tags_normalized_to_tuple(self) -> None:
+        recall = _coerce_options(
+            {"principal_id": "u1", "query": "x", "tags": ["a", "b"]},
+            RecallOptions,
+        )
+        assert isinstance(recall, RecallOptions)
+        assert recall.tags == ("a", "b")
+        find = _coerce_options(
+            {"agent_id": "a1", "query": "x", "tags": ["a", "b"]},
+            FindSimilarOptions,
+        )
+        assert isinstance(find, FindSimilarOptions)
+        assert find.tags == ("a", "b")
+
+    def test_none_tags_left_alone(self) -> None:
+        recall = _coerce_options(
+            {"principal_id": "u1", "query": "x"}, RecallOptions
+        )
+        assert recall.tags is None
+        find = _coerce_options(
+            {"agent_id": "a1", "query": "x"}, FindSimilarOptions
+        )
+        assert find.tags is None
+
+    def test_existing_tuple_tags_left_alone(self) -> None:
+        recall = _coerce_options(
+            {"principal_id": "u1", "query": "x", "tags": ("a",)}, RecallOptions
+        )
+        assert recall.tags == ("a",)
+
+    def test_input_mapping_not_mutated(self) -> None:
+        recall_opts = {"principal_id": "u1", "query": "x", "tags": ["a"]}
+        _coerce_options(recall_opts, RecallOptions)
+        assert recall_opts == {"principal_id": "u1", "query": "x", "tags": ["a"]}
+        find_opts = {"agent_id": "a1", "query": "x", "tags": ["a"]}
+        _coerce_options(find_opts, FindSimilarOptions)
+        assert find_opts == {"agent_id": "a1", "query": "x", "tags": ["a"]}
+
+    def test_unknown_key_raises_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            _coerce_options(
+                {"principal_id": "u1", "query": "x", "nope": 1}, RecallOptions
+            )
+        with pytest.raises(TypeError):
+            _coerce_options(
+                {"agent_id": "a1", "query": "x", "nope": 1}, FindSimilarOptions
+            )
