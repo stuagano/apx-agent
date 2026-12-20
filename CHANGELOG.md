@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One explicit-value-or-env default lookup for the bootstrap target and
+  tracking URI (#1598).** The identical defaulting copied into
+  `_resolve_target` and `_resolve_tracking_uri` (`bootstrap.py`) — return the
+  explicit value when truthy, otherwise read the env var at call time, else
+  the module default — now lives once in a private `_resolve_with_env_default`
+  helper; both resolvers call it. No behavior or public API change.
+
 - **One best-effort attribute cleanup for the checkpointer-pool and store-engine
   shutdown helpers (#1597).** The identical best-effort shape copied into
   `close_checkpointer` and `dispose_store_engine` (`_memory_wiring.py`) —
