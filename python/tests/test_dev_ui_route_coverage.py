@@ -394,6 +394,99 @@ async def test_codegen_chained_tool_route_handles_malformed_spec_from_new(
     assert "Syntax error" in data["error"]
 
 
+# ── Shared suggest-then-create helper under the setup and wizard routes (#1599) ─
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [
+    "/_apx/setup/create-tool",
+    "/_apx/wizard/generate-tools",
+])
+async def test_shared_create_tool_flow_blank_description_returns_exact_400(
+    client: AsyncClient,
+    route: str,
+) -> None:
+    response = await client.post(route, json={"description": "   "})
+
+    assert response.status_code == 400
+    assert response.json() == {"ok": False, "error": "No description provided"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [
+    "/_apx/setup/create-tool",
+    "/_apx/wizard/generate-tools",
+])
+async def test_shared_create_tool_flow_returns_suggest_failure_unchanged(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    _patch_suggest_http_client(monkeypatch, {"choices": [{"message": {"content": "not json"}}]})
+
+    response = await client.post(route, json={"description": "add lookup tool"})
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": False, "error": "Model returned non-JSON — try rephrasing"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [
+    "/_apx/setup/create-tool",
+    "/_apx/wizard/generate-tools",
+])
+async def test_shared_create_tool_flow_propagates_new_failure(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "content": '{"name":"bad_tool","description":"Bad.","params":[],"returns":"str","body":"    if True print(1)"}'
+                }
+            }
+        ]
+    }
+    _patch_suggest_http_client(monkeypatch, payload)
+
+    response = await client.post(route, json={"description": "bad tool"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is False
+    assert "Syntax error" in data["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [
+    "/_apx/setup/create-tool",
+    "/_apx/wizard/generate-tools",
+])
+async def test_shared_create_tool_flow_returns_exact_success_body(
+    client: AsyncClient,
+    agent_router_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "content": '{"name":"lookup_customer","description":"Lookup a customer.","params":[{"name":"customer_id","type":"str","desc":"Customer id"}],"returns":"str","body":"    return customer_id"}'
+                }
+            }
+        ]
+    }
+    _patch_suggest_http_client(monkeypatch, payload)
+
+    response = await client.post(route, json={"description": "add lookup tool"})
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "tool_name": "lookup_customer"}
+
+
 @pytest.mark.asyncio
 async def test_setup_wire_agent_returns_parseable_tool_selection(
     client: AsyncClient,
