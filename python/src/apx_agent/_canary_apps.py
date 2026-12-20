@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from ._percentile import _percentile
+from ._trace_attrs import _trace_attrs
 
 if TYPE_CHECKING:
     pass
@@ -269,13 +270,6 @@ TRACE_APP_NAME_TAG = "apx.app.name"
 # fallback. Keys are the AuditAttrs schema in ``_audit.py``.
 TRACE_MODEL_VERSION_TAG = "apx.model_version"
 TRACE_GIT_SHA_TAG = "apx.git_sha"
-
-
-def _trace_attrs(t: Any) -> dict[str, Any]:
-    if isinstance(t, dict):
-        return t.get("tags") or t.get("attributes") or {}
-    info = getattr(t, "info", None)
-    return dict(getattr(info, "tags", {}) or {}) if info else {}
 
 
 def _trace_app(attrs: dict[str, Any]) -> str:

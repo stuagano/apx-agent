@@ -16,6 +16,16 @@ All notable changes to apx-agent. Format loosely follows
   coding-agent prompt for the rest of the migration. Every probe is a read,
   so checking a production supervisor never modifies it.
 
+### Changed
+
+- **One tool-call arguments coercion helper for the ChatAgent and Responses
+  hosts (#1526).** The identical `_coerce_tool_args` / `_coerce_args` helper
+  copied into `_chat_agent.py` and `_responses_agent.py` now lives once in a
+  private `_tool_args.py`; both hosts import it, and each keeps its old
+  private name (`_chat_agent._coerce_tool_args`,
+  `_responses_agent._coerce_args`) importable. No behavior or public API
+  change.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that
@@ -1525,6 +1535,11 @@ handoff graph) describes the current graph and how wrappers should adapt.
   stays importable. The search order in `_resolve_agent_pyproject` (cwd with
   agent config, then `__main__`, then cwd) and the cwd-only tools lookup are
   unchanged. No behavior or public API change.
+- **One `_trace_attrs` helper for eval chain and canary apps (#1527).** The
+  identical trace-attributes helper copied into `_eval_chain.py` and
+  `_canary_apps.py` now lives once in a private `_trace_attrs.py`; both
+  import it. Dict traces still prefer `tags` over `attributes`, and object
+  traces still return a copy of `info.tags`. No behavior or public API change.
 - **One tool-name `_slug` helper for HTTP and MCP tools (#1511).** The
   identical tool-name slugifier copied into `http_tools.py` and
   `mcp_consume.py` now lives once in a private `_tool_slug.py` that takes the
@@ -1571,6 +1586,22 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Added
 
+- **`apx-agent migrate ka-to-genie` (#1517).** Turns a Knowledge Assistant
+  export into the document tools that replace it: for a files-based (volume)
+  Knowledge Assistant, one Genie Agent as code over the same volumes, called
+  in Agent mode; for each index-backed source, a Vector Search tool. Every
+  generated tool carries grounding rules — answer only from the documents,
+  cite the file or passage — so answers stay tied to the documents. The
+  command is a dry run by default and creates the Genie Agent only with
+  `--create` (a space already titled this is updated, never deleted); the
+  source agent is only read. Plan from the live workspace (`--ka` /
+  `--supervisor`, GET calls only) or from a saved `migrate export-ka` file
+  (`--from`). Managed-volume limits are checked and reported — more than 10
+  volumes on one agent, malformed volume paths, duplicates — and
+  `file_table` sources are reported as blockers needing a decision. The
+  same generation is a library function,
+  `apx_agent.migrate.plan_document_tools(export, warehouse_id=...)`, ready
+  for `migrate plan` (#1516) to emit.
 - **`apx-agent migrate export-supervisor` (#1514).** The first step of the
   Agent Bricks migration (epic #1513): capture a Supervisor Agent — its
   instructions, every tool with its type and verbatim spec (including volume

@@ -84,6 +84,7 @@ from ._conversation import (
     synthesize_conversation_title,
 )
 from ._executor import content_to_text as _content_to_text
+from ._tool_args import _coerce_tool_args as _coerce_args
 from ._mlflow_tracing import (
     continue_trace_from_headers,
     response_id_for_current_trace,
@@ -740,31 +741,6 @@ def _maybe_compact_conv_items(
         model_name=model_name,
         append=lambda item: store.append(conv_id, [item])[0],
     )
-
-
-def _coerce_args(arguments: Any) -> dict[str, Any]:
-    """Coerce a tool-call ``arguments`` value to the dict langchain requires.
-
-    The Responses contract carries function-call ``arguments`` as a JSON
-    string; langchain ``AIMessage.tool_calls[*].args`` validates as a dict and
-    raises on a string. Parse JSON strings; fall back to an empty dict for
-    unparseable / non-dict values rather than crashing the whole conversion.
-
-    :param arguments: Raw arguments value from a function call, either a dict
-        or a JSON string, e.g. ``'{"query": "hello"}'``.
-    :returns: A dict of parsed arguments, e.g. ``{"query": "hello"}``.
-    """
-    import json
-
-    if isinstance(arguments, dict):
-        return arguments
-    if isinstance(arguments, str) and arguments.strip():
-        try:
-            parsed = json.loads(arguments)
-        except (ValueError, TypeError):
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
 
 
 def _resp_item_to_new_conv_items(

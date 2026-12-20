@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from ._coerce import _coerce_int
 from ._eval import evaluate
+from ._trace_attrs import _trace_attrs
 
 if TYPE_CHECKING:
     from ._agents import BaseAgent
@@ -303,13 +304,6 @@ def _build_case_from_trace(
             trace_id=trace_id,
         )
     return None
-
-
-def _trace_attrs(t: Any) -> dict[str, Any]:
-    if isinstance(t, dict):
-        return t.get("tags") or t.get("attributes") or {}
-    info = getattr(t, "info", None)
-    return dict(getattr(info, "tags", {}) or {}) if info else {}
 
 
 def _trace_spans(t: Any) -> list[Any]:
