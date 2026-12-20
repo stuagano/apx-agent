@@ -439,10 +439,16 @@ def test_topology_response_accepts_graph_only_and_workflow_metadata() -> None:
 # ---------------------------------------------------------------------------
 
 
-from apx_agent import Agent, AgentConfig, AgentContext, HandoffAgent  # noqa: E402
+from apx_agent import Agent, AgentConfig, AgentContext, HandoffAgent, LlmAgent, ParallelAgent  # noqa: E402
 from apx_agent._models import AgentCard  # noqa: E402
 from apx_agent._resources import ResourceSpec, attach_resources  # noqa: E402
-from apx_agent._topology import build_topology, inspect_node, route_highlight_from_spans  # noqa: E402
+from apx_agent._topology import (  # noqa: E402
+    _agent_sub_agent_urls,
+    _agent_tools,
+    build_topology,
+    inspect_node,
+    route_highlight_from_spans,
+)
 
 
 def _make_ctx(agent, *, name: str = "test-agent", model: str = "databricks-claude-sonnet-4-6") -> AgentContext:
@@ -702,3 +708,40 @@ def test_route_highlight_empty_when_no_tool_spans() -> None:
     assert hit["node_ids"] == []
     assert hit["edge_ids"] == []
     assert hit["tool_names"] == []
+
+
+# ---------------------------------------------------------------------------
+# _agent_tools / _agent_sub_agent_urls shared accessor
+# ---------------------------------------------------------------------------
+
+
+def test_agent_tools_lists_llm_agent_tool_fns() -> None:
+    def run_sql(query: str) -> str:
+        return query
+
+    agent = LlmAgent(tools=[run_sql])
+    assert _agent_tools(agent) == [run_sql]
+
+
+def test_agent_sub_agent_urls_lists_llm_agent_urls() -> None:
+    agent = LlmAgent(sub_agents=["https://fake.cloud.databricks.com/other"])
+    assert _agent_sub_agent_urls(agent) == ["https://fake.cloud.databricks.com/other"]
+
+
+def test_agent_accessors_return_copies() -> None:
+    def run_sql(query: str) -> str:
+        return query
+
+    agent = LlmAgent(tools=[run_sql], sub_agents=["https://fake.cloud.databricks.com/other"])
+    tools = _agent_tools(agent)
+    urls = _agent_sub_agent_urls(agent)
+    tools.append(lambda q: q)
+    urls.append("https://fake.cloud.databricks.com/extra")
+    assert agent._tool_fns == [run_sql]
+    assert agent._sub_agent_urls == ["https://fake.cloud.databricks.com/other"]
+
+
+def test_agent_accessors_empty_for_non_llm_agent() -> None:
+    agent = ParallelAgent(agents=[LlmAgent(tools=[])])
+    assert _agent_tools(agent) == []
+    assert _agent_sub_agent_urls(agent) == []
