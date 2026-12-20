@@ -8,6 +8,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration acceptance checks (`apx-agent migrate check`, #1519).** The new
+  command runs the static acceptance checks on a migrated apx-agent project,
+  offline and read-only: every tool in the plan (`mapping.json` from
+  `migrate plan`) is bound in the project, the instructions use the new tool
+  ids instead of the old source names, the user API scopes the bindings need
+  are declared in `agent.toml`, and the runtime version pin is present. It
+  exits 1 on failure and reports items that need a human look as WARN —
+  including a missing optional parity comparison. Unmapped tools fail the
+  check unless they were explicitly accepted in
+  `<project>/migrate-accepted.json`.
+
 - **Offline migration planning (`apx-agent migrate plan`, #1516).** The new
   command reads a saved `migrate export-supervisor` or `migrate export-ka`
   JSON file and maps every source tool to an apx-agent or Agent Bricks

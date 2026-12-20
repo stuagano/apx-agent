@@ -94,3 +94,18 @@ not read, `file_table` sources, managed-volume limits, and a missing
   export saved and replanned later is planned with the same rules it was
   exported under; an export version the planner does not support is rejected
   with a clear error, not guessed at.
+
+## How check consumes the plan
+
+`apx-agent migrate check <project-dir> --plan mapping.json` (#1519) reads the
+plan offline and checks the migrated project against it: every row with a
+`new_tool_name` must be bound in the project (a `[[tools]]` id in `agent.toml`
+or a tool definition in `agent.py`), the rewritten instructions must name the
+new tool ids rather than the `source_tool_id`/`source_name` they replaced, the
+user API scopes the targets need must be declared in `agent.toml`
+`[auth.user]`, and the runtime dependency must be version-pinned. A row with
+`blockers[]` and no `target` (an unmapped tool) fails the check unless it was
+explicitly accepted in `<project>/migrate-accepted.json`
+(`{"accepted": [{"source_tool_id": ..., "reason": ...}]}`). `check` reads
+`plan_format_version` first and fails clearly on a version it does not
+support; unknown keys are ignored, so a newer plan still checks.
