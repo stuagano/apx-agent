@@ -8,6 +8,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
+  migration-parity mode compares a source Supervisor Agent with the migrated
+  apx-agent app or local dev server (`--current-url`, or `--current-callable`
+  for in-process iteration) on one dataset, read-only toward the source.
+  Cases may be multi-turn (`turns`) and may carry deterministic expectations
+  — `forbidden` text and `expected_tools` — grouped by `route`. The report
+  shows a per-route table with pass rate and p50/p95 latency, the regressed /
+  fixed / both-fail counts, and a per-case diff naming each violated
+  expectation (`--format json` carries the same report). Also reachable as
+  `apx-agent migrate parity`, an alias of the same comparison.
+
 - **Offline migration planning (`apx-agent migrate plan`, #1516).** The new
   command reads a saved `migrate export-supervisor` or `migrate export-ka`
   JSON file and maps every source tool to an apx-agent or Agent Bricks
