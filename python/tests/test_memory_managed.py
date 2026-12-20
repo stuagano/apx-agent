@@ -121,6 +121,33 @@ def test_missing_identity_and_invalid_ids_cannot_access_entries() -> None:
     assert not api.calls
 
 
+def test_list_and_recall_share_principal_gate_and_namespace_prefix() -> None:
+    api = MemoryApi()
+    ws = SimpleNamespace(api_client=api)
+    store = ManagedMemoryStore(ws=ws, store_name="agent-memory", scope_resolver=lambda: "alice")
+    store.add({"principal_id": "alice", "content": "Prefers tea", "namespace": "prefs"})
+
+    def last_args() -> dict[str, Any]:
+        call = api.calls[-1]
+        return call["body"] if call["method"] == "POST" else call["query"]
+
+    for principal in ("", "   "):
+        calls = len(api.calls)
+        with pytest.raises(ValueError, match="trusted principal_id"):
+            store.list(MemoryFilter(principal_id=principal))
+        with pytest.raises(ValueError, match="trusted principal_id"):
+            store.recall(RecallOptions(principal_id=principal, query="tea", k=0))
+        assert len(api.calls) == calls  # rejected before any transport call
+    assert len(store.list(MemoryFilter(principal_id="alice", namespace="prefs"))) == 1
+    assert last_args()["path_prefix"] == "/memories/prefs/"
+    assert len(store.list(MemoryFilter(principal_id="alice"))) == 1
+    assert last_args().get("path_prefix") is None  # omitted from the request when None
+    hits = store.recall(RecallOptions(principal_id="alice", query="tea", namespace="prefs"))
+    assert last_args()["path_prefix"] == "/memories/prefs/"
+    assert [hit.memory.content for hit in hits] == ["Prefers tea"]
+    assert store.recall(RecallOptions(principal_id="alice", query="tea", k=0)) == []
+
+
 @pytest.mark.parametrize("failure", [PermissionDenied("denied"), ConnectionError("offline")])
 def test_backend_failures_propagate_and_never_provision(failure: Exception) -> None:
     api = MemoryApi()

@@ -78,6 +78,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One trusted-principal gate and namespace-prefix rule for managed memory
+  list and recall (#1613).** The identical check and prefix shaping copied
+  into `ManagedMemoryStore.list` and `ManagedMemoryStore.recall`
+  (`_memory_managed.py`) — a blank `principal_id` raises the trusted-principal
+  `ValueError`, and the namespace becomes `/memories/<namespace>/` or `None` —
+  now live once in private `_require_trusted_principal` and
+  `_namespace_prefix` helpers; both methods call them. No behavior or public
+  API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
