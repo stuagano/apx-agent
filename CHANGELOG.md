@@ -102,6 +102,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One candidate-key string lookup for assessment names and rationales
+  (#1609).** The identical key walk and first-match return copied into
+  `_assessment_name` and `_assessment_rationale` (`_labeling.py`) now lives
+  once in a private `_first_usable_string` helper; each caller keeps its own
+  candidate keys and emptiness test (a whitespace-only name is still
+  returned, a whitespace-only rationale is skipped, and a returned rationale
+  keeps its surrounding whitespace). No behavior or public API change.
+
 - **One blank-string check for the three service policy validators (#1608).**
   The identical blank rejection copied into `ServicePolicy._non_empty`,
   `ServicePolicyTarget._target_must_be_non_empty` and
