@@ -176,6 +176,29 @@ def test_labeled_without_assessments_column_is_empty(monkeypatch):
     assert len(traces_for_dataset("42", filter_string=None, max_results=None, labeled=True)) == 0
 
 
+@pytest.mark.parametrize(
+    ("filter_string", "max_results", "expected"),
+    [
+        (None, None, {}),
+        ("tags.env = 'prod'", None, {"filter_string": "tags.env = 'prod'"}),
+        (None, 10, {"max_results": 10}),
+        ("tags.env = 'prod'", 10, {"filter_string": "tags.env = 'prod'", "max_results": 10}),
+        ("", 10, {"max_results": 10}),
+        ("tags.env = 'prod'", 0, {"filter_string": "tags.env = 'prod'"}),
+    ],
+)
+def test_traces_for_dataset_search_kwargs(monkeypatch, filter_string, max_results, expected):
+    seen = []
+
+    def search(experiment, **kwargs):
+        seen.append(kwargs)
+        return pd.DataFrame({"trace_id": []})
+
+    monkeypatch.setattr("apx_agent._mlflow_tracing.search_traces_for_experiment", search)
+    traces_for_dataset("42", filter_string=filter_string, max_results=max_results, labeled=False)
+    assert seen == [{"return_type": "pandas", **expected}]
+
+
 # --- CLI ---------------------------------------------------------------------
 
 

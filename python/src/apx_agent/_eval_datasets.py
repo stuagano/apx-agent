@@ -145,14 +145,13 @@ def traces_for_dataset(
     traces with a human assessment (labeling-session or SME feedback).
     """
     from ._labeling import _assessment_mapping, _is_human_assessment
-    from ._mlflow_tracing import search_traces_for_experiment
+    from ._mlflow_tracing import search_traces_for_experiment, search_traces_kwargs
 
-    kwargs: dict[str, Any] = {"return_type": "pandas"}
-    if filter_string:
-        kwargs["filter_string"] = filter_string
-    if max_results:
-        kwargs["max_results"] = max_results
-    df = search_traces_for_experiment(experiment, **kwargs)
+    df = search_traces_for_experiment(
+        experiment,
+        return_type="pandas",
+        **search_traces_kwargs(filter_string, max_results),
+    )
     if not labeled:
         return df
     if "assessments" not in df.columns:

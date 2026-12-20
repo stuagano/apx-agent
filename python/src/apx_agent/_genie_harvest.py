@@ -271,14 +271,14 @@ def genie_turns_for_dataset(
     accumulates — so re-runs are idempotent over the dataset's own
     merge-on-inputs.
     """
-    from ._mlflow_tracing import search_traces_for_experiment
+    from ._mlflow_tracing import search_traces_for_experiment, search_traces_kwargs
 
-    kwargs: dict[str, Any] = {"return_type": "pandas", "include_spans": True}
-    if filter_string:
-        kwargs["filter_string"] = filter_string
-    if max_results:
-        kwargs["max_results"] = max_results
-    df = search_traces_for_experiment(experiment, **kwargs)
+    df = search_traces_for_experiment(
+        experiment,
+        return_type="pandas",
+        include_spans=True,
+        **search_traces_kwargs(filter_string, max_results),
+    )
 
     harvest = GenieHarvest()
     if "trace" not in getattr(df, "columns", []):

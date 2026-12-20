@@ -157,6 +157,21 @@ def search_traces_for_experiment(experiment: str, **kwargs: Any) -> Any:
     return mlflow.search_traces(locations=[exp_id], **kwargs)
 
 
+def search_traces_kwargs(filter_string: str | None, max_results: int | None) -> dict[str, Any]:
+    """Optional ``search_traces`` arguments, included only when truthy.
+
+    ``filter_string`` and ``max_results`` are added only when truthy, so an
+    empty filter and a ``max_results`` of 0 leave the search at its defaults.
+    Callers spread this over their own base arguments.
+    """
+    kwargs: dict[str, Any] = {}
+    if filter_string:
+        kwargs["filter_string"] = filter_string
+    if max_results:
+        kwargs["max_results"] = max_results
+    return kwargs
+
+
 def enable_langchain_autolog() -> bool:
     """Turn on ``mlflow.langchain.autolog()`` for deep auto-tracing.
 
