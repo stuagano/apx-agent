@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One pass-rate formatter for the handoff comparison verdict and the
+  migration parity report (#1606).** The identical `_pct` copied into
+  `_handoff_compare.py` and `migrate/parity.py` — `"n/a"` for a missing rate,
+  otherwise `f"{rate * 100:.0f}%"` — now lives once as a private helper in
+  `_percentile.py`; both modules import it. No behavior or public API change.
+
 - **One `Annotated` marker scan for the FastAPI and state dependency checks
   (#1605).** The identical `get_origin(annotation) is Annotated` gate and
   `get_args` scan copied into `_is_fastapi_dependency` and
