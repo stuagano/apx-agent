@@ -16,6 +16,16 @@ All notable changes to apx-agent. Format loosely follows
   coding-agent prompt for the rest of the migration. Every probe is a read,
   so checking a production supervisor never modifies it.
 
+### Changed
+
+- **One tool-call arguments coercion helper for the ChatAgent and Responses
+  hosts (#1526).** The identical `_coerce_tool_args` / `_coerce_args` helper
+  copied into `_chat_agent.py` and `_responses_agent.py` now lives once in a
+  private `_tool_args.py`; both hosts import it, and each keeps its old
+  private name (`_chat_agent._coerce_tool_args`,
+  `_responses_agent._coerce_args`) importable. No behavior or public API
+  change.
+
 ### Migration / behavior changes
 
 Recent releases changed how a compiled `HandoffAgent` works, in ways that
@@ -1569,6 +1579,32 @@ handoff graph) describes the current graph and how wrappers should adapt.
 
 ### Added
 
+- **`apx-agent migrate ka-to-genie` (#1517).** Turns a Knowledge Assistant
+  export into the document tools that replace it: for a files-based (volume)
+  Knowledge Assistant, one Genie Agent as code over the same volumes, called
+  in Agent mode; for each index-backed source, a Vector Search tool. Every
+  generated tool carries grounding rules — answer only from the documents,
+  cite the file or passage — so answers stay tied to the documents. The
+  command is a dry run by default and creates the Genie Agent only with
+  `--create` (a space already titled this is updated, never deleted); the
+  source agent is only read. Plan from the live workspace (`--ka` /
+  `--supervisor`, GET calls only) or from a saved `migrate export-ka` file
+  (`--from`). Managed-volume limits are checked and reported — more than 10
+  volumes on one agent, malformed volume paths, duplicates — and
+  `file_table` sources are reported as blockers needing a decision. The
+  same generation is a library function,
+  `apx_agent.migrate.plan_document_tools(export, warehouse_id=...)`, ready
+  for `migrate plan` (#1516) to emit.
+- **`apx-agent migrate export-supervisor` (#1514).** The first step of the
+  Agent Bricks migration (epic #1513): capture a Supervisor Agent — its
+  instructions, every tool with its type and verbatim spec (including volume
+  types and serving-endpoint tasks), its routing examples, and the knowledge
+  sources of any Knowledge Assistant it uses — as one normalized, versioned
+  JSON export that later `migrate` steps consume offline. The command is
+  read-only (GET calls only, proven in tests by a fake client that fails on
+  any other method). Library logic lives in the new `apx_agent.migrate`
+  package; the export format is documented in
+  `docs/design/migrate-export-format.md`.
 - **`apx-agent migrate export-ka` (#1515).** New `migrate` command group, first
   command: a read-only export of an Agent Bricks Knowledge Assistant — its
   description, instructions, examples and knowledge sources as normalized
