@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+# Shared walk, defined once in _pyproject_finder. Kept importable from here:
+# tools discovery must stay cwd-only — unlike ``_load_agent_config`` (which
+# tries ``__main__.__file__`` first), do NOT consult ``__main__``: under
+# pytest/notebooks it resolves to the interpreter/repo, not the user's
+# project, which would surface the wrong pyproject (and break chdir tests).
+from ._pyproject_finder import _find_pyproject_upward
+
 logger = logging.getLogger(__name__)
 
 
@@ -196,21 +203,6 @@ def _build_one(
     for fn in tools:
         attach_scope(fn, scope)
     return tools
-
-
-def _find_pyproject_upward(start: Path) -> Path | None:
-    """Nearest pyproject.toml walking up from *start*; None if absent.
-
-    Intentionally cwd-only — unlike ``_load_agent_config`` (which tries
-    ``__main__.__file__`` first), tools discovery must NOT consult ``__main__``:
-    under pytest/notebooks it resolves to the interpreter/repo, not the user's
-    project, which would surface the wrong pyproject (and break chdir tests).
-    """
-    for directory in [start, *start.parents]:
-        candidate = directory / "pyproject.toml"
-        if candidate.exists():
-            return candidate
-    return None
 
 
 LEGACY_AGENT_TABLE = (
