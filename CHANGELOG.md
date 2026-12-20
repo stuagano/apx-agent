@@ -55,6 +55,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `apx.apps.app_name` tag key for the Apps registry and the fleet
+  resolver (#1552).** The `APP_NAME_TAG` constant defined twice, in
+  `_apps_registry.py` and `_fleet.py`, now lives once in `_apps_registry`;
+  `_fleet` imports it and keeps `_fleet.APP_NAME_TAG` importable. No behavior
+  or public API change.
+
 - **One Databricks Apps URL to app-name parser for remote resolution and
   LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
   into `_remote.py` and `workflow/loop_agent.py` now lives once in a private

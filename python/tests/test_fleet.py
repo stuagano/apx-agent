@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import pytest
 
-from apx_agent import _fleet
+from apx_agent import _apps_registry, _fleet
+
+
+@pytest.mark.unit
+def test_app_name_tag_shared_with_apps_registry():
+    """`_fleet` re-exports the registry's ``apx.apps.app_name`` tag key."""
+    assert _fleet.APP_NAME_TAG is _apps_registry.APP_NAME_TAG
+    assert _fleet.APP_NAME_TAG == "apx.apps.app_name"
 
 
 @pytest.mark.unit

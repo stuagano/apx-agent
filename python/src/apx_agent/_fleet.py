@@ -15,7 +15,6 @@ LABEL_PREFIX = "apx.label."
 RESERVED_PREFIXES = ("apx.agent.", "apx.apps.")
 NAME_TAG = "apx.agent.name"
 MODEL_TAG = "apx.agent.model"
-APP_NAME_TAG = "apx.apps.app_name"
 
 
 def to_label_key(key: str) -> str:
@@ -43,7 +42,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from typing import Any
 
-from ._apps_registry import tag_value
+from ._apps_registry import APP_NAME_TAG, tag_value
 
 
 @dataclass
