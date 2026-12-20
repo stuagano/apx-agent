@@ -102,6 +102,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One app-candidate URL dedupe for the workspace and environment discovery
+  sources (#1623).** The identical normalize-and-dedupe step copied into the
+  workspace-apps loop and the `APX_DISCOVER_APP_URLS` loop in
+  `discover_app_agents` (`_apps_discovery.py`) — stripping the trailing `/`,
+  skipping URLs already seen and appending the candidate — now lives once in a
+  private `_collect_candidates` helper; both sources feed it. Workspace apps
+  still win over environment candidates and the candidate order is unchanged.
+  No behavior or public API change.
+
+
 - **One explicit-service_ws check for both session-store branches of the
   durable agent server builder (#1621).** The identical `service_ws is None`
   check and error copied into the `session_keys` branch and the plain
