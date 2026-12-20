@@ -203,3 +203,16 @@ def test_build_prompt_without_record_or_tools() -> None:
     text = build_prompt(_AGS, None, None)
     assert f"Supervisor: {_AGS}" in text
     assert "read-only" in text
+
+
+def test_build_prompt_points_at_bundled_skill() -> None:
+    text = build_prompt(_AGS, None, None)
+    assert "migrate-agent-bricks/SKILL.md" in text
+
+
+def test_bundled_skill_ships_with_front_matter() -> None:
+    from importlib.resources import files
+
+    text = (files("apx_agent") / "_skills" / "migrate-agent-bricks" / "SKILL.md").read_text()
+    assert text.startswith("---\n")
+    assert "name:" in text and "description:" in text
