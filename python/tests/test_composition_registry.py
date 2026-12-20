@@ -237,6 +237,96 @@ def test_rejects_bad_version() -> None:
     assert "version must be 1" in _error_text(_reg(version=2))
 
 
+# ---------------------------------------------------------------------------
+# #1571: operators, skipped names, top-level subscriptions
+# ---------------------------------------------------------------------------
+
+
+def _subscription(condition: dict[str, Any]) -> dict[str, Any]:
+    return {"prompt": "x", "subscriptions": [{"event_type": "step.output", "conditions": [condition]}]}
+
+
+def test_condition_accepts_every_operator() -> None:
+    conditions = [
+        {"field": "n", "eq": 1}, {"field": "n", "ne": 1}, {"field": "n", "gt": 1}, {"field": "n", "gte": 1},
+        {"field": "n", "lt": 1}, {"field": "n", "lte": 1}, {"field": "n", "in": [1, "x"]},
+        {"field": "n", "exists": True}, {"field": "n", "truthy": True},
+    ]
+    spec = parse_composition_registry(_with_agents(
+        {"a": {"prompt": "x", "subscriptions": [{"event_type": "step.output", "conditions": conditions}]}}
+    ))
+    parsed = spec.agents["a"].subscriptions[0].conditions
+    assert [c.model_fields_set - {"field"} for c in parsed] == [
+        {"eq"}, {"ne"}, {"gt"}, {"gte"}, {"lt"}, {"lte"}, {"in_"}, {"exists"}, {"truthy"},
+    ]
+
+
+def test_condition_rejects_zero_two_or_alias_pairs() -> None:
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"field": "n"}, "declare one of"),
+        ({"field": "n", "equals": 1, "eq": 1}, "declare only one of"),
+        ({"field": "n", "gt": 1, "greater_than": 1}, "declare only one of"),
+        ({"field": "n", "is_true": True, "truthy": True}, "declare only one of"),
+        ({"field": "n", "ne": 1, "in": [1]}, "declare only one of"),
+        ({"field": "n", "exists": True, "truthy": True}, "declare only one of"),
+    ]
+    for condition, message in cases:
+        assert message in _error_text(_with_agents({"a": _subscription(condition)}))
+
+
+def test_condition_rejects_non_list_in() -> None:
+    text = _error_text(_with_agents({"a": _subscription({"field": "n", "in": 5})}))
+    assert "conditions[0].in" in text
+
+
+def test_subscription_accepts_skipped_event_type() -> None:
+    spec = parse_composition_registry(_with_agents(
+        {"a": {"prompt": "x", "subscriptions": [{"source_agent": "b", "skipped_event_type": "a.skipped"}]}}
+    ))
+    subscriptions = spec.agents["a"].subscriptions
+    assert subscriptions is not None and subscriptions[0].skipped_event_type == "a.skipped"
+
+
+def test_top_level_subscriptions_parse_and_name_an_agent() -> None:
+    spec = parse_composition_registry({
+        "version": 1,
+        "agents": {"a": {"prompt": "x"}, "b": {"prompt": "x"}},
+        "subscriptions": [
+            {
+                "subscriber": "a",
+                "event_type": "step.output",
+                "conditions": [{"field": "n", "gt": 1}],
+                "skipped_event_type": "a.skipped",
+            },
+        ],
+    })
+    declared = spec.subscriptions
+    assert declared is not None and len(declared) == 1
+    assert declared[0].subscriber == "a"
+    assert declared[0].event_type == "step.output"
+    assert declared[0].conditions[0].gt == 1
+    assert declared[0].skipped_event_type == "a.skipped"
+
+
+def test_top_level_subscription_rejects_unknown_subscriber() -> None:
+    text = _error_text({
+        "version": 1,
+        "agents": {"a": {"prompt": "x"}},
+        "subscriptions": [{"subscriber": "ghost", "source_agent": "a"}],
+    })
+    assert "subscriptions.ghost" in text and "unknown id" in text
+
+
+def test_top_level_subscription_rejects_composition_subscriber() -> None:
+    text = _error_text({
+        "version": 1,
+        "agents": {"a": {"prompt": "x"}},
+        "compositions": {"flow": {"sequence": ["a"]}},
+        "subscriptions": [{"subscriber": "flow", "source_agent": "a"}],
+    })
+    assert "subscriptions.flow" in text and "must be an agent entry" in text
+
+
 def test_rejects_bad_entry_id() -> None:
     text = _error_text(_with_agents({"BadId": {"prompt": "x"}}))
     assert "agents.BadId" in text and "id must match" in text

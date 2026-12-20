@@ -174,30 +174,53 @@ class SequenceStep(BaseModel):
 
 
 class SubscriptionCondition(BaseModel):
-    """One declarative payload condition: a top-level payload ``field`` and
-    exactly one comparator.
+    """One declarative payload condition: a payload ``field`` and exactly one
+    comparator.
 
-    ``equals`` matches the value (booleans only ever equal booleans),
-    ``is_true`` matches the boolean exactly, ``greater_than`` matches a
-    number. Declaring none or more than one comparator is an error naming the
-    field; a missing payload field simply never matches.
+    ``field`` names a payload field; a dotted path (``a.b.c``) resolves
+    through nested payload objects, and a missing segment never matches.
+
+    Comparators — exactly one per condition (an alias pair counts once):
+    ``equals``/``eq`` matches the value (booleans only ever equal booleans),
+    ``ne`` is its negation, ``greater_than``/``gt``, ``gte``, ``lt`` and
+    ``lte`` match a number, ``in`` matches any listed value, ``exists``
+    matches the field's presence (``exists: false`` its absence), and
+    ``is_true``/``truthy`` matches the boolean exactly. Declaring none or
+    more than one comparator is an error naming the field; a missing payload
+    field simply never matches (except ``exists``, which is about presence).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     field: str = Field(min_length=1)
     equals: StrictBool | StrictInt | StrictFloat | StrictStr | None = None
-    is_true: StrictBool | None = None
+    eq: StrictBool | StrictInt | StrictFloat | StrictStr | None = None
+    ne: StrictBool | StrictInt | StrictFloat | StrictStr | None = None
     greater_than: StrictInt | StrictFloat | None = None
+    gt: StrictInt | StrictFloat | None = None
+    gte: StrictInt | StrictFloat | None = None
+    lt: StrictInt | StrictFloat | None = None
+    lte: StrictInt | StrictFloat | None = None
+    in_: list[StrictBool | StrictInt | StrictFloat | StrictStr] | None = Field(default=None, alias="in")
+    exists: StrictBool | None = None
+    is_true: StrictBool | None = None
+    truthy: StrictBool | None = None
 
     @model_validator(mode="after")
     def _one_comparator(self) -> "SubscriptionCondition":
-        declared = [name for name in ("equals", "is_true", "greater_than") if name in self.model_fields_set]
+        declared = [
+            name
+            for name in ("equals", "eq", "ne", "greater_than", "gt", "gte", "lt", "lte", "in_", "exists", "is_true", "truthy")
+            if name in self.model_fields_set
+        ]
         if not declared:
-            raise ValueError("declare one of 'equals', 'is_true', 'greater_than'")
+            raise ValueError(
+                "declare one of 'equals', 'is_true', 'greater_than', 'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'exists', 'truthy'"
+            )
         if len(declared) > 1:
             raise ValueError(
-                f"declare only one of 'equals', 'is_true', 'greater_than'; got {', '.join(declared)}"
+                "declare only one of 'equals', 'is_true', 'greater_than', 'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'exists', 'truthy'"
+                f"; got {', '.join(declared)}"
             )
         return self
 
@@ -209,8 +232,10 @@ class SubscriptionSpec(BaseModel):
     ``event_type`` matches the event's ``type`` and ``source_agent`` its
     ``agent``; an omitted field matches any value, so at least one must be
     declared. All listed ``conditions`` must hold; a missing payload field
-    never matches. The registry holds data only — no expressions, imports or
-    code.
+    never matches. ``skipped_event_type`` optionally renames the
+    ``subscription.skipped`` event this subscription's skips emit (e.g.
+    ``<subscriber>.skipped``). The registry holds data only — no expressions,
+    imports or code.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -218,12 +243,21 @@ class SubscriptionSpec(BaseModel):
     event_type: str | None = Field(default=None, min_length=1)
     source_agent: str | None = Field(default=None, min_length=1)
     conditions: list[SubscriptionCondition] = Field(default_factory=list)
+    skipped_event_type: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _names_a_match(self) -> "SubscriptionSpec":
         if self.event_type is None and self.source_agent is None:
             raise ValueError("declare 'event_type' and/or 'source_agent'")
         return self
+
+
+class DeclaredSubscription(SubscriptionSpec):
+    """A top-level subscription: a :class:`SubscriptionSpec` plus the
+    ``subscriber`` — an ``agents`` entry id — it dispatches to, declared in
+    the registry's top-level ``subscriptions`` list instead of on the leaf."""
+
+    subscriber: str = Field(min_length=1)
 
 
 class RegistryEntry(BaseModel):
@@ -307,6 +341,9 @@ class CompositionRegistry(BaseModel):
     compositions whose ids may repeat an agent entry's id — a sequence named
     like one of its steps. References resolve to the ``agents`` entry first,
     and a shared-id composition builds under ``<id>#composition``.
+    ``subscriptions`` optionally declares event subscriptions at the top
+    level, each naming its subscriber — an alternative to per-leaf
+    ``subscriptions``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -315,6 +352,7 @@ class CompositionRegistry(BaseModel):
     tools: dict[str, ToolSpec] = Field(default_factory=dict)
     agents: dict[str, RegistryEntry] = Field(min_length=1)
     compositions: dict[str, RegistryEntry] = Field(default_factory=dict)
+    subscriptions: list[DeclaredSubscription] | None = None
 
     @field_validator("version")
     @classmethod
@@ -348,6 +386,15 @@ class CompositionRegistry(BaseModel):
                 )
             elif composition_id in self.agents and not self.agents[composition_id]._is_leaf():
                 errors.append(f"compositions.{composition_id}: id already declares a composition in 'agents'")
+        for declared in self.subscriptions or ():
+            if self._resolves_to_composition(declared.subscriber):
+                errors.append(
+                    f"subscriptions.{declared.subscriber}: subscriber must be an agent entry, not a composition"
+                )
+            elif declared.subscriber not in self.agents:
+                errors.append(
+                    f"subscriptions.{declared.subscriber}: unknown id (must name an 'agents' entry)"
+                )
         for prefix, entry in (
             *((f"agents.{entry_id}", entry) for entry_id, entry in self.agents.items()),
             *((f"compositions.{entry_id}", entry) for entry_id, entry in self.compositions.items()),
