@@ -11,10 +11,12 @@ from apx_agent._service_policies import (
     NativePolicyMode,
     ServicePolicy,
     ServicePolicyAction,
+    ServicePolicyAttachment,
     ServicePolicyDecision,
     ServicePolicyEvent,
     ServicePolicyMode,
     ServicePolicyPhase,
+    ServicePolicyTarget,
     ServicePoliciesConfig,
     evaluate_ordered_service_policies,
     ordered_policies,
@@ -55,6 +57,58 @@ def test_valid_service_policy_declaration() -> None:
 def test_unknown_fields_fail_closed() -> None:
     with pytest.raises(ValidationError):
         ServicePoliciesConfig.model_validate({"unexpected": True})
+
+
+@pytest.mark.parametrize("blank", ["", " \t\n "])
+def test_blank_string_rejected_by_shared_check(blank: str) -> None:
+    with pytest.raises(ValidationError) as policy_error:
+        ServicePolicy.model_validate({"name": blank, "kind": "builtin", "builtin": "sensitive_data"})
+    assert "service policy string fields must not be empty" in str(policy_error.value)
+
+    with pytest.raises(ValidationError) as target_error:
+        ServicePolicyTarget.model_validate({"target_type": "mcp_service", "target": blank})
+    assert "service policy target must not be empty" in str(target_error.value)
+
+    with pytest.raises(ValidationError) as attachment_error:
+        ServicePolicyAttachment.model_validate({"name": blank, "target_type": "mcp_service", "target": blank})
+    assert "service policy attachment strings must not be empty" in str(attachment_error.value)
+
+
+def test_non_blank_values_pass_through_unchanged() -> None:
+    policy = ServicePolicy.model_validate({
+        "name": " guard ",
+        "kind": "llm_judge",
+        "classifier": " judge ",
+        "prompt": " Require approval for destructive writes. ",
+    })
+    assert policy.name == " guard "
+    assert policy.classifier == " judge "
+    assert policy.prompt == " Require approval for destructive writes. "
+
+    target = ServicePolicyTarget.model_validate({"target_type": "mcp_service", "target": " main.tools.github "})
+    assert target.target == " main.tools.github "
+
+    attachment = ServicePolicyAttachment.model_validate({
+        "name": " mcp-guardrails ",
+        "target_type": "mcp_service",
+        "target": " main.tools.github ",
+    })
+    assert attachment.name == " mcp-guardrails "
+    assert attachment.target == " main.tools.github "
+
+
+def test_none_is_accepted_for_optional_policy_fields() -> None:
+    policy = ServicePolicy.model_validate({
+        "name": "guard",
+        "kind": "builtin",
+        "builtin": "sensitive_data",
+        "classifier": None,
+        "prompt": None,
+        "function": None,
+    })
+    assert policy.classifier is None
+    assert policy.prompt is None
+    assert policy.function is None
 
 
 @pytest.mark.parametrize("policy", [

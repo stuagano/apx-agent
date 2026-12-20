@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One blank-string check for the three service policy validators (#1608).**
+  The identical blank rejection copied into `ServicePolicy._non_empty`,
+  `ServicePolicyTarget._target_must_be_non_empty` and
+  `ServicePolicyAttachment._non_empty` now lives once in a private
+  `_require_non_blank` helper in `_service_policies.py`; each validator keeps
+  its own error message. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored

@@ -73,6 +73,12 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _require_non_blank(value: str | None, message: str) -> None:
+    """One blank-string definition shared by every service policy validator."""
+    if value is not None and not value.strip():
+        raise ValueError(message)
+
+
 class ServicePolicy(_StrictModel):
     """One named policy definition within an attachment."""
 
@@ -88,8 +94,7 @@ class ServicePolicy(_StrictModel):
     @field_validator("name", "classifier", "prompt", "function")
     @classmethod
     def _non_empty(cls, value: str | None) -> str | None:
-        if value is not None and not value.strip():
-            raise ValueError("service policy string fields must not be empty")
+        _require_non_blank(value, "service policy string fields must not be empty")
         return value
 
     @model_validator(mode="after")
@@ -131,8 +136,7 @@ class ServicePolicyTarget(_StrictModel):
     @field_validator("target")
     @classmethod
     def _target_must_be_non_empty(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("service policy target must not be empty")
+        _require_non_blank(value, "service policy target must not be empty")
         return value
 
 
@@ -148,8 +152,7 @@ class ServicePolicyAttachment(_StrictModel):
     @field_validator("name", "target")
     @classmethod
     def _non_empty(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("service policy attachment strings must not be empty")
+        _require_non_blank(value, "service policy attachment strings must not be empty")
         return value
 
 
