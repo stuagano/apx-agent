@@ -46,11 +46,11 @@ import uuid
 from collections.abc import Coroutine, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, Callable
 
 from pydantic import BaseModel, ValidationError
 
+from ._clock import _now
 from ._composition_registry import CompositionRegistry, SubscriptionSpec, contract_model
 from ._event_sink import EventSink
 
@@ -138,10 +138,6 @@ class _Chain:
 
 def _new_event_id() -> str:
     return f"evt-{uuid.uuid4().hex[:12]}"
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _request_scope(event: dict[str, Any]) -> str:

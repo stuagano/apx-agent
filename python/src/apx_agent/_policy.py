@@ -69,14 +69,9 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable, Iterable, Sequence
 
+from ._clock import _now as _utc_now_iso
+
 logger = logging.getLogger(__name__)
-
-
-def _utc_now_iso() -> str:
-    """Current UTC time as an ISO-8601 string, for audit timestamps."""
-    from datetime import datetime, timezone
-
-    return datetime.now(timezone.utc).isoformat()
 
 
 # Phases a policy can intercept: "request" is the input (user messages),

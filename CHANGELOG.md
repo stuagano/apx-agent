@@ -78,6 +78,11 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One shared UTC timestamp helper for event dispatch and policy (#1570).**
+  The identical `_now` / `_utc_now_iso` copies in `_event_dispatch.py` and
+  `_policy.py` now reuse the shared `_clock._now`; both keep their old private
+  names importable. No behavior or public API change.
+
 - **One runtime model-override lookup for the ChatAgent and Responses hosts
   (#1551).** The identical `_resolve_model` lookup copied into `_chat_agent.py`
   and `_responses_agent.py` now lives once in a private `_model_override.py`;
