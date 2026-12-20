@@ -102,6 +102,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One caller-principal check for the six hub routes (#1592).** The identical
+  `extract_obo_headers` lookup, `user_id`-or-`user_email` fallback and 401
+  written out in each of the register/list/get/deregister/refresh/invoke hub
+  routes (`_dev_routes/hub.py`) now lives once in a private
+  `_hub_caller_principal` helper; all six routes call it, and the invoke route
+  still runs `_ws_prefer_obo` first. No behavior or public API change.
+
 - **One identifier slug and digest for the two resource name helpers (#1591).**
   The identical slug construction copied into `_slugify` and `_bounded_name`
   (`_resources.py`) — catalog/schema prefix drop, `_YML_NAME_SAFE` filter,
