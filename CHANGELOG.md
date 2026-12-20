@@ -113,6 +113,16 @@ All notable changes to apx-agent. Format loosely follows
   `remember` still validates `importance` before any resolver runs). The
   `forget` tools are unchanged. No behavior or public API change.
 
+- **One Genie binding-call tagging rule for the sync and async wrappers
+  (#1601).** The identical time-and-tag body copied into `tagged_func` and
+  `tagged_coroutine` in `_tag_genie_bindings` (`_platform_tools.py`) — timing
+  the call from `time.monotonic()`, tagging the error with the binding mode,
+  space id and latency then re-raising, or tagging the result with the tool
+  name and latency and returning it — now lives once in a private
+  `_tagged_binding` context manager; both wrappers run their call inside it.
+  No behavior or public API change.
+
+
 - **One `_session_budget` cap lookup for `cap_for` and `usd_cap_for` (#1600).**
   The identical lookup copied into both readers in `_budget.py` — read
   `getattr(agent, "_session_budget", None)`, return `None` when there is no
