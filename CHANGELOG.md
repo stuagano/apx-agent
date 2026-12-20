@@ -91,6 +91,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
+  providers (#1560).** The identical missing-setting and non-blank-string-list
+  validation in `resolve_genie_space_files` (`_preview_genie.py`) and
+  `_uc_include_list` (`_preview_uc.py`) now lives once in a private
+  `_preview_string_list` helper in `_preview_lakebase.py`; each provider keeps
+  its own error message. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
