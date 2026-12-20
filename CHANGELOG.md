@@ -18,6 +18,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One static `ResourceSpec` identifier reader for the preview providers
+  (#1532).** The identical `_uc_table_identifiers` /
+  `_lakebase_instance_identifiers` reader copied into `_preview_uc.py` and
+  `_preview_lakebase.py` now lives once in a private `_resource_spec.py`,
+  parameterized by resource kind; both providers import it and keep their old
+  private names importable. No behavior or public API change.
+
 - **One tool-call arguments coercion helper for the ChatAgent and Responses
   hosts (#1526).** The identical `_coerce_tool_args` / `_coerce_args` helper
   copied into `_chat_agent.py` and `_responses_agent.py` now lives once in a
