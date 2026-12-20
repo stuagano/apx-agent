@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import faulthandler
 import os
 import sys
 import tempfile
@@ -16,6 +15,9 @@ from pydantic import BaseModel
 
 from apx_agent import LlmAgent, AgentConfig, AgentContext
 
+# Same-package sibling (tests/ is a package); see _ci_teardown_watchdog.py.
+from ._ci_teardown_watchdog import arm_in_run_watchdog, arm_teardown_watchdog
+
 
 os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
 # Unset, MLflow defaults to sqlite:///<cwd>/mlflow.db, re-resolved on every
@@ -28,14 +30,20 @@ os.environ.setdefault("APX_AGENT_MLFLOW_AUTOLOG", "0")
 # Many tests set DATABRICKS_APP_NAME; never send dbdemos usage events from tests.
 os.environ["DBDEMOS_TRACKER_DISABLED"] = "1"
 
-# TEMPORARY CI diagnostic for the test (3.13) freeze (bead apx-wy7d): the job
-# sits silently at ~95% with no failing test and pytest-timeout's SIGALRM never
-# firing, so a watchdog thread (not signal-based) dumps every thread's stack
-# every 240s in CI — during a test it names the stuck test, between tests it
-# shows what the worker (or the xdist controller) is blocked in. Remove once
-# the freeze is diagnosed.
+# CI freeze watchdogs for the test (3.13) teardown freeze (#1695, bead
+# apx-es1g). The CI dump showed a worker's main thread stuck inside
+# gc.collect() during session cleanup — a window pytest-timeout no longer
+# covers (its alarm is cancelled after the last test, and a signal cannot
+# interrupt C-level gc). The in-run watchdog dumps stacks while tests run;
+# the teardown watchdog (armed at unconfigure, exit=True) makes a frozen
+# teardown dump stacks and hard-exit, failing the job in minutes instead of
+# sitting until the 20-minute job timeout. See _ci_teardown_watchdog.py.
 if os.environ.get("CI"):
-    faulthandler.dump_traceback_later(240, repeat=True)
+    arm_in_run_watchdog()
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_unconfigure(config: pytest.Config) -> None:
+        arm_teardown_watchdog()
 
 
 # ---------------------------------------------------------------------------

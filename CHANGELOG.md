@@ -2299,6 +2299,23 @@ handoff graph) describes the current graph and how wrappers should adapt.
   required. The walkthrough is removed rather than fixed; the example itself —
   `before/`, `after/` and `MIGRATION.patch` — is unchanged.
 
+### Fixed
+
+- **CI test (3.13) teardown freezes now fail fast with stacks (#1695).** The
+  intermittent freeze left an xdist worker's main thread inside `gc.collect()`
+  during the session-cleanup phase — after the last test, where pytest-timeout
+  is already cancelled and a signal cannot interrupt C-level gc — so the job
+  sat silently until its 20-minute timeout. Two CI-only faulthandler
+  watchdogs in `tests/conftest.py` (via `tests/_ci_teardown_watchdog.py`)
+  cover the window: the existing in-run dump-every-240s watchdog stays (it
+  produced the stack that located the freeze), and a teardown watchdog armed
+  at `pytest_unconfigure` with `exit=True` hard-exits any teardown that
+  outlives 90s after dumping every thread's stack to stderr, so xdist fails
+  the job in minutes with the stack visible instead of blocking the merge
+  queue. The timeout is overridable via `APX_TEARDOWN_DUMP_TIMEOUT`; local
+  runs are unaffected. `tests/test_teardown_watchdog.py` proves the fail-fast
+  against a deliberately blocked teardown.
+
 ## [0.7.3] — 2026-11-08
 
 Headline: declared agent memory does real work (context-window trim,
