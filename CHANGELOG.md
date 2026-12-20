@@ -78,6 +78,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One best-effort attribute cleanup for the checkpointer-pool and store-engine
+  shutdown helpers (#1597).** The identical best-effort shape copied into
+  `close_checkpointer` and `dispose_store_engine` (`_memory_wiring.py`) —
+  read a pool-owning attribute, call its `close`/`dispose`, swallow and
+  debug-log any failure — now lives once in a private
+  `_best_effort_attr_cleanup` helper; both helpers keep their names,
+  signatures, docstrings, attribute, method and exact debug message. No
+  behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
