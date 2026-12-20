@@ -84,15 +84,14 @@ def _explain_missing_vcs(payload: dict[str, Any]) -> str:  # parsed direct_url.j
     dir_info = payload.get("dir_info")
     url = payload.get("url")
     url_str = url if isinstance(url, str) else ""
+    location = f" from {url_str!r}" if url_str else ""
 
     if isinstance(dir_info, dict) and dir_info.get("editable"):
-        location = f" from {url_str!r}" if url_str else ""
         return (
             f"apx-agent is installed in editable mode{location}; "
             "no commit SHA is available."
         )
     if isinstance(dir_info, dict):
-        location = f" from {url_str!r}" if url_str else ""
         return (
             f"apx-agent was installed from a local path{location}; "
             "no commit SHA is available."

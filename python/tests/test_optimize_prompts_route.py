@@ -364,6 +364,27 @@ async def test_promote_requires_the_root_node_and_a_candidate(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_non_object_body_is_rejected(app: FastAPI):
+    """A list or string body fails the shared JSON-object check on both routes."""
+    for post in (_post, _promote):
+        for bad_body in ([1, 2], "hello"):
+            status, resp = await post(app, bad_body)
+            assert status == 422, (bad_body, resp)
+            assert resp == {"ok": False, "error": "Expected a JSON object"}
+
+
+@pytest.mark.asyncio
+async def test_object_body_reaches_route_validation(app: FastAPI):
+    """A JSON object body passes the shared check and hits each route's own validation."""
+    status, resp = await _post(app, {})
+    assert status == 422, resp
+    assert resp == {"ok": False, "error": "judge_name is required"}
+    status, resp = await _promote(app, {})
+    assert status == 422, resp
+    assert resp == {"ok": False, "error": "candidate is required"}
+
+
+@pytest.mark.asyncio
 async def test_promote_rejects_source_changed_since_startup(tmp_path, monkeypatch):
     app = _app_with_agent(tmp_path, monkeypatch, pinned=True)
     (tmp_path / "agent.py").write_text('agent = Agent(instructions="changed")\n')

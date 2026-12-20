@@ -1586,3 +1586,42 @@ def test_durable_router_composite_leaf_delegate_forwards_each_callers_own_token(
     assert sorted(h["X-Forwarded-Access-Token"] for h in peer.captured) == ["tok-A", "tok-B"]
     assert all(h["Authorization"] == f"Bearer {h['X-Forwarded-Access-Token']}" for h in peer.captured)
     assert len(peer.captured) == 2
+
+
+# --- one explicit-service_ws check for both session-store branches (#1621) ----------------
+
+
+@pytest.fixture
+def native_project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _write_native_pyproject(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AGENTBRICKS_PROJECT_ROOT", raising=False)
+    monkeypatch.setenv("DATABRICKS_AGENTBRICKS_RUNTIME_STORE_LOCAL", "true")
+
+
+@pytest.mark.parametrize("keys", [False, True], ids=["checkpointer", "session_keys"])
+def test_session_store_without_service_ws_raises_the_shared_error(execution: Any, keys: bool) -> None:
+    from apx_agent import Agent, SequentialAgent
+    from apx_agent._durable_agent import compile_to_durable_agent_server
+
+    agent = SequentialAgent([Agent(name="a")], session_keys=("intake",)) if keys else execution.agent
+    with pytest.raises(ValueError, match="session_store requires an explicit service_ws runtime binding"):
+        compile_to_durable_agent_server(agent, model="test", service_ws=None, session_store="managed-proof")
+
+
+@pytest.mark.parametrize("keys", [False, True], ids=["checkpointer", "session_keys"])
+def test_session_store_with_a_service_client_proceeds(
+        execution: Any, monkeypatch: pytest.MonkeyPatch, native_project: None, keys: bool) -> None:
+    from databricks_agentkit.langgraph.session_store import DatabricksSessionStoreSaver
+    from apx_agent import Agent, SequentialAgent
+    from apx_agent._durable_agent import compile_to_durable_agent_server
+
+    if keys:
+        agent = SequentialAgent([Agent(name="a")], session_keys=("intake",))
+    else:
+        agent = execution.agent
+        saver = DatabricksSessionStoreSaver("managed-proof", workspace_client=execution.ws)
+        monkeypatch.setattr(
+            "databricks_agentkit.langgraph.session_store.DatabricksSessionStoreSaver", lambda *a, **k: saver)
+    app = compile_to_durable_agent_server(agent, model="test", service_ws=execution.ws, session_store="managed-proof")
+    assert app is not None
