@@ -102,6 +102,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One HTML-escape `esc` helper for the Hub and Probe dev UI pages (#1581).**
+  The identical `const esc = (s) => String(...)` arrow function copied into the
+  Hub (`_ui_hub.py`) and Probe (`_ui_probe.py`) page scripts now lives once as
+  `_ESC_JS` in `_ui_nav.py`; both templates interpolate it, keeping each page's
+  own comment and indentation. No behavior or public API change.
+
 - **One inline `escHtml` helper for the dev UI Setup and Edit pages (#1579).**
   The identical HTML-escape function embedded in the Setup page template
   (`_ui_setup.py`) and the Edit page template (`_ui_edit.py`) now lives once
