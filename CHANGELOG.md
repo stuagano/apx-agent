@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One owner check for the A2A task store's `get` and `get_inflight` lookups
+  (#1611).** The identical lookup-and-owner-check copied into `TaskStore.get`
+  and `TaskStore.get_inflight` (`_a2a.py`) — a missing id and a mismatched
+  owner both return `None` so callers cannot probe other users' task ids, and
+  a `None` owner matches only a `None` caller — now lives once in a private
+  `TaskStore._owner_matched` helper; both lookups call it, still under the
+  same lock. No behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored
