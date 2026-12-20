@@ -25,9 +25,9 @@ from .engine import (
     RunSnapshot,
     RunStatus,
     RunSummary,
-    StepFailedError,
     StepRecord,
     WorkflowEngine,
+    _replay_cached_step,
 )
 
 if TYPE_CHECKING:
@@ -141,10 +141,7 @@ class DeltaEngine(WorkflowEngine):
 
         cached = await self._lookup_step(run_id, step_key)
         if cached is not None:
-            if cached.status == "completed":
-                import copy
-                return copy.deepcopy(cached.output)  # type: ignore[return-value]
-            raise StepFailedError(step_key, cached.error or "step failed")
+            return _replay_cached_step(step_key, cached)
 
         start = time.monotonic()
         try:

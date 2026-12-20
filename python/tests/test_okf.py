@@ -195,6 +195,38 @@ class TestNonAlphabeticalOrder:
         assert after == before  # order-sensitive prompt stays byte-identical
 
 
+class TestInitOKFBundle:
+    def test_indexes_list_tables_in_given_non_alphabetical_order(self, tmp_path):
+        from apx_agent._okf import _init_okf_bundle
+
+        # pay_runs BEFORE employees — deliberately NOT sorted() order.
+        root = _init_okf_bundle(tmp_path / "okf", ["pay_runs", "employees", "zeta"])
+        assert (root / "datasets").is_dir()
+        assert (root / "tables").is_dir()
+        assert (root / "tables" / "index.md").read_text() == (
+            "# Tables\n"
+            "* [pay_runs](pay_runs.md)\n"
+            "* [employees](employees.md)\n"
+            "* [zeta](zeta.md)\n"
+        )
+        assert (root / "index.md").read_text() == (
+            '---\nokf_version: "0.1"\n---\n\n'
+            "# Subdirectories\n* [datasets](datasets/)\n* [tables](tables/)\n"
+        )
+
+    def test_no_tables_leaves_empty_tables_index(self, tmp_path):
+        from apx_agent._okf import _init_okf_bundle
+
+        root = _init_okf_bundle(tmp_path / "okf", [])
+        assert (root / "datasets").is_dir()
+        assert (root / "tables").is_dir()
+        assert (root / "tables" / "index.md").read_text() == "# Tables\n"
+        assert (root / "index.md").read_text() == (
+            '---\nokf_version: "0.1"\n---\n\n'
+            "# Subdirectories\n* [datasets](datasets/)\n* [tables](tables/)\n"
+        )
+
+
 class TestOKFGrounding:
     def _bundle(self, root, pay_runs_body):
         from apx_agent._okf import write_okf_bundle
