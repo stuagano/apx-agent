@@ -31,6 +31,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One Databricks Apps URL to app-name parser for remote resolution and
+  LoopAgent dispatch (#1538).** The identical `_url_to_app_name` helper copied
+  into `_remote.py` and `workflow/loop_agent.py` now lives once in a private
+  `_app_url.py`; both import it and keep their old private names importable.
+  No behavior or public API change.
+
 - **One resolver-then-default id lookup for the example and memory tools
   (#1539).** The identical `_resolve_agent` / `_resolve_principal` nested
   lookup copied into `make_example_tools` and `make_memory_tools` now lives
