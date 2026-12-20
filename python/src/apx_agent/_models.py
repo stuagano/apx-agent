@@ -746,6 +746,15 @@ def _three_part_uc_names(names: list[str]) -> list[str]:
     return names
 
 
+def _compiling_pattern(value: str, field: str) -> str:
+    """Check a configured pattern compiles as a regular expression (shared by tenant and identity configs)."""
+    try:
+        re.compile(value)
+    except re.error as exc:
+        raise ValueError(f"{field} is not a valid regular expression: {exc}") from exc
+    return value
+
+
 class TenantSqlConfig(BaseModel):
     """Bring-your-own per-tenant SQL credentials for row-level filtering.
 
@@ -798,11 +807,7 @@ class TenantSqlConfig(BaseModel):
     @field_validator("tenant_pattern")
     @classmethod
     def _compiles(cls, value: str) -> str:
-        try:
-            re.compile(value)
-        except re.error as exc:
-            raise ValueError(f"tenant_pattern is not a valid regular expression: {exc}") from exc
-        return value
+        return _compiling_pattern(value, "tenant_pattern")
 
     @field_validator("views", "base_tables")
     @classmethod
@@ -864,11 +869,7 @@ class QueryIdentityConfig(BaseModel):
     @field_validator("claim_pattern")
     @classmethod
     def _compiles(cls, value: str) -> str:
-        try:
-            re.compile(value)
-        except re.error as exc:
-            raise ValueError(f"claim_pattern is not a valid regular expression: {exc}") from exc
-        return value
+        return _compiling_pattern(value, "claim_pattern")
 
     @field_validator("views", "base_tables")
     @classmethod

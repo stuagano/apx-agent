@@ -42,7 +42,10 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
+
+if TYPE_CHECKING:
+    from ._defaults import DatabricksAppsHeaders
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,7 @@ __all__ = [
     "make_obo_workspace_client",
     "reauthorize_hint",
     "remote_hop_headers",
+    "resolve_caller_token",
     "resolve_no_obo_or_raise",
     "scope_session_key",
 ]
@@ -94,6 +98,21 @@ def apps_inbound_oauth_headers(*, oauth_token: str) -> dict[str, str]:
             "PAT cannot invoke a Databricks Apps URL (SSO). Use U2M or M2M OAuth."
         )
     return {"Authorization": f"Bearer {oauth_token}"}
+
+def resolve_caller_token(headers: DatabricksAppsHeaders) -> str | None:
+    """The caller's OBO token from Apps request headers, or ``None``.
+
+    The forwarded ``token`` header wins; only when it is absent does the
+    durable-host ``auth_headers()`` resolver run — a closed request context
+    raises there, and that error must propagate (fail closed).
+    """
+    token = headers.token.get_secret_value() if headers.token is not None else None
+    if token is None and headers.auth_headers is not None:
+        # Durable host: ask the SDK's request-user client now. A closed
+        # request context raises here — fail closed, nothing is sent.
+        token = headers.auth_headers()["Authorization"].removeprefix("Bearer ")
+    return token
+
 
 def remote_hop_headers(token: str | None, host: str | None = None) -> dict[str, str]:
     """The OBO headers to forward on a remote agent hop — the per-hop trust rule.
