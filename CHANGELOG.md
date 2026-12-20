@@ -78,6 +78,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One JSON-object body check for the optimize and promote instruction routes
+  (#1614).** The identical `await request.json()` plus "must be a JSON object"
+  422 check copied into `optimize_instructions` and `promote_instructions`
+  (`_dev_routes/edit.py`) now lives once in a private `_json_object_body`
+  helper; both handlers call it and keep their later field validation. No
+  behavior or public API change.
+
 - **One cached-step replay rule for the Delta and in-memory workflow engines
   (#1559).** The identical replay branch copied into `DeltaEngine.step` and
   `InMemoryEngine.step` — a completed step returns a deep copy of its stored

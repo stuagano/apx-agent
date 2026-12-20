@@ -13,6 +13,7 @@ from apx_agent._dev import (
     EditSaveRequest,
     EditSaveResponse,
     HTMLResponse,
+    JSONResponse,
     Request,
     WorkspaceClient,
     _current_root_instructions,
@@ -32,6 +33,13 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
     """Attach this family's routes to the guarded dev router."""
     instruction_source_path = ctx.instruction_source_path
     instruction_source = ctx.instruction_source
+
+    async def _json_object_body(request: Request) -> dict[str, Any] | JSONResponse:
+        """Read the JSON body once and enforce the shared must-be-an-object check."""
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=422)
+        return body
 
 
     @router.get("/_apx/edit")
@@ -100,9 +108,10 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         import asyncio as _asyncio
 
         ctx: AgentContext | None = request.app.state.agent_context
-        body = await request.json()
-        if not isinstance(body, dict):
-            return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=422)
+        loaded = await _json_object_body(request)
+        if isinstance(loaded, JSONResponse):
+            return loaded
+        body = loaded
         node = body.get("node", "agent")
         if not isinstance(node, str) or not node.isidentifier():
             return JSONResponse({"ok": False, "error": "node must be an agent variable name"}, status_code=422)
@@ -197,9 +206,10 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         import asyncio as _asyncio
 
         ctx: AgentContext | None = request.app.state.agent_context
-        body = await request.json()
-        if not isinstance(body, dict):
-            return JSONResponse({"ok": False, "error": "Expected a JSON object"}, status_code=422)
+        loaded = await _json_object_body(request)
+        if isinstance(loaded, JSONResponse):
+            return loaded
+        body = loaded
         node = body.get("node", "agent")
         if node != "agent":
             return JSONResponse(
