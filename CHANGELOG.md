@@ -78,6 +78,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One Lakebase OAuth token lookup for the checkpointer pool and the SQLAlchemy
+  engine (#1568).** The identical
+  `ws.config.authenticate()["Authorization"].split(" ", 1)[1]` written out in
+  the checkpoint pool's `_mint_token` and the engine's `do_connect` listener now
+  lives once in a private `_lakebase_oauth_token` helper in
+  `_lakebase_engine.py`; both hooks call it and still mint fresh per connection.
+  No behavior or public API change.
+
 - **One chat-completion reply-text reader for the dev UI setup route and
   grounding (#1548).** The identical first-choice message extraction and
   code-fence stripping written out in the setup route and

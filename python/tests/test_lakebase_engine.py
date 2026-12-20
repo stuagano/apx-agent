@@ -42,6 +42,15 @@ def test_do_connect_listener_injects_oauth_token():
     assert ckwargs["password"] == "fresh-tok"
 
 
+def test_lakebase_oauth_token_extracts_bearer_token():
+    from apx_agent._lakebase_engine import _lakebase_oauth_token
+    ws = _mock_ws("tok-123")
+    assert _lakebase_oauth_token(ws) == "tok-123"
+    # Minted per call, never cached — the token is short-lived.
+    assert _lakebase_oauth_token(ws) == "tok-123"
+    assert ws.config.authenticate.call_count == 2
+
+
 def test_build_lakebase_engine_host_defaults_to_provided():
     pytest.importorskip("psycopg")
     pytest.importorskip("sqlalchemy")

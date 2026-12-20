@@ -39,6 +39,19 @@ def _import_sqlalchemy_or_raise(missing_message: str) -> Any:
     return sqlalchemy
 
 
+def _lakebase_oauth_token(ws: Any) -> str:
+    """Return the fresh Databricks OAuth token Lakebase accepts as the Postgres password.
+
+    Lakebase takes a Databricks OAuth access token (the ``/oidc/v1/token`` the
+    workspace UI's "Copy OAuth token" uses) as the password — instance-agnostic,
+    so it works for BOTH classic and autoscaling-project instances. The older
+    ``generate_database_credential(instance_names=…)`` only resolves classic
+    instances. The SDK refreshes the underlying token, so callers mint per
+    connection — never cache it.
+    """
+    return ws.config.authenticate()["Authorization"].split(" ", 1)[1]
+
+
 def build_lakebase_engine(
     *,
     ws: Any,
@@ -78,15 +91,7 @@ def build_lakebase_engine(
 
     @sa_event.listens_for(engine, "do_connect")
     def _mint_token(_dialect: Any, _conn_rec: Any, _cargs: Any, ckwargs: dict[str, Any]) -> None:
-        """Inject a fresh Databricks OAuth token as the password on every connect.
-
-        Lakebase takes a Databricks OAuth access token (the ``/oidc/v1/token`` the
-        UI's "Copy OAuth token" uses) as the password — instance-agnostic, so it
-        works for BOTH classic and autoscaling-project instances. The older
-        ``generate_database_credential(instance_names=…)`` only resolves classic
-        instances. The SDK refreshes the underlying token; ``pool_recycle``
-        recycles connections before it expires.
-        """
-        ckwargs["password"] = ws.config.authenticate()["Authorization"].split(" ", 1)[1]
+        """Inject a fresh Databricks OAuth token as the password on every connect."""
+        ckwargs["password"] = _lakebase_oauth_token(ws)
 
     return engine

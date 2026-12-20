@@ -12,12 +12,13 @@ This module builds the durable alternative: LangGraph's official
 memory generally) survives a restart and is shared across replicas. See #329
 Slice C.
 
-**Credential rotation.** Lakebase auth is a short-lived OAuth token (~1h), minted
-via ``ws.database.generate_database_credential`` — the same call
-:mod:`apx_agent._lakebase_engine` uses. A long-lived pooled connection would
-outlive its token, so the pool mints a *fresh* token per connection attempt (a
-custom ``connection_class``) and recycles connections every ``max_lifetime``
-seconds (< token TTL), mirroring the SQLAlchemy engine's ``pool_recycle=1800``.
+**Credential rotation.** Lakebase auth is a short-lived OAuth token (~1h), read
+from ``ws.config.authenticate()`` via the shared
+:func:`apx_agent._lakebase_engine._lakebase_oauth_token`. A long-lived pooled
+connection would outlive its token, so the pool mints a *fresh* token per
+connection attempt (a custom ``connection_class``) and recycles connections
+every ``max_lifetime`` seconds (< token TTL), mirroring the SQLAlchemy engine's
+``pool_recycle=1800``.
 
 Requires the ``lakebase`` extra (``PostgresSaver`` + ``psycopg_pool``)::
 
@@ -28,6 +29,8 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any, cast
+
+from ._lakebase_engine import _lakebase_oauth_token
 
 if TYPE_CHECKING:
     from langgraph.checkpoint.postgres import PostgresSaver
@@ -76,14 +79,9 @@ def build_lakebase_checkpointer(
         raise ImportError(_MISSING) from e
 
     def _mint_token() -> str:
-        # Lakebase takes a Databricks OAuth access token (the /oidc/v1/token the
-        # UI's "Copy OAuth token" uses) as the password — instance-agnostic, so it
-        # works for BOTH classic and autoscaling-project instances. The older
-        # generate_database_credential(instance_names=…) only resolves classic
-        # instances ("not found" for a project). The SDK refreshes the underlying
-        # token; max_lifetime recycles connections before it expires. Verified live
-        # against a project AND a classic instance.
-        return ws.config.authenticate()["Authorization"].split(" ", 1)[1]
+        # Fresh token per connection — max_lifetime recycles the pool before the
+        # ~1h token expires. (Verified live against a project AND a classic instance.)
+        return _lakebase_oauth_token(ws)
 
     # The Postgres role IS the authenticated Databricks principal (the token is
     # minted for it) — a user connects as its email, a service principal as its
