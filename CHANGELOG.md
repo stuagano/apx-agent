@@ -91,6 +91,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One run-or-offload coroutine runner for the MCP consumer and stateful
+  tools (#1563).** The identical run-in-a-worker-thread-when-a-loop-is-running
+  bridge copied into `_run_sync` (`mcp_consume.py`) and the async-stateful
+  `_sync_bridge` (`_state_tool.py`) now lives once in a private
+  `_coro_runner.py`; both call it and keep the same behavior (current thread
+  with no running loop, one worker thread with its own loop otherwise, and no
+  contextvars copy into the worker). No behavior or public API change.
+
 - **One model-choice and model-client start for the dev UI judge and replay
   routes (#1562).** The identical model pick, "No model configured" 400 and
   lazy `databricks_openai` import with its 500 copied into the judge route
