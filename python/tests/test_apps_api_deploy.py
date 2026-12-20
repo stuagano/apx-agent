@@ -1148,3 +1148,52 @@ def test_upload_destination_requires_a_resolvable_user() -> None:
     ws.current_user.me.return_value = SimpleNamespace(user_name="a/b")
     with pytest.raises(click.ClickException, match="Could not resolve"):
         upload_destination(ws, "proof")
+
+
+@pytest.fixture
+def target_report(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Route the durable-target check through a controlled unsatisfied list (#1607)."""
+    from dataclasses import replace
+
+    from apx_agent._runtime_targets import inspect_target as real_inspect
+
+    seen: list[str] = []
+
+    def _patch(unsatisfied: list[str]) -> list[str]:
+        def fake_inspect(agent: Any, *, config: Any = None, target: str | None = None, **kwargs: Any) -> Any:
+            seen.append(target)
+            return replace(real_inspect(agent, config=config, target=target, **kwargs), unsatisfied=unsatisfied)
+
+        monkeypatch.setattr("apx_agent._runtime_targets.inspect_target", fake_inspect)
+        return seen
+
+    return _patch
+
+
+@pytest.mark.parametrize("memory,unsatisfied", [
+    (False, ["sessions"]),
+    (True, ["long_term_memory"]),
+    (True, ["long_term_memory", "sessions"]),
+], ids=["no-memory-gap", "memory-ltm-only", "memory-other-gap"])
+def test_shared_target_check_drives_deploy_and_preflight(
+    harness: dict[str, Any], target_report: Any, tmp_path: Path, memory: bool, unsatisfied: list[str]
+) -> None:
+    """#1607: one durable-target check definition serves deploy and doctor preflight."""
+    from apx_agent._apps_api_deploy import preflight_apps_api
+
+    config = _config() if memory else AgentConfig(
+        name="proof", target="durable_agent_server",
+        deploy={"backend": "apps_api", "entrypoint": "app"},
+        session={"type": "managed", "store_name": "proof-sessions"},
+    )
+    seen = target_report(unsatisfied)
+    agent = LlmAgent(name="proof")
+    if memory and unsatisfied == ["long_term_memory"]:
+        _deploy(harness, config, agent)
+        assert "preflight passes" in preflight_apps_api(tmp_path, config, agent)
+    else:
+        with pytest.raises(ValueError, match="cannot satisfy requirements"):
+            _deploy(harness, config, agent)
+        with pytest.raises(ValueError, match="cannot satisfy requirements"):
+            preflight_apps_api(tmp_path, config, agent)
+    assert seen and set(seen) == {"durable_agent_server"}

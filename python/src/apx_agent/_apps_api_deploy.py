@@ -13,6 +13,7 @@ from ._apps_authorization import AppFamilyPermissions, AuthorizationPlan
 
 if TYPE_CHECKING:
     from ._registry import RegistryTables
+    from ._runtime_targets import TargetReport
 
 GRANT_UPDATE_MASK = "user_api_scopes,resources"
 APX_MODEL_ENV = "APX_MODEL"
@@ -20,6 +21,18 @@ TRACKING_ENV = "MLFLOW_TRACKING_URI"
 EXPERIMENT_ENV = "MLFLOW_EXPERIMENT_ID"
 MEMORY_ENV = "AGENT_MEMORY_STORE"
 SESSION_ENV = "AGENT_SESSION_STORE"
+
+
+def _require_durable_target_compatible(agent: Any, config: Any) -> TargetReport:
+    """One Apps API target check for deploy and doctor preflight; a declared memory
+    configuration passes with long_term_memory as the only unsatisfied item."""
+    from ._runtime_targets import inspect_target
+
+    report = inspect_target(agent, config=config, target="durable_agent_server")
+    declared_memory = config.memory is not None
+    if not declared_memory or any(name != "long_term_memory" for name in report.unsatisfied):
+        report.require_compatible()
+    return report
 
 
 def deploy_apps_api(
@@ -75,12 +88,7 @@ def deploy_apps_api(
     native_smoke_input = _prepare_native_smoke_input(agent, smoke_input, readyz_gate=readyz_gate)
     resources = deployment_resources(config, plan)
 
-    from ._runtime_targets import inspect_target
-
-    report = inspect_target(agent, config=config, target="durable_agent_server")
-    declared_memory = config.memory is not None
-    if not declared_memory or any(name != "long_term_memory" for name in report.unsatisfied):
-        report.require_compatible()
+    _require_durable_target_compatible(agent, config)
     from ._agent_toml import project_session_store
 
     try:  # serving takes AGENT_SESSION_STORE over agent.toml, so it carries the bound store (#1047)
@@ -127,12 +135,8 @@ def preflight_apps_api(cwd: Path, config: Any, agent: Any) -> str:
     if deploy is None or deploy.backend != "apps_api" or deploy.entrypoint is None:
         raise click.ClickException("Apps API doctor preflight requires backend='apps_api' and deploy.entrypoint.")
     from ._agents import LlmAgent, SequentialAgent
-    from ._runtime_targets import inspect_target
 
-    report = inspect_target(agent, config=config, target="durable_agent_server")
-    declared_memory = config.memory is not None
-    if not declared_memory or any(name != "long_term_memory" for name in report.unsatisfied):
-        report.require_compatible()
+    report = _require_durable_target_compatible(agent, config)
     manifest = cwd / ".build" / "agent.toml"
     # An LlmAgent, or a composite keeping session_keys, binds a session store.
     binds_store = isinstance(agent, LlmAgent) or (isinstance(agent, SequentialAgent) and bool(agent._session_keys))
