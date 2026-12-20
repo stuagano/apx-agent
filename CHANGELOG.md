@@ -108,6 +108,13 @@ All notable changes to apx-agent. Format loosely follows
   `_ESC_JS` in `_ui_nav.py`; both templates interpolate it, keeping each page's
   own comment and indentation. No behavior or public API change.
 
+- **One inline `escHtml` helper for the dev UI Setup and Edit pages (#1579).**
+  The identical HTML-escape function embedded in the Setup page template
+  (`_ui_setup.py`) and the Edit page template (`_ui_edit.py`) now lives once
+  in `_ESC_HTML_JS` in `_ui_edit.py`; both templates interpolate it, each page
+  keeping its own comment line above the helper. No behavior or public API
+  change; the rendered pages are byte-for-byte unchanged.
+
 - **One human-source conversion for the trace feedback MLflow wrappers
   (#1577).** The identical string-source-to-`AssessmentSource` conversion in
   `_DefaultMlflowApi.log_feedback` (`_trace_feedback.py`) and
