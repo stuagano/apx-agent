@@ -91,6 +91,16 @@ def read_preview_table(cwd: Path) -> dict[str, Any]:
     return table
 
 
+def _preview_string_list(cwd: Path, key: str, message: str) -> list[str]:
+    """A ``[tool.apx.preview]`` list-of-strings setting: ``[]`` when absent, else its entries."""
+    raw = read_preview_table(cwd).get(key)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or any(not isinstance(entry, str) or not entry.strip() for entry in raw):
+        raise click.ClickException(message)
+    return raw
+
+
 def resolve_branch_ttl(flag: str | None, cwd: Path) -> int:
     """``--branch-ttl`` wins; then ``[tool.apx.preview] branch_ttl``; then 24h."""
     if flag is not None:

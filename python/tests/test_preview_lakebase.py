@@ -662,3 +662,49 @@ def test_doctor_probes_project_access_online(tmp_path: Path, monkeypatch: pytest
     denied = check_preview_lakebase(tmp_path, auth_ok=True, online=True)
     assert denied is not None and denied.status is Status.WARN
     assert "cannot read" in denied.detail
+
+
+# ---------------------------------------------------------------------------
+# _preview_string_list — the shared [tool.apx.preview] list-of-strings check
+# ---------------------------------------------------------------------------
+
+_STRING_LIST_PYPROJECT = """\
+[project]
+name = "proof"
+version = "0"
+
+[tool.apx.preview]
+{setting}
+"""
+
+
+def test_preview_string_list_missing_setting_is_empty(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(_STRING_LIST_PYPROJECT.format(setting='branch_ttl = "36h"'))
+    assert lb._preview_string_list(tmp_path, "genie_spaces", "msg") == []
+
+
+def test_preview_string_list_no_pyproject_is_empty(tmp_path: Path) -> None:
+    assert lb._preview_string_list(tmp_path, "genie_spaces", "msg") == []
+
+
+def test_preview_string_list_rejects_a_non_list(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(_STRING_LIST_PYPROJECT.format(setting='genie_spaces = "a.yml"'))
+    with pytest.raises(click.ClickException, match="msg"):
+        lb._preview_string_list(tmp_path, "genie_spaces", "msg")
+
+
+def test_preview_string_list_rejects_a_non_string_entry(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(_STRING_LIST_PYPROJECT.format(setting="uc_tables = [7]"))
+    with pytest.raises(click.ClickException, match="msg"):
+        lb._preview_string_list(tmp_path, "uc_tables", "msg")
+
+
+def test_preview_string_list_rejects_a_blank_entry(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(_STRING_LIST_PYPROJECT.format(setting='uc_tables = ["a.b.c", " "]'))
+    with pytest.raises(click.ClickException, match="msg"):
+        lb._preview_string_list(tmp_path, "uc_tables", "msg")
+
+
+def test_preview_string_list_keeps_order_and_whitespace(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(_STRING_LIST_PYPROJECT.format(setting='uc_tables = [" b.c.d ", "a.b.c"]'))
+    assert lb._preview_string_list(tmp_path, "uc_tables", "msg") == [" b.c.d ", "a.b.c"]

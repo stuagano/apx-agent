@@ -8,6 +8,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **Event dispatcher adapter extensions (#1571).** Conditions take a dotted
+  `field` path into nested payloads and the comparators `eq`, `ne`, `gt`,
+  `gte`, `lt`, `lte`, `in`, `exists` and `truthy` (the existing `equals`,
+  `is_true`, `greater_than` stay as aliases, one comparator per condition);
+  `EventDispatcher` accepts a pluggable `dedupe_store=` (`has`/`add`) so
+  fingerprints persist across restarts, `scope_field=` to take the dedupe
+  scope from an event/request-context field, and `fingerprint_excludes=` to
+  keep named payload keys out of the fingerprint. Subscriptions may rename
+  their skip event per subscriber (`skipped_event_type`, e.g.
+  `<subscriber>.skipped`), and the registry's top-level `subscriptions` list
+  declares specs that name their subscriber — dispatched like per-leaf ones.
+  All defaults unchanged.
+
 - **Migration parity (`apx-agent handoff compare --parity`, #1520).** The
   migration-parity mode compares a source Supervisor Agent with the migrated
   apx-agent app or local dev server (`--current-url`, or `--current-callable`
@@ -86,6 +99,65 @@ All notable changes to apx-agent. Format loosely follows
   with no running loop, one worker thread with its own loop otherwise, and no
   contextvars copy into the worker). No behavior or public API change.
 
+- **One `[tool.apx.preview]` list-of-strings check for the Genie and UC
+  providers (#1560).** The identical missing-setting and non-blank-string-list
+  validation in `resolve_genie_space_files` (`_preview_genie.py`) and
+  `_uc_include_list` (`_preview_uc.py`) now lives once in a private
+  `_preview_string_list` helper in `_preview_lakebase.py`; each provider keeps
+  its own error message. No behavior or public API change.
+
+- **One cached-step replay rule for the Delta and in-memory workflow engines
+  (#1559).** The identical replay branch copied into `DeltaEngine.step` and
+  `InMemoryEngine.step` — a completed step returns a deep copy of its stored
+  output, any other status raises `StepFailedError` — now lives once in a
+  private `_replay_cached_step` helper in `workflow/engine.py`; both engines
+  call it after their own store lookup. No behavior or public API change.
+
+- **One `information_schema.columns` query for schema introspection and the
+  dev UI tools route (#1556).** The identical statement execution and
+  `{table: ["column(type)", ...]}` shaping copied into `introspect_schema`
+  (`_schema.py`) and the tools route's `_fetch_schemas` (`_dev_routes/tools.py`)
+  now lives once in a private `_query_information_schema_columns` helper; each
+  caller keeps its own error handling (swallow vs retry on other warehouses).
+  No behavior or public API change.
+
+- **One OKF bundle folder-and-index setup for the OKF and industry-model
+  writers (#1557).** The identical bundle setup copied into `write_okf_bundle`
+  (`_okf.py`) and `write_industry_model_okf_bundle` (`_industry_models.py`) —
+  creating `datasets/` and `tables/` and writing `tables/index.md` and the
+  bundle `index.md` — now lives once in a private `_init_okf_bundle` helper in
+  `_okf.py`; both writers call it. No behavior or public API change.
+
+- **One `app:` state-key prefix for the session-state scopes and the declared
+  app state (#1555).** The identical `_APP_PREFIX = "app:"` in
+  `_session_state.py` and `_app_state.py` now lives once in
+  `_session_state.py`; `_app_state.py` imports it. No behavior or public API
+  change.
+
+- **One agent-card URL suffix helper for app authorization and doctor
+  (#1553).** The identical `_AGENT_CARD_SUFFIX` constant and trailing-suffix
+  strip copied into `_apps_authorization.py` and `_doctor.py` now lives once
+  in a private `_agent_card.py` helper; both callers import it. No behavior
+  or public API change.
+
+- **One runtime model-override lookup for the ChatAgent and Responses hosts
+  (#1551).** The identical `_resolve_model` lookup copied into `_chat_agent.py`
+  and `_responses_agent.py` now lives once in a private `_model_override.py`;
+  `_responses_agent._resolve_model` stays importable with the same signature
+  and the `_chat_agent` method delegates to the shared helper. No behavior or
+  public API change.
+
+- **One chat-completion reply-text reader for the dev UI setup route and
+  grounding (#1548).** The identical first-choice message extraction and
+  code-fence stripping written out in the setup route and
+  `generate_column_descriptions` now lives once in a private `_model_reply.py`
+  helper; both call sites use it. No behavior or public API change.
+
+- **One trace-search-result normalization for chain eval and trace export
+  (#1547).** The identical DataFrame-or-list normalization copied into
+  `_collect_chain_cases` and `export_traces` now lives once in a private
+  `_trace_records.py`; both import it. No behavior or public API change.
+
 - **One Lakebase row tags/metadata/embedding parser for the example and
   memory stores (#1546).** The identical column parsing in `_row_to_example`
   (`_example_lakebase.py`) and `_row_to_memory` (`_memory_lakebase.py`) now
@@ -132,6 +204,16 @@ All notable changes to apx-agent. Format loosely follows
   `_preview_override.py` helper that takes the environment variable name;
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
+
+### Fixed
+
+- **Async streaming through the gateway chat client works with traceparent
+  propagation on (#1572).** The per-request wrapper `get_llm` attaches wrapped
+  `_astream` as a plain coroutine, so any `async for` over a streamed async
+  call raised `TypeError`. `_astream` is now wrapped as an async generator
+  that yields through to the original — same chunks as without the wrapper —
+  and the `traceparent` header is still built per request from the active
+  span, at first iteration when the request goes out.
 
 ### Migration / behavior changes
 
