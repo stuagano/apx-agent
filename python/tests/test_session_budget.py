@@ -326,3 +326,38 @@ def test_usd_only_cap_does_not_require_tokens() -> None:
     agent = LlmAgent(session_budget={"usd": 1.25})
     assert cap_for(agent) is None
     assert usd_cap_for(agent) == 1.25
+
+
+def test_cap_readers_without_budget_attribute() -> None:
+    from apx_agent._budget import cap_for, usd_cap_for
+
+    class _NoBudget:
+        pass
+
+    agent = _NoBudget()
+    assert cap_for(agent) is None
+    assert usd_cap_for(agent) is None
+
+
+def test_cap_readers_with_none_budget() -> None:
+    from apx_agent._budget import cap_for, usd_cap_for
+
+    agent = LlmAgent(session_budget=None)
+    assert cap_for(agent) is None
+    assert usd_cap_for(agent) is None
+
+
+def test_cap_readers_missing_key() -> None:
+    from apx_agent._budget import cap_for, usd_cap_for
+
+    agent = LlmAgent(session_budget={"tokens": 500})
+    assert cap_for(agent) == 500
+    assert usd_cap_for(agent) is None
+
+
+def test_cap_readers_present_key() -> None:
+    from apx_agent._budget import cap_for, usd_cap_for
+
+    agent = LlmAgent(session_budget={"tokens": 500, "usd": 2.5})
+    assert cap_for(agent) == 500
+    assert usd_cap_for(agent) == 2.5
