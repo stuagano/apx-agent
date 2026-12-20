@@ -118,6 +118,21 @@ All notable changes to apx-agent. Format loosely follows
   change.
 
 
+- **One violation message for the handoff non-fully-qualified table check
+  (#1645).** The identical
+  `"{location} references non-fully-qualified table {ref!r} (want catalog.schema.table)"`
+  f-string written out in `check_tables_fqn` (`_handoff_lint.py`) for a string
+  under a table key and for a string inside a `tables` list now lives once in
+  a private `_fqn_violation` helper; both call sites use it, keeping their own
+  locations (`here` vs `here[i]`). No behavior or public API change.
+
+- **One failed-tool-call record for the OpenAI-compatible executor (#1642).**
+  The error `ToolCallComplete` yield and the `{"error": ...}` tool message
+  append written out twice in `OpenAICompatExecutor.run_turn`
+  (`_claude_sdk_executor.py`) — once for an unknown tool, once for a tool
+  that raises — now live once in a `_record_tool_failure` helper; both paths
+  call it and keep their own warning line. No behavior or public API change.
+
 - **One fail-closed guard for native policy apply and verify (#1639).** The
   identical `_require_profile(profile)` call plus the
   `ServicePolicyCapabilityError` on unsupported operations written out at the
@@ -2307,6 +2322,23 @@ handoff graph) describes the current graph and how wrappers should adapt.
   a reader copying them unchanged sent the text `<uuid>` where a UUID is
   required. The walkthrough is removed rather than fixed; the example itself —
   `before/`, `after/` and `MIGRATION.patch` — is unchanged.
+
+### Fixed
+
+- **CI test (3.13) teardown freezes now fail fast with stacks (#1695).** The
+  intermittent freeze left an xdist worker's main thread inside `gc.collect()`
+  during the session-cleanup phase — after the last test, where pytest-timeout
+  is already cancelled and a signal cannot interrupt C-level gc — so the job
+  sat silently until its 20-minute timeout. Two CI-only faulthandler
+  watchdogs in `tests/conftest.py` (via `tests/_ci_teardown_watchdog.py`)
+  cover the window: the existing in-run dump-every-240s watchdog stays (it
+  produced the stack that located the freeze), and a teardown watchdog armed
+  at `pytest_unconfigure` with `exit=True` hard-exits any teardown that
+  outlives 90s after dumping every thread's stack to stderr, so xdist fails
+  the job in minutes with the stack visible instead of blocking the merge
+  queue. The timeout is overridable via `APX_TEARDOWN_DUMP_TIMEOUT`; local
+  runs are unaffected. `tests/test_teardown_watchdog.py` proves the fail-fast
+  against a deliberately blocked teardown.
 
 ## [0.7.3] — 2026-11-08
 
