@@ -15,8 +15,6 @@ Both hacks previously required in ``_compile.py`` are eliminated here by
 keeping this module annotation-eager.
 """
 
-import asyncio
-import concurrent.futures
 import json
 from typing import Annotated, Any
 
@@ -26,6 +24,7 @@ from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 from pydantic import create_model
 
+from ._coro_runner import run_or_offload
 from ._state_proxy import StateProxy
 
 
@@ -91,7 +90,8 @@ def _make_stateful_langchain_tool(
         ) -> Any:
             # langgraph's sync graph.invoke() path calls tools synchronously.
             # Bridge the async wrapper here so async stateful tools work on the
-            # Apps /invocations and ChatAgent sync paths too.
+            # Apps /invocations and ChatAgent sync paths too. The coroutine is
+            # created (and run) at call time in whichever thread runs it.
             async def _call() -> Any:
                 return await _async_wrapper(
                     __apx_state,
@@ -99,13 +99,7 @@ def _make_stateful_langchain_tool(
                     **kwargs,
                 )
 
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                return asyncio.run(_call())
-            # Already inside a running loop — run the coroutine in a worker thread.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                return ex.submit(lambda: asyncio.run(_call())).result()
+            return run_or_offload(_call)
 
         _async_wrapper.__name__ = _sync_bridge.__name__ = fn.__name__
         _async_wrapper.__doc__ = _sync_bridge.__doc__ = fn.__doc__

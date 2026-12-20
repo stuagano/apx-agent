@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,6 +12,9 @@ from pydantic import ValidationError
 from apx_agent._models import (
     AgentConfig,
     ExampleWorkflow,
+    QueryIdentityConfig,
+    TenantSqlConfig,
+    _compiling_pattern,
     normalize_workflows,
     workflow_prompts,
     workflows_for_context,
@@ -196,3 +200,50 @@ def test_workflow_prompts_accepts_resolved_workflows() -> None:
     ]
 
     assert workflow_prompts(config, attached) == ["first", "attached", "next"]
+
+
+@pytest.mark.parametrize("model, field", [
+    (TenantSqlConfig, "tenant_pattern"),
+    (QueryIdentityConfig, "claim_pattern"),
+])
+def test_pattern_fields_accept_patterns_that_compile(model: type, field: str) -> None:
+    kwargs = (
+        {"provider": "fake_module:issue", "warehouse_id": "w1", "trusted_callers": ["upstream"]}
+        if model is TenantSqlConfig
+        else {}
+    )
+    config = model(**kwargs, **{field: r"[a-z]+"})
+    assert getattr(config, field) == r"[a-z]+"
+
+
+def test_pattern_compile_check_rejects_invalid_patterns_with_the_field_name() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        _compiling_pattern("(", "tenant_pattern")
+    assert str(excinfo.value) == (
+        "tenant_pattern is not a valid regular expression: missing ), unterminated subpattern at position 0"
+    )
+    assert isinstance(excinfo.value.__cause__, re.error)
+
+    with pytest.raises(ValueError) as excinfo:
+        _compiling_pattern("(", "claim_pattern")
+    assert str(excinfo.value) == (
+        "claim_pattern is not a valid regular expression: missing ), unterminated subpattern at position 0"
+    )
+    assert isinstance(excinfo.value.__cause__, re.error)
+
+
+@pytest.mark.parametrize("model, field", [
+    (TenantSqlConfig, "tenant_pattern"),
+    (QueryIdentityConfig, "claim_pattern"),
+])
+def test_pattern_field_validators_keep_the_field_name_in_the_error(model: type, field: str) -> None:
+    kwargs = (
+        {"provider": "fake_module:issue", "warehouse_id": "w1", "trusted_callers": ["upstream"]}
+        if model is TenantSqlConfig
+        else {}
+    )
+    with pytest.raises(ValidationError) as excinfo:
+        model(**kwargs, **{field: "("})
+    assert f"{field} is not a valid regular expression: missing ), unterminated subpattern at position 0" in str(
+        excinfo.value
+    )
