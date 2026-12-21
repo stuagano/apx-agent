@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -255,12 +256,26 @@ def _assessment_mapping(assessment: Any) -> dict[str, Any] | None:
     }
 
 
-def _assessment_name(raw: dict[str, Any]) -> str | None:
-    for key in ("assessment_name", "name"):
+def _first_usable_string(
+    raw: dict[str, Any], keys: tuple[str, ...], usable: Callable[[str], bool]
+) -> str | None:
+    """First string value among keys passing `usable`; None when none matches."""
+    for key in keys:
         value = raw.get(key)
-        if isinstance(value, str) and value:
+        if isinstance(value, str) and usable(value):
             return value
     return None
+
+
+def _assessment_name(raw: dict[str, Any]) -> str | None:
+    # A whitespace-only name is usable; the rationale lookup strips instead.
+    return _first_usable_string(raw, ("assessment_name", "name"), bool)
+
+
+def _assessment_rationale(raw: dict[str, Any]) -> str | None:
+    return _first_usable_string(
+        raw, ("rationale", "comment"), lambda value: bool(value.strip())
+    )
 
 
 def _is_human_assessment(raw: dict[str, Any]) -> bool:
@@ -274,14 +289,6 @@ def _is_human_assessment(raw: dict[str, Any]) -> bool:
     if source_type is None:
         return False
     return "HUMAN" in str(source_type).upper()
-
-
-def _assessment_rationale(raw: dict[str, Any]) -> str | None:
-    for key in ("rationale", "comment"):
-        value = raw.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return None
 
 
 def _assessment_value(raw: dict[str, Any]) -> Any:

@@ -25,9 +25,9 @@ from .engine import (
     RunSnapshot,
     RunStatus,
     RunSummary,
-    StepFailedError,
     StepRecord,
     WorkflowEngine,
+    _replay_cached_step,
 )
 
 if TYPE_CHECKING:
@@ -49,15 +49,6 @@ def _safe_name(s: str, label: str) -> str:
     if not re.match(r'^[\w.:\-]+$', s):
         raise ValueError(f"Invalid {label}: must be alphanumeric/hyphens/underscores/dots/colons, got: {s!r}")
     return s
-
-
-def _sql_literal(value: Any) -> str:
-    """Return a SQL literal for a Python value, using JSON for complex types."""
-    if value is None:
-        return "NULL"
-    if isinstance(value, (dict, list)):
-        return f"'{_esc(json.dumps(value))}'"
-    return f"'{_esc(str(value))}'"
 
 
 def _parse_json_or_none(s: Any) -> Any:
@@ -141,10 +132,7 @@ class DeltaEngine(WorkflowEngine):
 
         cached = await self._lookup_step(run_id, step_key)
         if cached is not None:
-            if cached.status == "completed":
-                import copy
-                return copy.deepcopy(cached.output)  # type: ignore[return-value]
-            raise StepFailedError(step_key, cached.error or "step failed")
+            return _replay_cached_step(step_key, cached)
 
         start = time.monotonic()
         try:

@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._defaults import Dependencies
 from ._models import Message
-from ._obo import remote_hop_headers
+from ._obo import remote_hop_headers, resolve_caller_token
 from ._tool_factory import build_tool
 
 if TYPE_CHECKING:
@@ -278,11 +278,7 @@ def remote_agent_tool(
         # The compile path resolves Headers to None outside Databricks Apps
         # (local dev / no user identity); forward OBO material only when real.
         if headers is not None:
-            token = headers.token.get_secret_value() if headers.token is not None else None
-            if token is None and headers.auth_headers is not None:
-                # Durable host: ask the SDK's request-user client now. A closed
-                # request context raises here — fail closed, nothing is sent.
-                token = headers.auth_headers()["Authorization"].removeprefix("Bearer ")
+            token = resolve_caller_token(headers)
             forwarded = remote_hop_headers(token, headers.host)
         try:
             return await remote._run_with_incoming_headers(

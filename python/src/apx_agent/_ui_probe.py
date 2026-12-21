@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import textwrap
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -12,7 +13,7 @@ if TYPE_CHECKING:
 
 from ._env import resolve_env_var
 from ._models import AgentContext
-from ._ui_nav import _apx_nav_links, _deploy_overlay_html
+from ._ui_nav import _ESC_JS, _apx_nav_links, _deploy_overlay_html
 from ._ui_setup import _find_env_path, _read_env_file
 from ._ui_theme import apx_theme_style
 
@@ -972,6 +973,8 @@ def _render_probe_ui(
   {cards}
 </section>"""
 
+    # The shared escape helper, indented to sit inside the page's async script.
+    esc_js = textwrap.indent(_ESC_JS, "  ")
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1075,9 +1078,7 @@ def _render_probe_ui(
   const list = document.getElementById('checks-list');
   const dot = (s) => ({{ok:'var(--apx-ok)', warn:'var(--apx-warn)', fail:'var(--apx-err)', skip:'var(--apx-muted)'}})[s] || 'var(--apx-muted)';
   // Escape so server/remote-controlled check name/message/hint can't inject HTML.
-  const esc = (s) => String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+{esc_js}
   try {{
     const r = await fetch('/_apx/probe/checks');
     const data = await r.json();
@@ -1222,41 +1223,6 @@ def validate_wire_peer_url(url: str) -> str | None:
         )
     # DNS-SSRF check: reject names that resolve to link-local / private space.
     return _validate_probe_url(url)
-
-
-async def _run_probe(url: str) -> dict[str, Any]:
-    """Make an outbound GET request and return connectivity diagnostics."""
-    import time
-    import ssl
-    import httpx
-
-    reason = _validate_probe_url(url)
-    if reason is not None:
-        return {"url": url, "error": "BlockedURL", "detail": reason}
-
-    start = time.monotonic()
-    try:
-        # follow_redirects=False: a public host could otherwise 302 to an
-        # internal address that _validate_probe_url already rejected.
-        async with httpx.AsyncClient(follow_redirects=False, timeout=10.0) as client:
-            resp = await client.get(url)
-        latency_ms = round((time.monotonic() - start) * 1000)
-        return {
-            "url": str(resp.url),
-            "status": resp.status_code,
-            "latency_ms": latency_ms,
-            "content_type": resp.headers.get("content-type", ""),
-            "server": resp.headers.get("server", ""),
-            "redirects": len(resp.history),
-        }
-    except httpx.ConnectError as e:
-        return {"url": url, "error": "ConnectError", "detail": str(e)}
-    except httpx.TimeoutException:
-        return {"url": url, "error": "Timeout", "detail": "No response within 10 s"}
-    except ssl.SSLError as e:
-        return {"url": url, "error": "SSLError", "detail": str(e)}
-    except Exception as e:
-        return {"url": url, "error": type(e).__name__, "detail": str(e)}
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,8 @@ Covers:
 
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -24,6 +26,7 @@ from langchain_core.messages import AIMessage  # noqa: E402
 from apx_agent import LlmAgent  # noqa: E402
 from apx_agent._executor import TurnComplete  # noqa: E402
 from apx_agent._langgraph_executor import LangGraphExecutor  # noqa: E402
+from apx_agent._langgraph_executor import _final_text_from_messages  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -390,3 +393,49 @@ async def _drain(gen: Any) -> list[Any]:
     :returns: A list of all yielded values.
     """
     return [e async for e in gen]
+
+
+# ---------------------------------------------------------------------------
+# _final_text_from_messages last-message fallback
+# ---------------------------------------------------------------------------
+
+
+class TestFinalTextLastMessageFallback:
+    """The shared last-message fallback in ``_final_text_from_messages``.
+
+    The loop's preference for the last AI message without tool calls is
+    covered by ``test_compile_run.py``; these tests exercise the fallback that
+    runs when the loop finds nothing (and on the ``ImportError`` path).
+    """
+
+    def test_fallback_returns_last_message_string_content(self) -> None:
+        # No AI message without tool calls: fall back to the last message.
+        msgs = [
+            AIMessage(content="internal", tool_calls=[{"id": "t1", "name": "x", "args": {}}]),
+            SimpleNamespace(content="fallback text"),
+        ]
+        assert _final_text_from_messages(msgs) == "fallback text"
+
+    def test_fallback_converts_non_string_content_with_str(self) -> None:
+        msgs = [SimpleNamespace(content=["chunk-a", "chunk-b"])]
+        assert _final_text_from_messages(msgs) == str(["chunk-a", "chunk-b"])
+
+    def test_fallback_reads_missing_content_as_empty_string(self) -> None:
+        assert _final_text_from_messages([SimpleNamespace()]) == ""
+
+    def test_empty_messages_returns_empty_string(self) -> None:
+        assert _final_text_from_messages([]) == ""
+
+    def test_import_error_path_skips_loop_and_uses_fallback(self) -> None:
+        # With langchain_core unimportable the loop is skipped: the earlier
+        # tool-free AIMessage must NOT win — the last message's content does.
+        msgs = [
+            AIMessage(content="loop would pick this"),
+            SimpleNamespace(content="fallback text"),
+        ]
+        with patch.dict(sys.modules, {"langchain_core.messages": None}):
+            assert _final_text_from_messages(msgs) == "fallback text"
+
+    def test_import_error_path_empty_messages_returns_empty_string(self) -> None:
+        with patch.dict(sys.modules, {"langchain_core.messages": None}):
+            assert _final_text_from_messages([]) == ""

@@ -292,6 +292,11 @@ def ping() -> str:
     return "pong"
 
 
+def boom() -> str:
+    """Always raise, to exercise the tool-raised error path."""
+    raise ValueError("kaboom")
+
+
 # Module-level DI tool — must be at module scope so that
 # ``typing.get_type_hints`` can resolve the ``Annotated[...]``
 # annotation via this module's ``__globals__`` dict.  A locally-scoped
@@ -461,6 +466,128 @@ class TestUnknownTool:
         turn_completes = [e for e in events if isinstance(e, TurnComplete)]
         assert len(turn_completes) == 1
         assert turn_completes[0].response == "I could not call the tool."
+
+
+# ---------------------------------------------------------------------------
+# 5b. Failed tool calls — one recorder yields the error event and appends
+#     the error tool message for both the unknown-tool and raised paths
+# ---------------------------------------------------------------------------
+
+
+class TestFailedToolRecord:
+    async def test_unknown_tool_yields_error_event_then_appends_error_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unknown tool yields the error event before the model round 2.
+
+        The ``ToolCallComplete`` carries the unknown-tool error text, and the
+        follow-up model call receives exactly one tool message with the same
+        error JSON — the shared failed-call record, in yield-then-append
+        order.
+
+        :param monkeypatch: pytest fixture for patching module attributes.
+        """
+        import json
+
+        round1 = [
+            _tool_call_chunk(0, "call_404", "nonexistent_tool", "{}"),
+            _finish_chunk(),
+        ]
+        round2 = [_text_chunk("done"), _finish_chunk()]
+        fake_client = _make_fake_client([round1, round2])
+        monkeypatch.setattr(
+            "apx_agent._claude_sdk_executor._make_client",
+            lambda ws=None: fake_client,
+        )
+
+        executor = OpenAICompatExecutor(model="test-model", tools=[])
+        events = await _drain(
+            executor,
+            messages=[{"role": "user", "content": "Do something."}],
+            tools=[],
+            system_prompt="",
+            config=None,
+        )
+
+        reqs = [e for e in events if isinstance(e, ToolCallRequest)]
+        completes = [e for e in events if isinstance(e, ToolCallComplete)]
+        assert len(reqs) == 1
+        assert reqs[0].call_id == "call_404"
+        assert len(completes) == 1
+        assert completes[0].name == "nonexistent_tool"
+        assert completes[0].call_id == "call_404"
+        assert completes[0].error == "Unknown tool: 'nonexistent_tool'"
+
+        # The error event was yielded before the tool message was appended:
+        # round 2 already sees the message.
+        tool_messages = [
+            m
+            for m in fake_client.chat.completions.calls[1]["messages"]
+            if m.get("role") == "tool"
+        ]
+        assert tool_messages == [
+            {
+                "role": "tool",
+                "tool_call_id": "call_404",
+                "content": json.dumps(
+                    {"error": "Unknown tool: 'nonexistent_tool'"}
+                ),
+            }
+        ]
+
+    async def test_raising_tool_yields_error_event_then_appends_error_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A raising tool yields the error event before the model round 2.
+
+        The ``ToolCallComplete`` carries ``str(exc)``, and the follow-up model
+        call receives exactly one tool message with the same error JSON.
+
+        :param monkeypatch: pytest fixture for patching module attributes.
+        """
+        import json
+
+        round1 = [
+            _tool_call_chunk(0, "call_boom", "boom", "{}"),
+            _finish_chunk(),
+        ]
+        round2 = [_text_chunk("recovered"), _finish_chunk()]
+        fake_client = _make_fake_client([round1, round2])
+        monkeypatch.setattr(
+            "apx_agent._claude_sdk_executor._make_client",
+            lambda ws=None: fake_client,
+        )
+
+        executor = OpenAICompatExecutor(model="test-model", tools=[boom])
+        events = await _drain(
+            executor,
+            messages=[{"role": "user", "content": "Do something."}],
+            tools=[],
+            system_prompt="",
+            config=None,
+        )
+
+        reqs = [e for e in events if isinstance(e, ToolCallRequest)]
+        completes = [e for e in events if isinstance(e, ToolCallComplete)]
+        assert len(reqs) == 1
+        assert reqs[0].call_id == "call_boom"
+        assert len(completes) == 1
+        assert completes[0].name == "boom"
+        assert completes[0].call_id == "call_boom"
+        assert completes[0].error == "kaboom"
+
+        tool_messages = [
+            m
+            for m in fake_client.chat.completions.calls[1]["messages"]
+            if m.get("role") == "tool"
+        ]
+        assert tool_messages == [
+            {
+                "role": "tool",
+                "tool_call_id": "call_boom",
+                "content": json.dumps({"error": "kaboom"}),
+            }
+        ]
 
 
 # ---------------------------------------------------------------------------

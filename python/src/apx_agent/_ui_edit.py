@@ -16,6 +16,14 @@ from ._ui_nav import (
 )
 from ._ui_theme import apx_theme_style
 
+# Inline-script text shared by the Edit and Setup page templates; interpolated
+# as an f-string value, so its braces are single (not doubled).
+_ESC_HTML_JS = '''function escHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}'''
+
 # ---------------------------------------------------------------------------
 # /_apx/edit — in-browser agent_router.py editor
 # ---------------------------------------------------------------------------
@@ -755,26 +763,6 @@ def _set_agent_tools(source: str, tools: list[str], *, target: str = "agent") ->
     return _set_agent_kwarg(source, arg=kwarg, literal=literal, target=target)
 
 
-def _outer_call_name(source: str, target: str) -> str | None:
-    """Constructor name of the top-level call assigned to ``target``, if any."""
-    import ast as _ast
-
-    try:
-        tree = _ast.parse(source)
-    except SyntaxError:
-        return None
-    for stmt in tree.body:
-        if (
-            isinstance(stmt, _ast.Assign)
-            and stmt.targets
-            and isinstance(stmt.targets[0], _ast.Name)
-            and stmt.targets[0].id == target
-            and isinstance(stmt.value, _ast.Call)
-        ):
-            return _call_func_name(stmt.value)
-    return None
-
-
 def _set_agent_wrapper(source: str, wrapper: str, *, target: str = "agent") -> str:
     """Change the single-agent wrapper of ``{target}`` while preserving the inner
     ``Agent(...)`` call verbatim — name=, sub_agents=, temperature=, everything.
@@ -1477,11 +1465,7 @@ async function refreshPreview(source) {{
 }}
 
 // Escape untrusted tool metadata before injecting into innerHTML (escapes " and ' too).
-function escHtml(s) {{
-  return String(s == null ? '' : s)
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-}}
+{_ESC_HTML_JS}
 
 function renderSchemas(schemas) {{
   const el = document.getElementById('schema-list');

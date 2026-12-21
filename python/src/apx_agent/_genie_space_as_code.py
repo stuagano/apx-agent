@@ -498,11 +498,16 @@ def _diff(before: dict[str, Any] | None, after: dict[str, Any]) -> str:
     return "\n".join(difflib.unified_diff(lines(before), lines(after), "live", "local", lineterm=""))
 
 
-def plan(ws: Any, config: GenieSpaceConfig, warehouse_id: str | None = None) -> GenieSpacePlan:
-    """Diff *config* against the space it resolves to on *ws*. Read-only."""
+def _require_valid(config: GenieSpaceConfig) -> None:
+    """Reject an invalid config with the shared error, before any workspace call."""
     errors = validate_config(config)
     if errors:
         raise GenieSpaceConfigError("invalid Genie Agent config:\n  " + "\n  ".join(errors))
+
+
+def plan(ws: Any, config: GenieSpaceConfig, warehouse_id: str | None = None) -> GenieSpacePlan:
+    """Diff *config* against the space it resolves to on *ws*. Read-only."""
+    _require_valid(config)
     desired = _document(config.title, config.description, warehouse_id or config.warehouse_id,
                         config.serialized_space)
     match = _resolve(ws, config)
@@ -544,9 +549,7 @@ def push_to_recorded(ws: Any, config: GenieSpaceConfig, *, dry_run: bool = False
     unrelated space. A missing recorded id or a recorded space that is gone
     fails with a clear message. The file (and its ``deployments``) is untouched.
     """
-    errors = validate_config(config)
-    if errors:
-        raise GenieSpaceConfigError("invalid Genie Agent config:\n  " + "\n  ".join(errors))
+    _require_valid(config)
     host = workspace_host(ws)
     recorded = config.deployments.get(host)
     if not recorded:
