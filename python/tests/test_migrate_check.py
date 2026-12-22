@@ -61,7 +61,7 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
     "apx-agent[agentbricks]",
-    "databricks-agentbricks[langgraph]>=0.9.0,<0.14",
+    "databricks-agentbricks[langgraph]>=0.9.0,<0.15",
 ]
 """
 
@@ -375,7 +375,7 @@ def test_plan_needing_no_scopes_passes_auth(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def test_unpinned_dependency_fails(tmp_path: Path) -> None:
-    pyproject = PYPROJECT.replace('"databricks-agentbricks[langgraph]>=0.9.0,<0.14"',
+    pyproject = PYPROJECT.replace('"databricks-agentbricks[langgraph]>=0.9.0,<0.15"',
                                   '"databricks-agentbricks[langgraph]"')
     project = _project(tmp_path, pyproject=pyproject)
     findings = check_migrated_project(project, _write_plan(project, [_mapped_tool()]))
@@ -383,7 +383,7 @@ def test_unpinned_dependency_fails(tmp_path: Path) -> None:
 
 
 def test_missing_agentbricks_dependency_fails(tmp_path: Path) -> None:
-    pyproject = PYPROJECT.replace('    "databricks-agentbricks[langgraph]>=0.9.0,<0.14",\n', "")
+    pyproject = PYPROJECT.replace('    "databricks-agentbricks[langgraph]>=0.9.0,<0.15",\n', "")
     project = _project(tmp_path, pyproject=pyproject)
     findings = check_migrated_project(project, _write_plan(project, [_mapped_tool()]))
     assert any("no databricks-agentbricks dependency" in d for d in _fails(findings))

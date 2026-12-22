@@ -279,7 +279,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "databricks-agentbricks", extras = ["langgraph"], marker = "extra == 'agentbricks'", specifier = ">=0.9.0,<0.14" },
+    { name = "databricks-agentbricks", extras = ["langgraph"], marker = "extra == 'agentbricks'", specifier = ">=0.9.0,<0.15" },
     { name = "databricks-langchain", specifier = ">=0.3.0" },
     { name = "databricks-openai", specifier = ">=0.15.0" },
     { name = "databricks-sdk", specifier = ">=0.74.0" },
@@ -910,7 +910,7 @@ wheels = [
 
 [[package]]
 name = "databricks-agentbricks"
-version = "0.13.0"
+version = "0.14.0"
 source = { registry = "https://pypi.org/simple/" }
 dependencies = [
     { name = "click" },
@@ -928,9 +928,9 @@ dependencies = [
     { name = "tomlkit" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/56/b0/8168b63fb0cd3e1cdc07b017d486e466add77da366943ece1e9609e3a35c/databricks_agentbricks-0.13.0.tar.gz", hash = "sha256:c7bc086fc41110bce8d353a26a235191ab1cfdf1515b642e2a92d5577169b662", size = 718127, upload-time = "2026-12-11T22:34:22.377Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/06/77/c41b468d08bd3cd07fed4c43e5ae7a1de556fb91c2bfdff0bf141582c7fd/databricks_agentbricks-0.14.0.tar.gz", hash = "sha256:4b7af478f5bba083e665b5cfd1ca8291b9ee086bbdc99438c296e43d974bb277", size = 718703, upload-time = "2026-12-18T21:42:29.024Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/3b/1af684bcb859d138909e44fe1d4fe8740f9dc8adfce564f237546f4c9008/databricks_agentbricks-0.13.0-py3-none-any.whl", hash = "sha256:9ae4631be84b2b52dfd7f45d45e4875db3680a45a3cb277e956b84fcae57bd04", size = 796160, upload-time = "2026-12-11T22:34:21.126Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/60/9d8db7c04ec24057311cea924b43859f6ee2d70d8056a4467069b3eba4e1/databricks_agentbricks-0.14.0-py3-none-any.whl", hash = "sha256:723874757ef1001def925fbd328dbdde510824108e2bd5bbba2629058cf56376", size = 796698, upload-time = "2026-12-18T21:42:27.783Z" },
 ]
 
 [package.optional-dependencies]
