@@ -115,6 +115,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Gates verified for the shared trace-search-result normalization (#1564).**
+  On current main, `uv run pyright src/apx_agent/` (0 errors), the full
+  pytest suite and `pre-commit run --all-files` all pass for the
+  `_trace_records` helper shared by chain eval and trace export
+  (bead apx-0tpl). No behavior or public API change.
+
 - **Bead-line PRs join the bead-close merge gate.** On merge, the beads
   close gate now also grades an issue-less bead named on a `Bead: <id>` line
   of the pull-request body, with the same rule as a closing-keyword issue's
