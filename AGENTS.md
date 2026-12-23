@@ -120,10 +120,13 @@ issue closes the bead whose external_ref is the issue URL, and reopening the
 issue reopens that bead. A daily sync imports any open issue that sync missed
 and reconciles beads whose GitHub issues are already closed or reopened.
 Merging the pull request closes the bead of each issue it links with a
-closing keyword (Fixes/Closes/Resolves #N) and pushes `refs/dolt/data`. A
-bead id merely named on the pull request, and a Refs #N reference, never
-close a bead. That close passes `--force` only when every open blocker
-is an intake-hold gate. Never delete a closed bead.
+closing keyword (Fixes/Closes/Resolves #N), and any issue-less bead named on
+a `Bead: <id>` line of the body, and pushes `refs/dolt/data` — the graded
+checklist gate applies to both. A bead id merely named elsewhere on the pull
+request, and a Refs #N reference, never close a bead; a `Bead:`-named bead
+that has a linked GitHub issue still follows that issue. That close passes
+`--force` only when every open blocker is an
+intake-hold gate. Never delete a closed bead.
 
 ## Domain Notes
 
