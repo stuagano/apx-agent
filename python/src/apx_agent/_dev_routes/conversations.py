@@ -20,6 +20,12 @@ from apx_agent._dev import (
 def register(router: APIRouter, ctx: DevRouteContext) -> None:
     """Attach this family's routes to the guarded dev router."""
 
+    # Route closures run with apx_agent._dev's globals (see _dev_routes.mount),
+    # so the shared 503 lives in this closure, not at module level.
+    def _store_unavailable_response() -> JSONResponse:
+        """The shared 503 both routes return when the store raises."""
+        return JSONResponse({"error": "conversation store unavailable"},
+                            status_code=503)
 
     @router.get("/_apx/conversations",
                 response_model=list[ConversationSummaryResponse])
@@ -53,8 +59,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             # state) instead of silently rendering an empty list, and log
             # it so `apx-agent run` output points at the real cause.
             logger.exception("listing conversations failed")
-            return JSONResponse({"error": "conversation store unavailable"},
-                                status_code=503)
+            return _store_unavailable_response()
 
     @router.get("/_apx/conversations/{conv_id}/items",
                 response_model=list[ConversationItemResponse])
@@ -76,5 +81,4 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             ]
         except Exception:
             logger.exception("listing items for conversation %s failed", conv_id)
-            return JSONResponse({"error": "conversation store unavailable"},
-                                status_code=503)
+            return _store_unavailable_response()

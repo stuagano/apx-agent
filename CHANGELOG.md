@@ -107,6 +107,12 @@ All notable changes to apx-agent. Format loosely follows
   coding-agent prompt for the rest of the migration. Every probe is a read,
   so checking a production supervisor never modifies it.
 
+### Removed
+
+- **Dead `_run_probe` connectivity helper (apx-wkdx).** Nothing called it;
+  the dev probe route uses the separate `_run_probe_checks`, which stays
+  unchanged along with its callers.
+
 ### Changed
 
 - **Gates verified for the shared trace-search-result normalization (#1564).**
@@ -114,6 +120,74 @@ All notable changes to apx-agent. Format loosely follows
   pytest suite and `pre-commit run --all-files` all pass for the
   `_trace_records` helper shared by chain eval and trace export
   (bead apx-0tpl). No behavior or public API change.
+
+- **Bead-line PRs join the bead-close merge gate.** On merge, the beads
+  close gate now also grades an issue-less bead named on a `Bead: <id>` line
+  of the pull-request body, with the same rule as a closing-keyword issue's
+  bead: the graded acceptance-criteria checklist must be fully checked with at
+  least as many items as the bead's criteria, and the bead closes, is ticked
+  and graded, or is held with a comment. A `Bead:`-named bead that has a
+  linked GitHub issue still follows that issue; a bead reachable by both paths
+  is graded at most once; a `Bead:` id that is not on the hive is logged and
+  skipped; re-running the merge job posts nothing new and leaves closed beads
+  closed. The `bead-ref` check applies the same graded-checklist requirement
+  to a PR whose only bead reference is such a `Bead:` line, so the check and
+  the merge gate agree.
+
+- **One last-message content fallback in the LangGraph final-text helper
+  (#1640).** The identical last-message read written out twice in
+  `_final_text_from_messages` (`_langgraph_executor.py`) — once on the
+  `langchain_core` ImportError path and once after the reverse loop finds no
+  AI message without tool calls — now lives once in a private
+  `_last_message_text` helper; both paths call it. No behavior or public API
+  change.
+
+
+- **One shared 503 response for the conversations dev routes (#1635).** The
+  identical `JSONResponse({"error": "conversation store unavailable"}, 503)`
+  returned by `list_conversations_api` and `list_conversation_items_api`
+  (`_dev_routes/conversations.py`) now lives once in a private
+  `_store_unavailable_response` helper in the same module; each route keeps
+  its own log line. No behavior or public API change.
+
+- **One violation message for the handoff non-fully-qualified table check
+  (#1645).** The identical
+  `"{location} references non-fully-qualified table {ref!r} (want catalog.schema.table)"`
+  f-string written out in `check_tables_fqn` (`_handoff_lint.py`) for a string
+  under a table key and for a string inside a `tables` list now lives once in
+  a private `_fqn_violation` helper; both call sites use it, keeping their own
+  locations (`here` vs `here[i]`). No behavior or public API change.
+
+- **One failed-tool-call record for the OpenAI-compatible executor (#1642).**
+  The error `ToolCallComplete` yield and the `{"error": ...}` tool message
+  append written out twice in `OpenAICompatExecutor.run_turn`
+  (`_claude_sdk_executor.py`) — once for an unknown tool, once for a tool
+  that raises — now live once in a `_record_tool_failure` helper; both paths
+  call it and keep their own warning line. No behavior or public API change.
+
+- **One fail-closed guard for native policy apply and verify (#1639).** The
+  identical `_require_profile(profile)` call plus the
+  `ServicePolicyCapabilityError` on unsupported operations written out at the
+  top of `apply_native_policy_plan` and `verify_native_policy_plan`
+  (`_service_policies_native.py`) now lives once in a private
+  `_require_executable_plan` helper in the same module; both entry points call
+  it and the profile check still runs first, before any transport call. No
+  behavior or public API change.
+
+
+- **One before_model hook check for `on_llm_start` and `on_chat_model_start`
+  (#1637).** The duplicated None check, `_run_hook` call and log-and-reraise
+  in `_callbacks.py` now live once in a private `_fire_before_model` helper;
+  both callbacks call it with their own hook argument (prompts vs messages).
+  No behavior or public API change.
+
+
+- **One HTTP POST + status check for the plain and durable remote paths
+  (#1636).** The identical `AsyncClient(timeout=...)` open, JSON POST with the
+  content-type header and `_reply_error` raise for status `>= 300` written out
+  in `_post_via_http` and `_post_durable` (`_remote.py`) now lives once in a
+  private `_post_json` helper; both methods call it and keep their own response
+  parsing and `_last_http_url` bookkeeping. No behavior or public API change.
 
 - **One install-location suffix for the missing-SHA explanations (#1632).** The
   identical `location = f" from {url_str!r}" if url_str else ""` suffix built
@@ -616,6 +690,24 @@ All notable changes to apx-agent. Format loosely follows
   `_preview_override.py` helper that takes the environment variable name;
   both factories delegate to it. Names, signatures, docstrings and behavior
   are unchanged.
+
+### Removed
+
+- **Five unused private symbols (#1702).** `_outer_call_name`
+  (`_ui_edit.py`), `_sql_literal` (`workflow/engine_delta.py` — not
+  `catalog._to_sql_literal`, which is used and stays), `_APX_TAG_KEYS`
+  (`_trace_export.py`), `_ENV_MCP_TOOL` (`cli.py` — its neighbours
+  `_ENV_VIOLATIONS_TABLE`, `_ENV_MCP_URL` and `_ENV_STATUS_TOOL` stay) and
+  `_KNOWLEDGE_TOML` (`_ui_grounding.py`) were each defined but never
+  referenced anywhere in the repo. No public API, CLI output or runtime
+  behavior change; the helpers they called, such as `_call_func_name` and
+  `_esc`, stay because other code uses them.
+- **Dead first-run-wizard renderer (apx-fnh0, #1700).** The unused ~505-line
+  first-run-wizard HTML page in `_ui_setup.py` is gone — `GET /_apx/wizard`
+  has redirected to `/_apx/setup` (which renders `_render_setup_ui`) since
+  the wizard was replaced, and nothing called the old renderer. The
+  `/_apx/wizard/tables` and `/_apx/wizard/generate-tools` routes stay; the
+  setup page still uses them.
 
 ### Fixed
 
@@ -2280,6 +2372,39 @@ handoff graph) describes the current graph and how wrappers should adapt.
   a reader copying them unchanged sent the text `<uuid>` where a UUID is
   required. The walkthrough is removed rather than fixed; the example itself —
   `before/`, `after/` and `MIGRATION.patch` — is unchanged.
+
+### Fixed
+
+- **CI test (3.13) teardown freezes now fail fast with stacks (#1695).** The
+  intermittent freeze left an xdist worker's main thread inside `gc.collect()`
+  during the session-cleanup phase — after the last test, where pytest-timeout
+  is already cancelled and a signal cannot interrupt C-level gc — so the job
+  sat silently until its 20-minute timeout. Two CI-only faulthandler
+  watchdogs in `tests/conftest.py` (via `tests/_ci_teardown_watchdog.py`)
+  cover the window: the existing in-run dump-every-240s watchdog stays (it
+  produced the stack that located the freeze), and a teardown watchdog armed
+  at `pytest_unconfigure` with `exit=True` hard-exits any teardown that
+  outlives 90s after dumping every thread's stack to stderr, so xdist fails
+  the job in minutes with the stack visible instead of blocking the merge
+  queue. The timeout is overridable via `APX_TEARDOWN_DUMP_TIMEOUT`; local
+  runs are unaffected. `tests/test_teardown_watchdog.py` proves the fail-fast
+  against a deliberately blocked teardown.
+
+- **A frozen pytest teardown now SIGKILLs the whole process group (#1695).**
+  The #1698 watchdog armed at `pytest_unconfigure` with `exit=True` could not
+  end the job: the controller can freeze before reaching unconfigure (the
+  #1694 run stalled at 89% with every thread idle in execnet/MLflow/OTel
+  background waits), and a one-process exit leaves the rest of the tree
+  holding the step's output pipes, so the job sat until the 20-minute
+  timeout anyway. The watchdog is now re-armed from the controller on every
+  `pytest_runtest_logreport` (`tests/_ci_teardown_watchdog.py`): pytest-timeout
+  bounds a single test at 90s, so over 120s with no report dumps every
+  thread's stack and SIGKILLs the whole process group, ending the job in
+  ~2 minutes with the stack. The 240s in-run repeat dump is gone (superseded);
+  workers never arm it, and local runs are unaffected. The root cause of the
+  stall itself remains unpinned; this guarantees it cannot hold the merge
+  queue. `tests/test_teardown_watchdog.py` also pins the group kill — a
+  sibling process must die with the watchdog's process.
 
 ## [0.7.3] — 2026-11-08
 

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -961,6 +962,11 @@ def test_merge_close_ignores_a_refs_only_pull_request(monkeypatch: pytest.Monkey
         raise AssertionError("a Refs-only pull request closes nothing")
 
     monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: "apx-49x")
+    monkeypatch.setattr(
+        beads,
+        "show_bead",
+        lambda _cwd, _id: {"status": "open", "external_ref": "https://github.com/stuagano/apx-agent/issues/855"},
+    )
     monkeypatch.setattr(beads, "close_bead", forbidden)
     monkeypatch.setattr(beads, "close_linked_issue", forbidden)
     pr = beads.PrSnapshot(
@@ -1027,7 +1033,14 @@ def test_merge_close_handles_refs_and_closes_per_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # These cases predate the close gate; let every checklist pass it.
-    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"status": "open"})
+    monkeypatch.setattr(
+        beads,
+        "show_bead",
+        lambda _cwd, _id: {
+            "status": "open",
+            "external_ref": "https://github.com/stuagano/apx-agent/issues/400",
+        },
+    )
     monkeypatch.setattr(
         beads, "apply_merge_gate", lambda _cwd, _id, _pr, *, dry_run: beads.MergeGateOutcome(True, False)
     )
@@ -1086,7 +1099,7 @@ def test_close_pr_with_only_a_bead_mention_closes_nothing(
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     body = tmp_path / "body.txt"
-    body.write_text("Refs #855\n\nBead: apx-49x\n", encoding="utf-8")
+    body.write_text("Refs #855\n", encoding="utf-8")
 
     def forbidden(*_args: str, **_kwargs: str) -> None:
         raise AssertionError("no closing keyword means no hive or close calls")
@@ -1108,6 +1121,271 @@ def test_close_pr_with_only_a_bead_mention_closes_nothing(
     )
     assert code == 0
     assert "nothing to close" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Issue-less beads named on a `Bead: <id>` line
+# ---------------------------------------------------------------------------
+
+_TWO_CRITERIA = "- [ ] Behavior: the widget saves\n- [ ] New unit tests cover the widget\n"
+
+_BEAD_ONLY_BODY = (
+    "Verifies the graded close gate for issue-less beads.\n\n"
+    "## Acceptance criteria\n"
+    "- [x] Behavior: the widget saves\n"
+    "- [x] New unit tests cover the widget\n\n"
+    "Bead: apx-x9x\n"
+)
+
+
+def _issueless_hive(monkeypatch: pytest.MonkeyPatch, criteria: str) -> dict[str, list]:
+    """An in-memory hive row for one issue-less bead, with bd calls recorded.
+
+    comment_bead_text feeds bead_comments, so comment_once's marker check and
+    the merge gate run for real against the fake hive.
+    """
+    state = {"status": "open", "acceptance_criteria": criteria, "external_ref": ""}
+    calls: dict[str, list] = {"comments": [], "updates": [], "closes": []}
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: dict(state))
+    monkeypatch.setattr(beads, "bead_comments", lambda _cwd, _id: list(calls["comments"]))
+    monkeypatch.setattr(beads, "merge_close_force", lambda _cwd, _id: True)
+    monkeypatch.setattr(beads, "find_bead", lambda _cwd, _url: None)
+
+    def fake_comment(_cwd: Path, _bead_id: str, text: str) -> None:
+        calls["comments"].append(text)
+
+    def fake_run(args: list[str], *, cwd: Path, check: bool) -> beads.CmdResult:
+        del cwd, check
+        if "--acceptance" in args:
+            value = args[args.index("--acceptance") + 1]
+            calls["updates"].append(value)
+            state["acceptance_criteria"] = value
+        elif len(args) > 3 and args[2] == "close":
+            calls["closes"].append(args[3])
+            state["status"] = "closed"
+        return beads.CmdResult(0, "", "")
+
+    monkeypatch.setattr(beads, "comment_bead_text", fake_comment)
+    monkeypatch.setattr(beads, "_run", fake_run)
+    return calls
+
+
+def _close_pr_argv(body_path: Path) -> list[str]:
+    return [
+        "close-pr",
+        "--title",
+        "Verify the graded close",
+        "--body-file",
+        str(body_path),
+        "--branch",
+        "cursor/x",
+        "--author",
+        "octocat",
+    ]
+
+
+def test_bead_line_pr_closes_an_issueless_bead(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
+    monkeypatch.setattr(beads, "ensure_database", lambda _cwd: None)
+    calls = _issueless_hive(monkeypatch, _TWO_CRITERIA)
+    pushed: list[bool] = []
+    monkeypatch.setattr(beads, "push_with_retry", lambda _execute, _sleep: pushed.append(True))
+    body = tmp_path / "body.txt"
+    body.write_text(_BEAD_ONLY_BODY, encoding="utf-8")
+    assert beads.main(_close_pr_argv(body)) == 0
+    assert calls["closes"] == ["apx-x9x"]
+    assert len(calls["comments"]) == 1
+    assert beads.GRADED_COMMENT_MARKER in calls["comments"][0]
+    assert calls["updates"] == [
+        "- [x] Behavior: the widget saves\n- [x] New unit tests cover the widget\n"
+    ]
+    assert pushed == [True]
+
+
+@pytest.mark.parametrize(
+    ("criteria", "body"),
+    [
+        (
+            _TWO_CRITERIA,
+            _BEAD_ONLY_BODY.replace("- [x] New unit tests", "- [ ] New unit tests"),
+        ),
+        (_TWO_CRITERIA + "- [ ] CHANGELOG updated\n", _BEAD_ONLY_BODY),
+    ],
+)
+def test_bead_line_pr_holds_an_issueless_bead(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    criteria: str,
+    body: str,
+) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
+    monkeypatch.setattr(beads, "ensure_database", lambda _cwd: None)
+    calls = _issueless_hive(monkeypatch, criteria)
+    body_path = tmp_path / "body.txt"
+    body_path.write_text(body, encoding="utf-8")
+    assert beads.main(_close_pr_argv(body_path)) == 0
+    assert calls["closes"] == []
+    assert calls["updates"] == []
+    assert len(calls["comments"]) == 1
+    assert beads.HELD_COMMENT_MARKER in calls["comments"][0]
+    assert "apx-x9x held open" in capsys.readouterr().out
+
+
+def test_bead_line_pr_merge_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
+    monkeypatch.setattr(beads, "ensure_database", lambda _cwd: None)
+    calls = _issueless_hive(monkeypatch, _TWO_CRITERIA)
+    monkeypatch.setattr(beads, "push_with_retry", lambda _execute, _sleep: None)
+    body = tmp_path / "body.txt"
+    body.write_text(_BEAD_ONLY_BODY, encoding="utf-8")
+    argv = _close_pr_argv(body)
+    assert beads.main(argv) == 0
+    assert calls["closes"] == ["apx-x9x"]
+    first = (list(calls["closes"]), list(calls["comments"]), list(calls["updates"]))
+    assert beads.main(argv) == 0
+    assert (list(calls["closes"]), list(calls["comments"]), list(calls["updates"])) == first
+
+
+def test_bead_reachable_by_issue_and_bead_line_is_graded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _gate_env(monkeypatch, _TWO_CRITERIA)
+    pr = beads.PrSnapshot(
+        1402,
+        "Do the work",
+        "Fixes #300\n\n## Acceptance criteria\n"
+        "- [x] Behavior: the widget saves\n"
+        "- [x] New unit tests cover the widget\n\nBead: apx-aaa\n",
+        "cursor/work",
+    )
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1402", dry_run=False
+    )
+    assert result == beads.PrClose(changed=True, failed=False)
+    assert calls["closed"] == ["apx-aaa"]
+    assert calls["issues"] == [300]
+    assert len(calls["comments"]) == 1
+    assert len([args for args in calls["updates"] if "--acceptance" in args]) == 1
+
+
+def test_bead_line_bead_with_a_linked_issue_follows_the_issue(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        beads,
+        "show_bead",
+        lambda _cwd, _id: {"status": "open", "external_ref": "https://github.com/o/r/issues/400"},
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a Bead:-named bead with a linked issue is not graded or closed")
+
+    monkeypatch.setattr(beads, "apply_merge_gate", forbidden)
+    monkeypatch.setattr(beads, "close_bead", forbidden)
+    pr = beads.PrSnapshot(1403, "Follow the issue", "Refs #400\n\nBead: apx-bbb\n", "cursor/x")
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1403", dry_run=False
+    )
+    assert result == beads.PrClose(changed=False, failed=False)
+    assert "apx-bbb has a linked issue" in capsys.readouterr().out
+
+
+def test_bead_line_unknown_id_is_logged_and_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def missing(_cwd: Path, bead_id: str) -> dict[str, Any]:
+        raise SystemExit(f"bead {bead_id} was not found")
+
+    monkeypatch.setattr(beads, "show_bead", missing)
+    pr = beads.PrSnapshot(1404, "Unknown id", "Bead: apx-zzz\n", "cursor/x")
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1404", dry_run=False
+    )
+    assert result == beads.PrClose(changed=False, failed=False)
+    assert "apx-zzz is not on the hive; skipping the Bead: line" in capsys.readouterr().out
+
+
+def test_bead_line_merge_respects_the_skip_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _issueless_hive(monkeypatch, _TWO_CRITERIA)
+    monkeypatch.setattr(beads, "MERGE_CLOSE_SKIP", frozenset({(1405, "apx-x9x")}))
+    pr = beads.PrSnapshot(1405, "Skip pair", _BEAD_ONLY_BODY, "cursor/x")
+    result = beads.close_pull_request(
+        Path("."), pr, "stuagano/apx-agent", "Merged PR #1405", dry_run=False
+    )
+    assert result == beads.PrClose(changed=False, failed=False)
+    assert calls["closes"] == []
+    assert calls["comments"] == []
+
+
+def test_checklist_count_gap_grades_a_bead_line_pr(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _BEAD_ONLY_BODY
+    monkeypatch.setattr(
+        beads,
+        "show_bead",
+        lambda _cwd, _id: {"acceptance_criteria": _TWO_CRITERIA + "- [ ] CHANGELOG updated\n"},
+    )
+    gap = beads.checklist_count_gap(Path("."), "o/r", "Do the work", body)
+    assert "2 item(s) but bead apx-x9x has 3" in gap
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"acceptance_criteria": _TWO_CRITERIA})
+    unchecked = body.replace("- [x] New unit tests", "- [ ] New unit tests")
+    gap = beads.checklist_count_gap(Path("."), "o/r", "Do the work", unchecked)
+    assert "1 of 2 checklist item(s) for bead apx-x9x are not checked" in gap
+    gap = beads.checklist_count_gap(Path("."), "o/r", "Do the work", "Bead: apx-x9x\n")
+    assert "closes only with a graded acceptance-criteria checklist" in gap
+    assert beads.checklist_count_gap(Path("."), "o/r", "Do the work", body) == ""
+    linked = {"acceptance_criteria": _TWO_CRITERIA, "external_ref": "https://github.com/o/r/issues/4"}
+
+    def missing(_cwd: Path, bead_id: str) -> dict[str, Any]:
+        raise SystemExit(f"bead {bead_id} was not found")
+
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: linked)
+    assert beads.checklist_count_gap(Path("."), "o/r", "Do the work", "Bead: apx-bbb\n") == ""
+    monkeypatch.setattr(beads, "show_bead", missing)
+    assert beads.checklist_count_gap(Path("."), "o/r", "Do the work", "Bead: apx-zzz\n") == ""
+
+
+def test_check_pr_fails_a_bead_line_pr_with_a_short_checklist(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "stuagano/apx-agent")
+    monkeypatch.setattr(beads, "ensure_database", lambda _cwd: None)
+    monkeypatch.setattr(
+        beads,
+        "show_bead",
+        lambda _cwd, _id: {"acceptance_criteria": _TWO_CRITERIA + "- [ ] CHANGELOG updated\n"},
+    )
+    body = tmp_path / "body.txt"
+    body.write_text(_BEAD_ONLY_BODY, encoding="utf-8")
+    argv = [
+        "check-pr",
+        "--title",
+        "Do the work",
+        "--body-file",
+        str(body),
+        "--branch",
+        "cursor/x",
+        "--author",
+        "octocat",
+    ]
+    assert beads.main(argv) == 1
+    monkeypatch.setattr(beads, "show_bead", lambda _cwd, _id: {"acceptance_criteria": _TWO_CRITERIA})
+    assert beads.main(argv) == 0
 
 
 def test_select_recent_prs_drops_merges_outside_the_window() -> None:
@@ -1290,7 +1568,6 @@ _GRADED_BODY = (
     "- [x] Behavior: the widget saves\n"
     "- [x] New unit tests cover the widget\n"
 )
-_TWO_CRITERIA = "- [ ] Behavior: the widget saves\n- [ ] New unit tests cover the widget\n"
 
 
 def _gate_env(monkeypatch: pytest.MonkeyPatch, criteria: str) -> dict[str, list]:

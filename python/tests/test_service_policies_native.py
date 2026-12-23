@@ -171,6 +171,28 @@ def test_native_apply_and_verify_require_explicit_profile() -> None:
     assert transport.reads == []
 
 
+def test_native_apply_and_verify_fail_closed_before_transport() -> None:
+    supported_plan = build_native_policy_plan(
+        _policy_config(native_mode="apply"),
+        capabilities=_fully_supported_capabilities(),
+    )
+    unsupported_plan = build_native_policy_plan(
+        _policy_config(native_mode="apply", target_type="agent_service"),
+    )
+    transport = _RecordingTransport()
+
+    with pytest.raises(ValueError, match="an explicit Databricks profile is required; pass --profile <name>"):
+        apply_native_policy_plan(supported_plan, transport=transport, profile="")
+    with pytest.raises(ValueError, match="an explicit Databricks profile is required; pass --profile <name>"):
+        verify_native_policy_plan(supported_plan, transport=transport, profile="")
+    with pytest.raises(ServicePolicyCapabilityError, match="target type agent_service"):
+        apply_native_policy_plan(unsupported_plan, transport=transport, profile="test-profile")
+    with pytest.raises(ServicePolicyCapabilityError, match="target type agent_service"):
+        verify_native_policy_plan(unsupported_plan, transport=transport, profile="test-profile")
+    assert transport.applied == []
+    assert transport.reads == []
+
+
 def test_native_verification_reports_mismatch() -> None:
     plan = build_native_policy_plan(
         _policy_config(native_mode="apply"),

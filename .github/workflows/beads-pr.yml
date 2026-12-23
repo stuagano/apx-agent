@@ -5,7 +5,10 @@ name: beads
 # the beads:exempt label skip this check. A PR that closes an issue (Fixes/
 # Closes/Resolves #N) must also carry the graded acceptance-criteria checklist
 # (all items checked) in its body, with at least as many items as the closed
-# bead has acceptance criteria; Refs #N PRs only need the bead id.
+# bead has acceptance criteria; Refs #N PRs only need the bead id. The same
+# graded-checklist requirement applies to a PR whose only bead reference is a
+# `Bead: <id>` line for an issue-less bead, so the check and the merge gate
+# agree.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]

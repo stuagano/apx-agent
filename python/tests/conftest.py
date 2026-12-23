@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import faulthandler
 import os
 import sys
 import tempfile
@@ -16,6 +15,9 @@ from pydantic import BaseModel
 
 from apx_agent import LlmAgent, AgentConfig, AgentContext
 
+# Same-package sibling (tests/ is a package); see _ci_teardown_watchdog.py.
+from ._ci_teardown_watchdog import arm_progress_watchdog
+
 
 os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
 # Unset, MLflow defaults to sqlite:///<cwd>/mlflow.db, re-resolved on every
@@ -28,14 +30,20 @@ os.environ.setdefault("APX_AGENT_MLFLOW_AUTOLOG", "0")
 # Many tests set DATABRICKS_APP_NAME; never send dbdemos usage events from tests.
 os.environ["DBDEMOS_TRACKER_DISABLED"] = "1"
 
-# TEMPORARY CI diagnostic for the test (3.13) freeze (bead apx-wy7d): the job
-# sits silently at ~95% with no failing test and pytest-timeout's SIGALRM never
-# firing, so a watchdog thread (not signal-based) dumps every thread's stack
-# every 240s in CI — during a test it names the stuck test, between tests it
-# shows what the worker (or the xdist controller) is blocked in. Remove once
-# the freeze is diagnosed.
-if os.environ.get("CI"):
-    faulthandler.dump_traceback_later(240, repeat=True)
+# CI freeze watchdog for the test (3.13) teardown freeze (#1695, bead
+# apx-es1g). Every test report re-arms a quiet-time watchdog (see
+# _ci_teardown_watchdog.py): pytest-timeout bounds any single test at ~90s, so
+# a >120s gap with no report — a frozen test, session teardown, or the xdist
+# shutdown handshake — dumps every thread's stack and SIGKILLs the whole
+# process group, failing the job in ~2 minutes with the stack instead of
+# sitting until the 20-minute job timeout. Armed in the controller only: a
+# worker that merely finished its share early must not fire anything. Local
+# runs are unaffected (CI is unset).
+if os.environ.get("CI") and not os.environ.get("PYTEST_XDIST_WORKER"):
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+        arm_progress_watchdog()
 
 
 # ---------------------------------------------------------------------------
