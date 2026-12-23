@@ -395,7 +395,7 @@ def _check_pin(project: Path, findings: list[Check]) -> None:
                 _PIN,
                 Status.FAIL,
                 f"databricks-agentbricks is not version-pinned ({dep.strip()})",
-                'Pin it, e.g. "databricks-agentbricks[langgraph]>=0.9.0,<0.14".',
+                'Pin it, e.g. "databricks-agentbricks[langgraph]>=0.9.0,<0.15".',
             )
         )
 
