@@ -126,6 +126,25 @@ All notable changes to apx-agent. Format loosely follows
   instantiating that saver. `_durable_agent.py` needs no change.
   `docs/running/agentbricks-cli-changelog.md` has the full 0.14.0 entry.
 
+- **Gates verified for the shared trace-search-result normalization (#1564).**
+  On current main, `uv run pyright src/apx_agent/` (0 errors), the full
+  pytest suite and `pre-commit run --all-files` all pass for the
+  `_trace_records` helper shared by chain eval and trace export
+  (bead apx-0tpl). No behavior or public API change.
+
+- **Bead-line PRs join the bead-close merge gate.** On merge, the beads
+  close gate now also grades an issue-less bead named on a `Bead: <id>` line
+  of the pull-request body, with the same rule as a closing-keyword issue's
+  bead: the graded acceptance-criteria checklist must be fully checked with at
+  least as many items as the bead's criteria, and the bead closes, is ticked
+  and graded, or is held with a comment. A `Bead:`-named bead that has a
+  linked GitHub issue still follows that issue; a bead reachable by both paths
+  is graded at most once; a `Bead:` id that is not on the hive is logged and
+  skipped; re-running the merge job posts nothing new and leaves closed beads
+  closed. The `bead-ref` check applies the same graded-checklist requirement
+  to a PR whose only bead reference is such a `Bead:` line, so the check and
+  the merge gate agree.
+
 - **One last-message content fallback in the LangGraph final-text helper
   (#1640).** The identical last-message read written out twice in
   `_final_text_from_messages` (`_langgraph_executor.py`) — once on the
