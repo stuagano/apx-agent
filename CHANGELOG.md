@@ -729,6 +729,11 @@ All notable changes to apx-agent. Format loosely follows
   that yields through to the original — same chunks as without the wrapper —
   and the `traceparent` header is still built per request from the active
   span, at first iteration when the request goes out.
+- **Migration guide no longer shows `--profile` on `migrate preflight`
+  (#1513).** The usage line in `docs/get-started/migrate-agent-bricks.md`
+  listed `[--profile <profile>]`, but the command has no such option and
+  rejects it with `No such option '--profile'`. Documentation only; the
+  command is unchanged.
 
 ### Migration / behavior changes
 

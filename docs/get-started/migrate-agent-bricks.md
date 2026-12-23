@@ -32,7 +32,7 @@ installed package); this page is the human-readable map of the same steps.
 ## 1. Preflight
 
 ```bash
-apx-agent migrate preflight <supervisor-id> [--profile <profile>] [--model <model>]
+apx-agent migrate preflight <supervisor-id> [--model <model>]
 ```
 
 Read-only. Checks Databricks auth, access to the Supervisor Agent and each of
