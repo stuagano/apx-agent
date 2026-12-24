@@ -126,6 +126,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Timed chat-completion invocation shared by the dev-UI judge and replay
+  routes (#1730).** `_timed_completion` in `_model_call.py` now carries the
+  pipeline both `eval_judge` and `replay_llm` duplicated — the
+  `time.monotonic()` timer, the client construction and
+  `chat.completions.create` call, the defensive reply-text extraction (empty
+  when `choices` are empty or the message is missing), and the `200`
+  `ok: false` error response with `duration_ms`. Each route keeps its own
+  request validation, messages, text post-processing (the judge strips and
+  parses a verdict, replay returns the text as-is) and success response
+  shape (bead apx-eghu). No behavior or public API change.
+
 - **Lakebase pgvector `add_batch` and filtered `list` defined once for the
   memory and example stores (#1721).** `_add_batch_rows`, `_query_list_rows`
   and `_tags_overlap_clause` in `_memory_lakebase.py` now carry the pipelines

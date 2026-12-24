@@ -88,8 +88,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         Kept ``include_in_schema=False`` (#281): invokes the LLM directly — the
         body is typed/validated but never advertised."""
         from fastapi.responses import JSONResponse
-        import time as _time
-        from apx_agent._model_call import _model_client_cls, _no_model_response, _pick_model
+        from apx_agent._model_call import _model_client_cls, _no_model_response, _pick_model, _timed_completion
 
         ctx: AgentContext | None = request.app.state.agent_context
         if ctx is None:
@@ -105,23 +104,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         if isinstance(client_cls, JSONResponse):
             return client_cls
 
-        t0 = _time.monotonic()
-        try:
-            client = client_cls()
-            resp = await client.chat.completions.create(
-                model=model, messages=messages,  # type: ignore[arg-type]  # validated dicts; SDK wants ChatCompletionMessageParam
-            )
-            elapsed = int((_time.monotonic() - t0) * 1000)
-            choices = getattr(resp, "choices", None) or []
-            output = ""
-            if choices:
-                msg = getattr(choices[0], "message", None)
-                output = (getattr(msg, "content", None) or "") if msg else ""
-            return JSONResponse({"ok": True, "output": output, "duration_ms": elapsed, "model": model})
-        except Exception as exc:  # noqa: BLE001
-            elapsed = int((_time.monotonic() - t0) * 1000)
-            return JSONResponse({
-                "ok": False,
-                "error": str(exc),
-                "duration_ms": elapsed,
-            }, status_code=200)
+        out = await _timed_completion(client_cls, model, messages)
+        if isinstance(out, JSONResponse):
+            return out
+        return JSONResponse({"ok": True, "output": out.text, "duration_ms": out.duration_ms, "model": model})
