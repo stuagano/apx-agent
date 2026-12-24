@@ -1079,6 +1079,22 @@ def test_persist_conv_turn_no_title_without_first_user_message() -> None:
     assert store.get_conversation("ttl-3").title is None
 
 
+def test_save_conv_turn_noop_guard_runs_before_conversion(caplog) -> None:
+    """The no-op guard lives in the shared helper and runs before item
+    conversion: with no store or no conversation id the converter is never
+    called and nothing is logged."""
+    from apx_agent._conversation import InMemoryConversationStore, _save_conv_turn
+
+    def _convert() -> list[Any]:
+        raise AssertionError("converter must not run on a no-op turn")
+
+    store = InMemoryConversationStore()
+    with caplog.at_level(logging.WARNING):
+        _save_conv_turn(None, "c1", _convert)
+        _save_conv_turn(store, None, _convert)
+    assert caplog.records == [], "a no-op turn must not log"
+
+
 def test_resolve_ws_keeps_user_client_absent_without_obo(monkeypatch):
     """Tokenless service operations never inherit the App service client."""
     from apx_agent._responses_agent import _resolve_ws_and_headers_for_request

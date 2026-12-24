@@ -914,16 +914,15 @@ def chat_agent_for(
                 set, a title is synthesized from the first user message and
                 persisted via ``update_conversation``.
             """
-            if conv_id is None or self._conversation_store is None:
-                return
-            all_msgs = list(input_messages) + list(new_messages)
-            new_items = [
-                item
-                for msg in all_msgs
-                for item in _chat_msg_to_new_items(msg, model, response_id)
-            ]
             _save_conv_turn(
-                self._conversation_store, conv_id, new_items, is_new=is_new
+                self._conversation_store,
+                conv_id,
+                lambda: [
+                    item
+                    for msg in list(input_messages) + list(new_messages)
+                    for item in _chat_msg_to_new_items(msg, model, response_id)
+                ],
+                is_new=is_new,
             )
 
         def predict(
