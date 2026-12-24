@@ -126,6 +126,22 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Conversation load-or-create pipeline defined once for ChatAgent and
+  ResponsesAgent (#1726).** A shared `_load_or_create_conv` in
+  `_conversation.py` (next to `_save_conv_turn`) now carries the two-stage
+  pipeline both `_load_or_create_conversation` copies duplicated — resolve
+  `conv_id` from `custom_inputs`, `get_conversation` and, when missing,
+  `create_conversation(..., agent_id=...)` degrading to `None`, then a
+  separate history `try` (the #488 guarantee: a `list_items` failure degrades
+  to empty history while keeping `conv_id` and `is_new` so the turn still
+  persists) with the newest-first `order="desc"` window reversed to
+  chronological order. The per-runtime `custom_inputs` key order stays an
+  explicit `keys=` parameter — ChatAgent `("session_id",)`, ResponsesAgent
+  `("thread_id", "session_id")` — and ChatAgent's compaction stage and
+  message conversion run through a `convert=` callback inside the history
+  `try`. Both runtime loaders keep their names, result types and logging. No
+  behavior or public API change.
+
 - **Lakebase pgvector `add_batch` and filtered `list` defined once for the
   memory and example stores (#1721).** `_add_batch_rows`, `_query_list_rows`
   and `_tags_overlap_clause` in `_memory_lakebase.py` now carry the pipelines
