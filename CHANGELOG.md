@@ -115,6 +115,11 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One shared UTC timestamp helper for event dispatch and policy (#1570).**
+  The identical `_now` / `_utc_now_iso` copies in `_event_dispatch.py` and
+  `_policy.py` now reuse the shared `_clock._now`; both keep their old private
+  names importable. No behavior or public API change.
+
 - **Migrate loader by-ref lookup defined once for the Knowledge Assistant and
   Supervisor Agent loaders (#1717).** A shared `_load_by_ref` in
   `migrate/ka.py` now carries the sequence both `_load_ka` and

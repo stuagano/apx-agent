@@ -4,6 +4,8 @@ import re
 from datetime import datetime
 
 import apx_agent._a2a as a2a
+import apx_agent._event_dispatch as event_dispatch
+import apx_agent._policy as policy
 import apx_agent._sub_agent_tasks as sub_agent_tasks
 import apx_agent.workflow.engine_delta as engine_delta
 import apx_agent.workflow.engine_memory as engine_memory
@@ -32,3 +34,9 @@ def test_modules_import_the_shared_helpers() -> None:
         assert module._now is _clock._now
     for module in (a2a, sub_agent_tasks):
         assert module._new_id is _clock._new_id
+
+
+def test_event_dispatch_and_policy_use_the_shared_helper() -> None:
+    assert event_dispatch._now is _clock._now
+    assert policy._utc_now_iso is _clock._now
+    assert policy._utc_now_iso().endswith("+00:00")
