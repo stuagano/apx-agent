@@ -51,6 +51,7 @@ from ._memory_lakebase import (
     _epoch_to_iso,
     _iso_to_epoch,
     _query_list_rows,
+    _query_similar_rows,
     _require_sqlalchemy,
     _run_schema_ddl,
     _tags_overlap_clause,
@@ -325,43 +326,33 @@ class LakebaseExampleStore:
         ``score = 1 - distance``; ordered ascending by distance.
         """
         self._ensure_schema()
-        sa = _require_sqlalchemy()
         query_emb = self._embedding_fn([opts.query])[0]
-        where_clauses = ["agent_id = :agent_id"]
-        params: dict[str, Any] = {
-            "agent_id": opts.agent_id,
-            "query_vec": _vector_literal(query_emb),
-            "k": opts.k,
-        }
+        clauses: list[tuple[str, dict[str, Any]] | None] = []
         if opts.intent is not None:
-            where_clauses.append("intent = :intent")
-            params["intent"] = opts.intent
-        if opts.tags:
-            where_clauses.append("tags && CAST(:tags AS TEXT[])")
-            params["tags"] = list(opts.tags)
+            clauses.append(("intent = :intent", {"intent": opts.intent}))
+        clauses.append(_tags_overlap_clause(opts.tags))
         if opts.min_score is not None:
-            where_clauses.append("score IS NOT NULL AND score >= :min_score")
-            params["min_score"] = float(opts.min_score)
-        where_clauses.append("embedding IS NOT NULL")
-        sql = sa.text(
-            f"SELECT id, agent_id, intent, input, output, score, tags, "
-            f" embedding, metadata, created_at, updated_at, "
-            f" 1 - (embedding <=> CAST(:query_vec AS vector)) AS sim "
-            f"FROM {self.table_name} "
-            f"WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY embedding <=> CAST(:query_vec AS vector) ASC "
-            f"LIMIT :k"
+            # Rows with NULL score are excluded — mirrors InMemory behavior.
+            clauses.append((
+                "score IS NOT NULL AND score >= :min_score",
+                {"min_score": float(opts.min_score)},
+            ))
+        return _query_similar_rows(
+            self,
+            query_emb=query_emb,
+            owner_clause="agent_id = :agent_id",
+            owner_params={"agent_id": opts.agent_id, "k": opts.k},
+            clauses=clauses,
+            columns_sql=(
+                "id, agent_id, intent, input, output, score, tags, "
+                "embedding, metadata, created_at, updated_at"
+            ),
+            score_alias="sim",
+            row_mapper=_row_to_example,
+            result_builder=lambda example, score: ExampleResult(
+                example=example, score=score
+            ),
         )
-        # Let infra failures propagate (see .list) — a swallowed error would read
-        # as "no examples" and silently degrade answer quality. (#380)
-        with self.engine.connect() as conn:
-            rows = conn.execute(sql, params).mappings().all()
-        results: list[ExampleResult] = []
-        for r in rows:
-            d = dict(r)
-            sim = float(d.pop("sim", 0.0) or 0.0)
-            results.append(ExampleResult(example=_row_to_example(d), score=sim))
-        return results
 
 
 __all__ = ["LakebaseExampleStore"]
