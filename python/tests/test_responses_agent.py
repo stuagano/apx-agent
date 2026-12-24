@@ -1176,6 +1176,47 @@ def test_apps_request_header_token_builds_forwarding_headers(monkeypatch):
     assert headers.user_email == "user@example.com"
 
 
+def test_user_id_without_token_still_builds_headers(monkeypatch):
+    from apx_agent._responses_agent import _resolve_ws_and_headers_for_request
+
+    monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_URL", raising=False)
+    with patch("apx_agent._defaults._make_workspace_client", return_value=MagicMock()):
+        headers = _resolve_ws_and_headers_for_request(
+            custom_inputs={"user_id": "u-1"}
+        ).headers
+    assert headers is not None
+    assert headers.token is None
+    assert headers.user_id == "u-1"
+
+
+def test_no_identity_yields_none_headers(monkeypatch):
+    from apx_agent._responses_agent import _resolve_ws_and_headers_for_request
+
+    monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_URL", raising=False)
+    with patch("apx_agent._defaults._make_workspace_client", return_value=MagicMock()):
+        headers = _resolve_ws_and_headers_for_request(custom_inputs={}).headers
+    assert headers is None
+
+
+def test_resolve_ws_never_builds_ambient_user_client_outside_app(monkeypatch):
+    """The Apps runtime has no ambient fallback: tokenless user_ws stays None
+    even outside an App (the ChatAgent runtime does build one there)."""
+    from apx_agent._responses_agent import _resolve_ws_and_headers_for_request
+
+    monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_URL", raising=False)
+    with patch(
+        "apx_agent._defaults._make_workspace_client",
+        return_value=MagicMock(name="service_ws"),
+    ) as factory:
+        auth = _resolve_ws_and_headers_for_request(custom_inputs=None)
+    assert auth.user_ws is None
+    assert auth.service_ws is factory.return_value
+    factory.assert_called_once_with()
+
+
 def test_load_replays_most_recent_items_in_chronological_order() -> None:
     """#489: load must request the NEWEST items (order='desc'), not the oldest
     10k, and hand them back chronologically for replay."""

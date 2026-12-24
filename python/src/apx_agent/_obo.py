@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping
 
 if TYPE_CHECKING:
@@ -59,6 +60,7 @@ __all__ = [
     "remote_hop_headers",
     "resolve_caller_token",
     "resolve_no_obo_or_raise",
+    "resolve_ws_and_headers",
     "scope_session_key",
 ]
 
@@ -489,6 +491,93 @@ def extract_obo_headers(
             out["user_email"] = str(user_email)
 
     return out
+
+
+@dataclass(frozen=True)
+class _WsAndHeaders:
+    """Distinct per-request user/service clients plus identity headers.
+
+    Shared result of :func:`resolve_ws_and_headers`; the ChatAgent runtime
+    exposes it as ``_chat_agent._WsAndHeaders`` and the ResponsesAgent runtime
+    as ``_responses_agent._WsAuth``.
+    """
+
+    user_ws: Any | None
+    service_ws: Any
+    headers: Any  # DatabricksAppsHeaders | None
+
+
+def resolve_ws_and_headers(
+    *,
+    custom_inputs: dict[str, Any] | None,
+    headers: Any = None,
+    ambient_user_ws: bool,
+) -> _WsAndHeaders:
+    """Resolve distinct user/service clients and request identity headers.
+
+    One pipeline for both runtimes (#1722): :func:`extract_obo_headers`
+    normalizes identity from ``custom_inputs`` and, when ``headers`` is given,
+    the inbound Apps request headers; the service client always uses the
+    ambient App/default auth chain; the user client is built from the OBO
+    token — or, only when ``ambient_user_ws`` is set and the process is not
+    running inside a Databricks App, from the ambient auth chain. Inside an
+    App the user slot is never filled with the App service client.
+
+    Args:
+        custom_inputs: ``custom_inputs`` from the request (may carry
+            ``user_token`` / ``workspace_host`` / ``user_id`` / ``user_email``).
+        headers: Inbound HTTP request headers to consider for identity, or
+            ``None`` when the runtime has no HTTP-header source.
+        ambient_user_ws: Whether a tokenless request outside a Databricks App
+            gets an ambient user client.
+
+    Returns:
+        A :class:`_WsAndHeaders`. ``headers`` is a
+        :class:`DatabricksAppsHeaders` instance when a ``user_token`` or a
+        ``user_id`` is present, else ``None``. The token is the load-bearing
+        field — it's what A2A forwarding passes downstream — so a request that
+        carries a token but no user_id must still produce headers, else the
+        sub-agent hop launders the caller's privilege away (#467). With
+        neither present ``headers`` stays ``None`` to preserve the
+        null-principal semantics tools rely on via ``if ctx.headers``.
+    """
+    from pydantic import SecretStr
+
+    from ._defaults import DatabricksAppsHeaders, _make_workspace_client
+
+    obo = extract_obo_headers(custom_inputs=custom_inputs, headers=headers)
+
+    # The user slot is only ever filled by the caller's OBO token (or, outside
+    # an App, the ambient dev auth) — never the App service principal.
+    if obo.get("user_token"):
+        user_ws = _make_workspace_client(
+            token=obo["user_token"],
+            host=obo.get("workspace_host"),
+        )
+    elif ambient_user_ws and not _in_databricks_app():
+        user_ws = _make_workspace_client()
+    else:
+        user_ws = None
+
+    service_ws = _make_workspace_client()
+
+    req_headers: Any = None
+    token_raw = obo.get("user_token")
+    if token_raw or obo.get("user_id"):
+        req_headers = DatabricksAppsHeaders(
+            host=obo.get("workspace_host"),
+            user_name=None,
+            user_id=obo.get("user_id"),
+            user_email=obo.get("user_email"),
+            request_id=None,
+            token=SecretStr(token_raw) if token_raw else None,
+        )
+
+    return _WsAndHeaders(
+        user_ws=user_ws,
+        service_ws=service_ws,
+        headers=req_headers,
+    )
 
 
 def make_obo_workspace_client(obo: Mapping[str, Any]) -> Any:

@@ -127,6 +127,25 @@ All notable changes to apx-agent. Format loosely follows
   database and `list` still lets infrastructure errors propagate (H21, #380)
   (bead apx-wffh). No behavior or public API change.
 
+- **Per-request OBO workspace-client and identity-header resolution defined
+  once for ChatAgent and ResponsesAgent (#1722).** A shared
+  `resolve_ws_and_headers` in `_obo.py` now carries the pipeline both
+  `_resolve_ws_and_headers` and `_resolve_ws_and_headers_for_request`
+  duplicated — `extract_obo_headers`, the per-request user client from the
+  OBO `user_token`, the ambient service client, and the
+  `DatabricksAppsHeaders` built whenever a `user_token` or `user_id` is
+  present (`None` with no identity, #467). The two per-runtime differences
+  stay explicit parameters: the ResponsesAgent runtime passes the inbound
+  Apps request headers, and only the ChatAgent runtime builds an ambient user
+  client outside an App. The result is one shared dataclass and `_WsAndHeaders`
+  / `_WsAuth` keep working as its names (bead apx-7pj4). No behavior or public
+  API change.
+
+- **One shared UTC timestamp helper for event dispatch and policy (#1570).**
+  The identical `_now` / `_utc_now_iso` copies in `_event_dispatch.py` and
+  `_policy.py` now reuse the shared `_clock._now`; both keep their old private
+  names importable. No behavior or public API change.
+
 - **Migrate loader by-ref lookup defined once for the Knowledge Assistant and
   Supervisor Agent loaders (#1717).** A shared `_load_by_ref` in
   `migrate/ka.py` now carries the sequence both `_load_ka` and

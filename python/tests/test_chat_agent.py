@@ -363,6 +363,24 @@ def test_resolve_ws_keeps_user_client_absent_in_app_without_obo(monkeypatch):
     factory.assert_called_once_with()
 
 
+def test_resolve_ws_builds_ambient_user_client_outside_app(monkeypatch):
+    """Without a token outside an App, the ChatAgent runtime builds an ambient
+    user client (local dev); inside an App it must stay None (test above)."""
+    from apx_agent._chat_agent import _resolve_ws_and_headers
+
+    monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.delenv("DATABRICKS_APP_URL", raising=False)
+    with patch(
+        "apx_agent._defaults._make_workspace_client",
+        return_value=MagicMock(name="ws"),
+    ) as factory:
+        auth = _resolve_ws_and_headers(custom_inputs=None)
+    assert auth.user_ws is factory.return_value
+    assert auth.service_ws is factory.return_value
+    assert factory.call_count == 2
+    factory.assert_called_with()
+
+
 def _resolve_headers(monkeypatch, custom_inputs):
     from apx_agent._chat_agent import _resolve_ws_and_headers
 
