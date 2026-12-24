@@ -115,6 +115,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Migrate loader by-ref lookup defined once for the Knowledge Assistant and
+  Supervisor Agent loaders (#1717).** A shared `_load_by_ref` in
+  `migrate/ka.py` now carries the sequence both `_load_ka` and
+  `_load_supervisor` duplicated — prefix the ref with the resource prefix
+  unless already prefixed, get by resource name, ignore `NotFound`, scan the
+  list for a matching `display_name` and re-fetch that match by its `.name`,
+  else raise `LookupError` — with the prefix, the accessor method names and
+  the object name for the error message passed in per loader. Both loaders keep
+  their names, signatures, lookup order and exact error messages
+  (bead apx-lpex). No behavior or public API change.
 - **Dev-UI warehouse fallback defined once for the tools schema and suggest
   routes (#1718).** `_query_first_accessible_warehouse` in `_schema.py` now
   carries the loop both routes duplicated — try the configured warehouse, then

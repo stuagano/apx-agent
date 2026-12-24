@@ -20,34 +20,57 @@ _SUPERVISOR_PREFIX = "supervisor-agents/"
 _EXPORT_VERSION = 1
 
 
-def _load_ka(ws: Any, ref: str) -> Any:
-    """Fetch the Knowledge Assistant for ``ref``: an id, resource name, or display name."""
+def _load_by_ref(
+    ref: str,
+    *,
+    prefix: str,
+    label: str,
+    api: Any,
+    get_name: str,
+    list_name: str,
+) -> Any:
+    """Resolve ``ref`` — an id, resource name, or display name — to one resource.
+
+    Tries the direct get by resource name first, then scans the list for a
+    matching ``display_name`` and re-fetches that match by its ``.name``, and
+    raises ``LookupError`` naming ``label`` when nothing matches. The two
+    accessor methods are resolved off ``api`` only when used.
+    """
     from databricks.sdk.errors import NotFound
 
-    name = ref if ref.startswith(_KA_PREFIX) else f"{_KA_PREFIX}{ref}"
+    name = ref if ref.startswith(prefix) else f"{prefix}{ref}"
     try:
-        return ws.knowledge_assistants.get_knowledge_assistant(name)
+        return getattr(api, get_name)(name)
     except NotFound:
         pass
-    for ka in ws.knowledge_assistants.list_knowledge_assistants():
-        if ka.display_name == ref:
-            return ws.knowledge_assistants.get_knowledge_assistant(ka.name)
-    raise LookupError(f"No Knowledge Assistant matches {ref!r}; pass its id or display name")
+    for entry in getattr(api, list_name)():
+        if entry.display_name == ref:
+            return getattr(api, get_name)(entry.name)
+    raise LookupError(f"No {label} matches {ref!r}; pass its id or display name")
+
+
+def _load_ka(ws: Any, ref: str) -> Any:
+    """Fetch the Knowledge Assistant for ``ref``: an id, resource name, or display name."""
+    return _load_by_ref(
+        ref,
+        prefix=_KA_PREFIX,
+        label="Knowledge Assistant",
+        api=ws.knowledge_assistants,
+        get_name="get_knowledge_assistant",
+        list_name="list_knowledge_assistants",
+    )
 
 
 def _load_supervisor(ws: Any, ref: str) -> Any:
     """Fetch the Supervisor Agent for ``ref``: an id, resource name, or display name."""
-    from databricks.sdk.errors import NotFound
-
-    name = ref if ref.startswith(_SUPERVISOR_PREFIX) else f"{_SUPERVISOR_PREFIX}{ref}"
-    try:
-        return ws.supervisor_agents.get_supervisor_agent(name)
-    except NotFound:
-        pass
-    for sup in ws.supervisor_agents.list_supervisor_agents():
-        if sup.display_name == ref:
-            return ws.supervisor_agents.get_supervisor_agent(sup.name)
-    raise LookupError(f"No Supervisor Agent matches {ref!r}; pass its id or display name")
+    return _load_by_ref(
+        ref,
+        prefix=_SUPERVISOR_PREFIX,
+        label="Supervisor Agent",
+        api=ws.supervisor_agents,
+        get_name="get_supervisor_agent",
+        list_name="list_supervisor_agents",
+    )
 
 
 def _example_export(example: Any) -> dict[str, Any]:
