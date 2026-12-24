@@ -95,6 +95,7 @@ from ._mlflow_tracing import (
     set_trace_tags,
 )
 from ._model_override import _resolve_model
+from ._obo import _WsAndHeaders as _WsAuth
 from ._stream import (
     is_completion_echo,
     is_control_flow_message,
@@ -104,7 +105,6 @@ from ._stream import (
 )
 
 if TYPE_CHECKING:
-    from databricks.sdk import WorkspaceClient
     from langchain_core.messages import BaseMessage
 
 logger = logging.getLogger(__name__)
@@ -122,15 +122,6 @@ class _ResponsesTypes:
     request_cls: Any
     response_cls: Any
     stream_event_cls: Any
-
-
-@dataclass(frozen=True)
-class _WsAuth:
-    """Distinct user/service clients and optional request identity headers."""
-
-    user_ws: "WorkspaceClient | None"
-    service_ws: "WorkspaceClient"
-    headers: Any  # DatabricksAppsHeaders | None
 
 
 @dataclass(frozen=True)
@@ -271,55 +262,22 @@ def _resolve_ws_and_headers_for_request(
 
     For the Apps runtime (this module), identity can come from both
     ``custom_inputs`` (beats) and ``X-Forwarded-User`` HTTP headers injected by
-    the Apps proxy. Both sources are normalized by ``extract_obo_headers`` in
-    precedence order so ws-identity and memory-principal are always consistent.
+    the Apps proxy; both are normalized in precedence order so ws-identity and
+    memory-principal are always consistent. Unlike the ChatAgent runtime there
+    is no ambient user client: without an OBO token ``user_ws`` stays ``None``.
 
     Returns:
         Separate optional user and required service clients plus ``headers``.
-        Headers are a
-        :class:`DatabricksAppsHeaders` instance when a ``user_id`` is
-        resolvable, else ``None``.
+        Headers are a :class:`DatabricksAppsHeaders` instance when a
+        ``user_token`` or a ``user_id`` is resolvable, else ``None`` — see
+        :func:`_obo.resolve_ws_and_headers` for the identity-header rule.
     """
-    from pydantic import SecretStr
+    from ._obo import resolve_ws_and_headers
 
-    from ._defaults import DatabricksAppsHeaders, _make_workspace_client
-    from ._obo import extract_obo_headers
-
-    http_headers = _request_headers()
-
-    obo = extract_obo_headers(custom_inputs=custom_inputs, headers=http_headers)
-
-    if obo.get("user_token"):
-        user_ws = _make_workspace_client(
-            token=obo["user_token"],
-            host=obo.get("workspace_host"),
-        )
-    else:
-        user_ws = None
-
-    service_ws = _make_workspace_client()
-
-    # Build headers when we have a user_token OR a user_id. The token is the
-    # load-bearing field for A2A forwarding, so a request with a token but no
-    # user_id (a valid Model Serving shape) must still produce headers — else
-    # the sub-agent hop launders the caller's privilege away. Requests with
-    # neither still see headers=None (principal=None → NO_PRINCIPAL).
-    req_headers: Any = None
-    token_raw = obo.get("user_token")
-    if token_raw or obo.get("user_id"):
-        req_headers = DatabricksAppsHeaders(
-            host=obo.get("workspace_host"),
-            user_name=None,
-            user_id=obo.get("user_id"),
-            user_email=obo.get("user_email"),
-            request_id=None,
-            token=SecretStr(token_raw) if token_raw else None,
-        )
-
-    return _WsAuth(
-        user_ws=user_ws,
-        service_ws=service_ws,
-        headers=req_headers,
+    return resolve_ws_and_headers(
+        custom_inputs=custom_inputs,
+        headers=_request_headers(),
+        ambient_user_ws=False,
     )
 
 
