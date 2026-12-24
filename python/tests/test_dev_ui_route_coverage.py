@@ -17,6 +17,7 @@ from apx_agent import AgentConfig, AgentContext
 from apx_agent import _dev
 from apx_agent._dev import build_dev_ui_router
 from apx_agent._models import AgentCard, AgentTool
+from apx_agent._schema import _query_first_accessible_warehouse
 
 
 BASE_AGENT_ROUTER = '''\
@@ -871,6 +872,146 @@ async def test_r1_tools_schema_success_serialises_schema_alias_on_wire(
     assert data["catalog"] == "main"
     assert data["schema"] == "default"  # aliased field, not "schema_"
     assert data["tables"] == {}
+
+
+# ── #1718: shared warehouse fallback loop (tools/schema + tools/suggest) ─────
+
+
+_ORDERS_TABLES = {"orders": [{"name": "order_id", "type": "int"}]}
+
+
+class _WarehouseFallbackWS:
+    """Statement client failing for ids in ``fail_ids``; the listing mixes a
+    no-id entry (skipped) with two real warehouses, in listing order."""
+
+    def __init__(self, fail_ids: set[str]) -> None:
+        self.fail_ids = fail_ids
+        self.attempted: list[str] = []
+        self.config = _FakeConfig()
+        self.statement_execution = SimpleNamespace(execute_statement=self._execute)
+        self.warehouses = SimpleNamespace(
+            list=lambda: [
+                SimpleNamespace(id=None),
+                SimpleNamespace(id="wh-a"),
+                SimpleNamespace(id="wh-b"),
+            ]
+        )
+
+    def _execute(self, **kwargs: Any) -> SimpleNamespace:
+        wh_id = kwargs["warehouse_id"]
+        self.attempted.append(wh_id)
+        if wh_id in self.fail_ids:
+            raise RuntimeError("warehouse unavailable")
+        return SimpleNamespace(
+            manifest=SimpleNamespace(
+                schema=SimpleNamespace(
+                    columns=[
+                        SimpleNamespace(name="table_name"),
+                        SimpleNamespace(name="column_name"),
+                        SimpleNamespace(name="data_type"),
+                        SimpleNamespace(name="ordinal_position"),
+                    ]
+                )
+            ),
+            result=SimpleNamespace(data_array=[("orders", "order_id", "int", 0)]),
+        )
+
+
+def _agent_router_module(warehouse_id: str) -> ModuleType:
+    fake_ar = ModuleType("proj.backend.agent_router")
+    fake_ar.CATALOG = "main"  # type: ignore[attr-defined]
+    fake_ar.SCHEMA = "default"  # type: ignore[attr-defined]
+    fake_ar.WAREHOUSE_ID = warehouse_id  # type: ignore[attr-defined]
+    return fake_ar
+
+
+_FALLBACK_SCENARIOS = [
+    pytest.param(set(), ["wh-cfg"], _ORDERS_TABLES, id="configured-succeeds"),
+    pytest.param(
+        {"wh-cfg"}, ["wh-cfg", "wh-a"], _ORDERS_TABLES, id="fallback-after-configured-fails"
+    ),
+    pytest.param({"wh-cfg", "wh-a", "wh-b"}, ["wh-cfg", "wh-a", "wh-b"], {}, id="all-fail"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fail_ids", "expected_attempted", "expected_tables"), _FALLBACK_SCENARIOS)
+async def test_tools_schema_warehouse_fallback(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_ids: set[str],
+    expected_attempted: list[str],
+    expected_tables: dict[str, Any],
+) -> None:
+    """The schema-context route tries the configured warehouse, then the
+    listing order; when everything fails it degrades to tables {} (then
+    mining)."""
+    ws = _WarehouseFallbackWS(fail_ids)
+    app.state.workspace_client = ws
+    monkeypatch.setitem(sys.modules, "proj.backend.agent_router", _agent_router_module("wh-cfg"))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.get("/_apx/tools/schema")
+
+    assert response.status_code == 200
+    assert ws.attempted == expected_attempted
+    data = response.json()
+    assert data["ok"] is True
+    assert data["tables"] == expected_tables
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fail_ids", "expected_attempted", "expected_tables"), _FALLBACK_SCENARIOS)
+async def test_tools_suggest_warehouse_fallback(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_ids: set[str],
+    expected_attempted: list[str],
+    expected_tables: dict[str, Any],
+) -> None:
+    """The suggest route walks the same fallback order and still returns the
+    model's spec (its terminal failure is {}, feeding no table context)."""
+    ws = _WarehouseFallbackWS(fail_ids)
+    app.state.workspace_client = ws
+    monkeypatch.setitem(sys.modules, "proj.backend.agent_router", _agent_router_module("wh-cfg"))
+    _patch_suggest_http_client(
+        monkeypatch,
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": (
+                            '{"name":"lookup_customer","description":"Lookup a customer.",'
+                            '"params":[{"name":"customer_id","type":"str","desc":"Customer id"}],'
+                            '"returns":"str","body":"    return customer_id"}'
+                        )
+                    }
+                }
+            ]
+        },
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.post("/_apx/tools/suggest", json={"prompt": "lookup customer"})
+
+    assert response.status_code == 200
+    assert ws.attempted == expected_attempted
+    data = response.json()
+    assert data["ok"] is True
+    assert data["spec"]["name"] == "lookup_customer"
+
+
+def test_query_first_accessible_warehouse_raises_configured_id_message() -> None:
+    """Every warehouse failing (and the listing carrying only no-id entries)
+    raises RuntimeError naming the configured warehouse — the schema-context
+    caller's terminal failure, unchanged."""
+    ws = SimpleNamespace(warehouses=SimpleNamespace(list=lambda: [SimpleNamespace(id=None)]))
+
+    def _always_fail(_wh_id: str) -> Any:
+        raise RuntimeError("warehouse down")
+
+    with pytest.raises(RuntimeError, match=r"No accessible warehouse found \(configured: wh-cfg\)"):
+        _query_first_accessible_warehouse(ws, "wh-cfg", _always_fail)
 
 
 # ── PR-R3: un-hidden + typed orphan JSON reads ───────────────────────────────

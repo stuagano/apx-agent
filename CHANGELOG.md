@@ -115,6 +115,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Dev-UI warehouse fallback defined once for the tools schema and suggest
+  routes (#1718).** `_query_first_accessible_warehouse` in `_schema.py` now
+  carries the loop both routes duplicated — try the configured warehouse, then
+  every warehouse with an id from `warehouses.list()` in listing order, raising
+  `RuntimeError` naming the configured id when none succeed. Each route keeps
+  its own per-warehouse query and terminal-failure policy (`RuntimeError`
+  propagating into the schema-context degrade, `{}` in suggest), so try order
+  and end behavior are unchanged (bead apx-jlkw). No behavior or public API
+  change.
+
 - **Conversation-turn persistence defined once for ChatAgent and ResponsesAgent
   (#1713).** A shared `_save_conv_turn` in `_conversation.py` now carries the
   steps both `_persist_conv_turn` helpers duplicated — the store/id no-op guard,
