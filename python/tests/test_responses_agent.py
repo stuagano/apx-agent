@@ -23,6 +23,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -1010,6 +1011,88 @@ def test_conv_turn_tool_call_round_trip_preserves_tool_calls() -> None:
     assert tool_msgs, "No ToolMessage found after round-trip"
     assert tool_msgs[0].tool_call_id == "call-99"
     assert tool_msgs[0].content == "result-data"
+
+
+class _ExplodingAppendStore(InMemoryConversationStore):
+    """Store whose ``append`` raises, to exercise the best-effort failure path."""
+
+    def append(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("store down")
+
+
+def test_persist_conv_turn_store_failure_warns_and_turn_succeeds(caplog) -> None:
+    """A store failure must not raise: the response still goes out, and the
+    failure is logged as the shared warning."""
+    store = _ExplodingAppendStore()
+    with caplog.at_level(logging.WARNING):
+        _persist_conv_turn(
+            store,
+            "fail-1",
+            input_items=[{"type": "message", "role": "user", "content": "hi"}],
+            output_items=[],
+            model="any",
+            response_id="r-fail-1",
+        )
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "_persist_conv_turn(fail-1) failed — turn not saved: store down" in m
+        for m in messages
+    ), f"expected the persistence warning, got: {messages}"
+
+
+def test_persist_conv_turn_titles_only_new_conversation() -> None:
+    """``is_new=True`` synthesizes and saves the title from the first user
+    message; a later turn (``is_new=False``) leaves the title untouched."""
+    store = InMemoryConversationStore()
+    store.create_conversation(id="ttl-1")
+    user_msg = {"type": "message", "role": "user", "content": "What is Unity Catalog?"}
+    reply = {"type": "message", "role": "assistant", "content": "A governance layer."}
+
+    _persist_conv_turn(
+        store, "ttl-1", input_items=[user_msg], output_items=[reply],
+        model="any", response_id="r-ttl-1", is_new=True,
+    )
+    assert store.get_conversation("ttl-1") is not None
+    assert store.get_conversation("ttl-1").title == "What is Unity Catalog?"
+
+    turn2 = {"type": "message", "role": "user", "content": "Follow-up question?"}
+    _persist_conv_turn(
+        store, "ttl-1", input_items=[turn2], output_items=[],
+        model="any", response_id="r-ttl-2", is_new=False,
+    )
+    assert store.get_conversation("ttl-1").title == "What is Unity Catalog?", (
+        "a non-new turn must not retitle the conversation"
+    )
+
+
+def test_persist_conv_turn_no_title_without_first_user_message() -> None:
+    """A new conversation whose first turn carries no user message gets no title."""
+    store = InMemoryConversationStore()
+    store.create_conversation(id="ttl-3")
+    reply = {"type": "message", "role": "assistant", "content": "unsolicited"}
+
+    _persist_conv_turn(
+        store, "ttl-3", input_items=[], output_items=[reply],
+        model="any", response_id="r-ttl-3", is_new=True,
+    )
+    assert store.get_conversation("ttl-3") is not None
+    assert store.get_conversation("ttl-3").title is None
+
+
+def test_save_conv_turn_noop_guard_runs_before_conversion(caplog) -> None:
+    """The no-op guard lives in the shared helper and runs before item
+    conversion: with no store or no conversation id the converter is never
+    called and nothing is logged."""
+    from apx_agent._conversation import InMemoryConversationStore, _save_conv_turn
+
+    def _convert() -> list[Any]:
+        raise AssertionError("converter must not run on a no-op turn")
+
+    store = InMemoryConversationStore()
+    with caplog.at_level(logging.WARNING):
+        _save_conv_turn(None, "c1", _convert)
+        _save_conv_turn(store, None, _convert)
+    assert caplog.records == [], "a no-op turn must not log"
 
 
 def test_resolve_ws_keeps_user_client_absent_without_obo(monkeypatch):

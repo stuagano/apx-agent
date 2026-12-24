@@ -819,23 +819,31 @@ def apply_grant_plan(ws: Any, plan: GenieGrantPlan) -> list[GrantOutcome]:
     return outcomes
 
 
-def load_project_plan(cwd: Path, ws: Any) -> ProjectPlan:
-    """Agent, plan and config compiled the way doctor's declared-tools check builds them.
+def load_project_config(pyproject: str) -> Any:
+    """Reject legacy TOML declarations and load the agent config from ``pyproject``.
 
-    Used by ``resources genie-grants`` so the command sees the same Python
-    factory resources doctor checks.
+    The one config load doctor's declared-tools check and the Genie grant
+    commands share, so they cannot disagree about the same project.
+    """
+    from ._inspection import _load_agent_config  # noqa: PLC0415
+    from ._tool_config import reject_legacy_tool_config  # noqa: PLC0415
+
+    reject_legacy_tool_config(pyproject)
+    return _load_agent_config(pyproject_path=pyproject)
+
+
+def build_project_plan(cwd: Path, ws: Any, cfg: Any, pyproject: str) -> ProjectPlan:
+    """Resolve, finalize and compile the authorization plan inside ``cwd``.
+
+    Uses the same module detection, finalization and authorization walker as
+    the CLI, not a second parser or a tool registry scan.
     """
     from contextlib import chdir  # noqa: PLC0415
 
     from ._apps_authorization import compile_authorization_plan  # noqa: PLC0415
-    from ._inspection import _load_agent_config  # noqa: PLC0415
-    from ._tool_config import reject_legacy_tool_config  # noqa: PLC0415
     from ._wiring import finalize_agent, resolve_agent  # noqa: PLC0415
     from .cli import _detect_module_spec  # noqa: PLC0415
 
-    pyproject = str(cwd.resolve() / "pyproject.toml")
-    reject_legacy_tool_config(pyproject)
-    cfg = _load_agent_config(pyproject_path=pyproject)
     with chdir(cwd):
         agent = resolve_agent(_detect_module_spec(), cfg, ws=ws)
         finalize_agent(agent, cfg, pyproject_path=pyproject, ws=ws)
@@ -843,3 +851,14 @@ def load_project_plan(cwd: Path, ws: Any) -> ProjectPlan:
             agent, model=cfg.model if cfg else "", agent_identity=cfg.identity if cfg else None
         )
     return ProjectPlan(agent, plan, cfg)
+
+
+def load_project_plan(cwd: Path, ws: Any) -> ProjectPlan:
+    """Agent, plan and config compiled the way doctor's declared-tools check builds them.
+
+    Used by ``resources genie-grants`` so the command sees the same Python
+    factory resources doctor checks.
+    """
+    pyproject = str(cwd.resolve() / "pyproject.toml")
+    cfg = load_project_config(pyproject)
+    return build_project_plan(cwd, ws, cfg, pyproject)

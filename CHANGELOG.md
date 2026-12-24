@@ -120,6 +120,53 @@ All notable changes to apx-agent. Format loosely follows
   `_policy.py` now reuse the shared `_clock._now`; both keep their old private
   names importable. No behavior or public API change.
 
+- **Migrate loader by-ref lookup defined once for the Knowledge Assistant and
+  Supervisor Agent loaders (#1717).** A shared `_load_by_ref` in
+  `migrate/ka.py` now carries the sequence both `_load_ka` and
+  `_load_supervisor` duplicated — prefix the ref with the resource prefix
+  unless already prefixed, get by resource name, ignore `NotFound`, scan the
+  list for a matching `display_name` and re-fetch that match by its `.name`,
+  else raise `LookupError` — with the prefix, the accessor method names and
+  the object name for the error message passed in per loader. Both loaders keep
+  their names, signatures, lookup order and exact error messages
+  (bead apx-lpex). No behavior or public API change.
+- **Dev-UI warehouse fallback defined once for the tools schema and suggest
+  routes (#1718).** `_query_first_accessible_warehouse` in `_schema.py` now
+  carries the loop both routes duplicated — try the configured warehouse, then
+  every warehouse with an id from `warehouses.list()` in listing order, raising
+  `RuntimeError` naming the configured id when none succeed. Each route keeps
+  its own per-warehouse query and terminal-failure policy (`RuntimeError`
+  propagating into the schema-context degrade, `{}` in suggest), so try order
+  and end behavior are unchanged (bead apx-jlkw). No behavior or public API
+  change.
+
+- **Conversation-turn persistence defined once for ChatAgent and ResponsesAgent
+  (#1713).** A shared `_save_conv_turn` in `_conversation.py` now carries the
+  steps both `_persist_conv_turn` helpers duplicated — the store/id no-op guard,
+  the append, the new-conversation title synthesized from the first user
+  message, and the warning (turn not saved) on failure. The helpers hand over
+  their item conversion as a callable so it still runs only after the guard;
+  each agent keeps its own conversion and the names tests patch are unchanged
+  (bead apx-kkxr). No behavior or public API change.
+
+- **Lakebase pgvector schema setup defined once for the memory and example
+  stores (#1710).** `_run_schema_ddl` in `_memory_lakebase.py` now carries the
+  latch check, the optional `CREATE EXTENSION`, DDL execution and the failure
+  warning that `LakebaseMemoryStore._ensure_schema` and
+  `LakebaseExampleStore._ensure_schema` used to duplicate; each store keeps
+  its own table and index DDL, and `_created` latches only after the DDL
+  succeeds — the example store used to set it before running the DDL, so a
+  transient or permission failure was never retried (bead apx-pm09). No
+  public API change.
+
+- **Project-plan loading defined once for doctor and the Genie grant commands
+  (#1711).** `load_project_config` (legacy-TOML rejection plus the agent config
+  load) and `build_project_plan` (resolve, finalize and compile the
+  authorization plan) in `_genie_access.py` now carry the sequence that
+  `_doctor.check_declared_tools` and `_genie_access.load_project_plan` used to
+  duplicate; doctor keeps its gate ordering, error handling and FAIL/SKIP
+  mapping unchanged (bead apx-4oqo). No behavior or public API change.
+
 - **Agent Bricks extra now installs 0.14.x (#1707).** The `agentbricks` extra
   and every place that named the range — the durable-doctor fix hint, the
   readiness sweep, the langgraph migration skill, its example, the migrate

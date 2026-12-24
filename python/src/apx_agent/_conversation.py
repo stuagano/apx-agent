@@ -24,6 +24,7 @@ When omniagents is released as a public package, replace this module with a dire
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import time
@@ -37,6 +38,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # ── Constants ─────────────────────────────────────────────────────────────────
 
 T = TypeVar("T")
+
+logger = logging.getLogger(__name__)
 
 # Item types that are metadata/lifecycle events — not content the agent loop
 # should include in the LLM's message context.
@@ -497,6 +500,53 @@ def synthesize_conversation_title(
     if len(collapsed) <= limit:
         return collapsed
     return collapsed[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _save_conv_turn(
+    store: ConversationStore | None,
+    conv_id: str | None,
+    new_items: Callable[[], list[NewConversationItem]],
+    *,
+    is_new: bool = False,
+) -> None:
+    """Convert (lazily) and append a turn to the conversation store (shared).
+
+    Both ChatAgent's and ResponsesAgent's ``_persist_conv_turn`` call this with
+    a thunk that converts their own items, so every shared persistence step —
+    the no-op guard, the append, the new-conversation title and the failure
+    handling — is defined once. The thunk runs only after the guard, so a turn
+    with no store or conversation id does no conversion work. Best-effort: any
+    failure is logged as a warning and the turn still succeeds (degrades to
+    ephemeral).
+
+    :param store: The conversation store, or ``None`` for no-op.
+    :param conv_id: The conversation id to append to, or ``None`` for no-op.
+    :param new_items: Callable returning the turn's converted items, in order;
+        invoked only after the guard passes (conversion errors still raise).
+    :param is_new: ``True`` when the conversation was just created. When set,
+        a title is synthesized from the first user message and persisted via
+        ``update_conversation``.
+    """
+    if store is None or conv_id is None:
+        return
+    items = new_items()
+    try:
+        store.append(conv_id, items)
+        if is_new:
+            user_item = next(
+                (it for it in items
+                 if it.type == "message" and isinstance(it.data, MessageData)
+                 and it.data.role == "user"),
+                None,
+            )
+            if user_item is not None and isinstance(user_item.data, MessageData):
+                title = synthesize_conversation_title(user_item.data.content)
+                if title:
+                    store.update_conversation(conv_id, title=title)
+    except Exception as exc:
+        logger.warning(
+            "_persist_conv_turn(%s) failed — turn not saved: %s", conv_id, exc
+        )
 
 
 def compute_search_text(item_type: str, data: ItemData) -> str:

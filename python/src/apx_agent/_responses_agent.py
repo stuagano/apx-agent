@@ -80,8 +80,8 @@ from ._conversation import (
     FunctionCallOutputData,
     MessageData,
     NewConversationItem,
+    _save_conv_turn,
     drop_orphaned_tool_outputs,
-    synthesize_conversation_title,
 )
 from ._executor import content_to_text as _content_to_text
 from ._tool_args import _coerce_tool_args as _coerce_args
@@ -839,31 +839,16 @@ def _persist_conv_turn(
         a title is synthesized from the first user message and persisted via
         ``update_conversation``.
     """
-    if store is None or conv_id is None:
-        return
-    all_items = list(input_items) + list(output_items)
-    new_items = [
-        ci
-        for it in all_items
-        for ci in _resp_item_to_new_conv_items(it, model, response_id)
-    ]
-    try:
-        store.append(conv_id, new_items)
-        if is_new:
-            user_item = next(
-                (it for it in new_items
-                 if it.type == "message" and isinstance(it.data, MessageData)
-                 and it.data.role == "user"),
-                None,
-            )
-            if user_item is not None and isinstance(user_item.data, MessageData):
-                title = synthesize_conversation_title(user_item.data.content)
-                if title:
-                    store.update_conversation(conv_id, title=title)
-    except Exception as exc:
-        logger.warning(
-            "_persist_conv_turn(%s) failed — turn not saved: %s", conv_id, exc
-        )
+    _save_conv_turn(
+        store,
+        conv_id,
+        lambda: [
+            ci
+            for it in list(input_items) + list(output_items)
+            for ci in _resp_item_to_new_conv_items(it, model, response_id)
+        ],
+        is_new=is_new,
+    )
 
 
 # ---------------------------------------------------------------------------

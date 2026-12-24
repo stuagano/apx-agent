@@ -22,6 +22,7 @@ pytest.importorskip("langchain_core")
 pytest.importorskip("mlflow")
 
 import json  # noqa: E402
+import logging  # noqa: E402
 
 from langchain_core.language_models.fake_chat_models import (  # noqa: E402
     GenericFakeChatModel,
@@ -32,7 +33,7 @@ from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from mlflow.types.agent import ChatAgentMessage  # noqa: E402
 from mlflow.types.responses import ResponsesAgentRequest  # noqa: E402
 
-from apx_agent import LlmAgent, chat_agent_for  # noqa: E402
+from apx_agent import InMemoryConversationStore, LlmAgent, chat_agent_for  # noqa: E402
 from apx_agent import _compile  # noqa: E402
 from apx_agent._responses_agent import compile_to_responses_agent  # noqa: E402
 from apx_agent._policy import (  # noqa: E402
@@ -220,6 +221,71 @@ def test_predict_stream_resume_with_resent_input_does_not_double_persist(
     assert persisted_inputs[0], "pause turn must persist the user input"
     assert persisted_inputs[1] == [], (
         f"resume turn re-persisted the input (double-write): {persisted_inputs[1]}"
+    )
+
+
+class _ExplodingAppendStore(InMemoryConversationStore):
+    """Store whose ``append`` raises, to exercise the best-effort failure path."""
+
+    def append(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("store down")
+
+
+def test_chat_persist_conv_turn_store_failure_warns_and_turn_succeeds(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A store failure must not raise: the response still goes out, and the
+    failure is logged as the shared warning."""
+    chat = chat_agent_for(
+        _agent(), model="m", conversation_store=_ExplodingAppendStore()
+    )
+    with caplog.at_level(logging.WARNING):
+        chat._persist_conv_turn(
+            "c-fail",
+            input_messages=[ChatAgentMessage(role="user", content="hi", id="u1")],
+            new_messages=[ChatAgentMessage(role="assistant", content="hello", id="a1")],
+            model="m",
+            response_id="r-fail-1",
+        )
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "_persist_conv_turn(c-fail) failed — turn not saved: store down" in m
+        for m in messages
+    ), f"expected the persistence warning, got: {messages}"
+
+
+def test_chat_persist_conv_turn_titles_only_new_conversation() -> None:
+    """``is_new=True`` synthesizes and saves the title from the first user
+    message; a later turn (``is_new=False``) leaves the title untouched."""
+    store = InMemoryConversationStore()
+    store.create_conversation(id="c-ttl-1")
+    chat = chat_agent_for(_agent(), model="m", conversation_store=store)
+
+    chat._persist_conv_turn(
+        "c-ttl-1",
+        input_messages=[ChatAgentMessage(role="user", content="hello there", id="u1")],
+        new_messages=[ChatAgentMessage(role="assistant", content="hi", id="a1")],
+        model="m",
+        response_id="r-ttl-1",
+        is_new=True,
+    )
+    assert store.get_conversation("c-ttl-1") is not None
+    assert store.get_conversation("c-ttl-1").title == "hello there"
+
+    store2 = InMemoryConversationStore()
+    store2.create_conversation(id="c-ttl-2")
+    chat2 = chat_agent_for(_agent(), model="m", conversation_store=store2)
+    chat2._persist_conv_turn(
+        "c-ttl-2",
+        input_messages=[ChatAgentMessage(role="user", content="hello again", id="u2")],
+        new_messages=[],
+        model="m",
+        response_id="r-ttl-2",
+        is_new=False,
+    )
+    assert store2.get_conversation("c-ttl-2") is not None
+    assert store2.get_conversation("c-ttl-2").title is None, (
+        "a non-new turn must not retitle the conversation"
     )
 
 

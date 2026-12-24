@@ -64,8 +64,6 @@ if TYPE_CHECKING:
 
     from ._models import MemoryRetention
 
-logger = logging.getLogger(__name__)
-
 
 _SQLALCHEMY_MISSING = (
     "LakebaseMemoryStore requires SQLAlchemy. "
@@ -99,6 +97,39 @@ def _vector_literal(embedding: Sequence[float] | None) -> str | None:
     if embedding is None:
         return None
     return "[" + ",".join(repr(float(v)) for v in embedding) + "]"
+
+
+def _run_schema_ddl(store: Any, table_statements: list[str]) -> None:
+    """Run a store's lazy pgvector DDL once per instance.
+
+    Shared by :class:`LakebaseMemoryStore` and :class:`LakebaseExampleStore`:
+    skips when ``store._created`` is set or ``auto_create`` is off, prepends
+    the optional ``CREATE EXTENSION IF NOT EXISTS vector``, executes the
+    statements in one transaction, and latches ``store._created`` only after
+    the DDL succeeds — a transient or permission failure is logged as a
+    warning and retried on the next operation instead of permanently
+    no-opping schema creation.
+    """
+    if store._created or not store._auto_create:
+        return
+    statements: list[str] = []
+    if store._ensure_extension:
+        statements.append("CREATE EXTENSION IF NOT EXISTS vector")
+    statements.extend(table_statements)
+    sa = _require_sqlalchemy()
+    try:
+        with store.engine.begin() as conn:
+            for stmt in statements:
+                conn.execute(sa.text(stmt))
+        store._created = True
+    except Exception as e:
+        # Log under the store's own module logger so the record's name and
+        # text stay exactly as they were when each store had its own copy.
+        logging.getLogger(type(store).__module__).warning(
+            "%s: DDL on %s failed: %s — "
+            "subsequent reads/writes may fail until the table exists.",
+            type(store).__name__, store.table_name, e,
+        )
 
 
 def _row_to_memory(row: Mapping[str, Any]) -> Memory:
@@ -203,54 +234,30 @@ class LakebaseMemoryStore:
     # -- DDL ----------------------------------------------------------------
 
     def _ensure_schema(self) -> None:
-        """Run the table + index DDL exactly once per instance.
-
-        Latch ``_created`` only after the DDL succeeds, so a transient or
-        permission failure self-heals on the next op instead of permanently
-        no-opping schema creation (get/delete would silently return None/False
-        and add/list/recall would raise undefined-table).
-        """
-        if self._created or not self._auto_create:
-            return
-        sa = _require_sqlalchemy()
+        """Run the table + index DDL once per instance (see ``_run_schema_ddl``)."""
         table = self.table_name
-        statements: list[str] = []
-        if self._ensure_extension:
-            statements.append("CREATE EXTENSION IF NOT EXISTS vector")
-        statements.append(
-            f"CREATE TABLE IF NOT EXISTS {table} ("
-            f"  id TEXT PRIMARY KEY,"
-            f"  principal_id TEXT NOT NULL,"
-            f"  namespace TEXT NOT NULL DEFAULT 'default',"
-            f"  content TEXT NOT NULL,"
-            f"  tags TEXT[] NOT NULL DEFAULT '{{}}',"
-            f"  importance REAL NOT NULL DEFAULT 0.5,"
-            f"  embedding vector({self.embedding_dim}),"
-            f"  metadata JSONB NOT NULL DEFAULT '{{}}',"
-            f"  created_at DOUBLE PRECISION,"
-            f"  updated_at DOUBLE PRECISION"
-            f")"
+        _run_schema_ddl(
+            self,
+            [
+                f"CREATE TABLE IF NOT EXISTS {table} ("
+                f"  id TEXT PRIMARY KEY,"
+                f"  principal_id TEXT NOT NULL,"
+                f"  namespace TEXT NOT NULL DEFAULT 'default',"
+                f"  content TEXT NOT NULL,"
+                f"  tags TEXT[] NOT NULL DEFAULT '{{}}',"
+                f"  importance REAL NOT NULL DEFAULT 0.5,"
+                f"  embedding vector({self.embedding_dim}),"
+                f"  metadata JSONB NOT NULL DEFAULT '{{}}',"
+                f"  created_at DOUBLE PRECISION,"
+                f"  updated_at DOUBLE PRECISION"
+                f")",
+                f"CREATE INDEX IF NOT EXISTS {table}_principal_idx "
+                f"ON {table} (principal_id)",
+                f"CREATE INDEX IF NOT EXISTS {table}_embedding_idx "
+                f"ON {table} USING ivfflat (embedding vector_cosine_ops) "
+                f"WITH (lists = 100)",
+            ],
         )
-        statements.append(
-            f"CREATE INDEX IF NOT EXISTS {table}_principal_idx "
-            f"ON {table} (principal_id)"
-        )
-        statements.append(
-            f"CREATE INDEX IF NOT EXISTS {table}_embedding_idx "
-            f"ON {table} USING ivfflat (embedding vector_cosine_ops) "
-            f"WITH (lists = 100)"
-        )
-        try:
-            with self.engine.begin() as conn:
-                for stmt in statements:
-                    conn.execute(sa.text(stmt))
-            self._created = True
-        except Exception as e:
-            logger.warning(
-                "LakebaseMemoryStore: DDL on %s failed: %s — "
-                "subsequent reads/writes may fail until the table exists.",
-                table, e,
-            )
 
     # -- MemoryStore protocol ----------------------------------------------
 
