@@ -8,6 +8,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Added
 
+- **PolicyGate approval rules from Unity Catalog tags (#1434).** `UCTagPolicy`
+  reads the documented `apx_risk` / `apx_approval` tag convention off the UC
+  object a tool is bound to and asks for approval when the tags require it —
+  fail-closed: unreadable or unrecognized tags ask, never silently allow.
+  `uc_tag_reader(ws)` reads tag assignments through a workspace client and
+  `tool_uc_names(tools)` maps bound tools to their UC objects; ASK/DENY
+  verdicts stamp `apx.policy.rule` and `apx.policy.uc_tags` on audit outputs
+  alongside the existing policy attributes. There is no supported mapping
+  from UC tags to Unity Gateway policies today — the gap is documented in
+  `docs/safety/policies.md` and the local rule is the enforcement point.
+
 - **Migration guide and coding-agent skill (#1521).** The documented path for
   moving a Supervisor Agent or Knowledge Assistant to an apx-agent project:
   `docs/get-started/migrate-agent-bricks.md` covers preflight, export, plan

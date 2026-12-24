@@ -131,8 +131,10 @@ from .catalog import (
     catalog_tool,
     lineage_tool,
     schema_tool,
+    tool_uc_names,
     uc_function_tool,
     uc_function_toolkit,
+    uc_tag_reader,
     uc_tool,
 )
 from .uc_comment import uc_comment_tool
@@ -336,6 +338,7 @@ from ._policy import (
     PolicyGate,
     PolicyResult,
     PromptPolicy,
+    UCTagPolicy,
     evaluate_policies,
 )
 from ._service_policies import (
@@ -613,6 +616,8 @@ __all__ = [
     "schema_tool",
     "uc_function_tool",
     "uc_function_toolkit",
+    "uc_tag_reader",
+    "tool_uc_names",
     "uc_tool",
     "uc_comment_tool",
     "vector_search_tool",
@@ -778,6 +783,7 @@ __all__ = [
     "PolicyGate",
     "PolicyResult",
     "PromptPolicy",
+    "UCTagPolicy",
     "evaluate_policies",
     "AbacSelector",
     "BuiltinServicePolicy",

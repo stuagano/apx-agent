@@ -67,7 +67,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ._clock import _now as _utc_now_iso
 
@@ -103,11 +103,17 @@ class PolicyResult:
     :param set_labels: Labels to attach to the session as a side effect,
         e.g. ``{"risk": "high", "topic": "finance"}``. Merged across
         composed policies (later policies win on key conflicts).
+    :param attrs: Extra audit attributes to stamp alongside the verdict
+        on the active trace span (and to carry on the gate's
+        :class:`PolicyDecision` record) when the action is ASK or DENY,
+        e.g. ``{"policy_rule": "uc_tag:apx_approval=required"}``. Keys
+        must be valid :meth:`._audit.set_audit_attrs` short names.
     """
 
     action: PolicyAction
     reason: str | None = None
     set_labels: dict[str, str] = field(default_factory=dict)
+    attrs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -206,6 +212,8 @@ class PolicyDecision:
     :param reason: The policy's reason, when it gave one.
     :param set_labels: Label changes this result requested (as returned by
         the policy, before the schema's monotonic merge).
+    :param attrs: The result's audit attributes (see
+        :class:`PolicyResult`), recorded verbatim.
     :param decided_at: ISO-8601 UTC timestamp of the evaluation.
     """
 
@@ -214,6 +222,7 @@ class PolicyDecision:
     action: PolicyAction
     reason: str | None = None
     set_labels: dict[str, str] = field(default_factory=dict)
+    attrs: dict[str, str] = field(default_factory=dict)
     decided_at: str = field(default_factory=_utc_now_iso)
 
 
@@ -394,6 +403,162 @@ class PromptPolicy:
         )
 
 
+# ---------------------------------------------------------------------------
+# Tag-driven rules from Unity Catalog (#1434)
+# ---------------------------------------------------------------------------
+
+
+# The tag convention: owners mark the UC object a tool is bound to (the
+# ``catalog.schema.function``) with lowercase ``apx_``-prefixed tags, so the
+# approval requirement is governed with the tool in Unity Catalog instead of
+# being copied into each agent's configuration. PolicyGate reads them and
+# applies the matching ASK rule locally.
+UC_RISK_TAG = "apx_risk"  # low | medium | high — escalating
+UC_APPROVAL_TAG = "apx_approval"  # "required" — every call needs approval
+UC_RISK_ORDER: tuple[str, ...] = ("low", "medium", "high")
+UC_APPROVAL_REQUIRED = "required"
+
+
+class UCTagPolicy:
+    """A policy that applies ASK rules read from Unity Catalog object tags.
+
+    Owners tag the UC object a tool is bound to with the ``apx_risk`` /
+    ``apx_approval`` convention; this policy reads the tags through
+    *tag_reader* and asks for approval when the object requires it. The
+    rule lives with the tool in Unity Catalog, not in each agent's config.
+
+    :param tag_reader: ``Callable[[str], Mapping[str, str] | None]`` —
+        given a three-part UC name, returns its tags as
+        ``{tag_key: tag_value}``, or ``None`` when the tags cannot be
+        read. :func:`apx_agent.uc_tag_reader` builds one from a
+        workspace client.
+    :param tool_uc_names: Tool name → UC object name for the tools this
+        policy governs, e.g. ``{"send_email": "main.tools.send_email"}``.
+        :func:`apx_agent.tool_uc_names` builds the mapping from an
+        agent's bound tools. Tools absent from the mapping are not
+        tag-governed — the policy abstains and other policies decide.
+    :param ask_at: The ``apx_risk`` level that triggers ASK — a tool
+        tagged at or above it requires approval. One of
+        ``"low"`` / ``"medium"`` / ``"high"`` (default ``"high"``).
+    :param name: Display name for logs, decisions and reasons.
+
+    Fail-closed: when the tags cannot be read, or carry a value outside
+    the convention, the policy returns ASK — the call requires a human
+    decision, never a silent allow. A readable object with no governing
+    tag abstains.
+    """
+
+    def __init__(
+        self,
+        tag_reader: Callable[[str], Mapping[str, str] | None],
+        *,
+        tool_uc_names: Mapping[str, str] | None = None,
+        ask_at: str = "high",
+        name: str = "uc_tag_policy",
+    ) -> None:
+        if ask_at not in UC_RISK_ORDER:
+            raise ValueError(
+                f"UCTagPolicy(ask_at=...) must be one of {UC_RISK_ORDER}; got {ask_at!r}"
+            )
+        self._tag_reader = tag_reader
+        self._tool_uc_names = dict(tool_uc_names) if tool_uc_names else {}
+        self._ask_at = ask_at
+        self.name = name
+
+    def evaluate(self, event: PolicyEvent) -> PolicyResult | None:
+        """Apply the bound object's tag rules to a ``tool_call`` event.
+
+        :param event: The action under evaluation.
+        :returns: ASK when the object's tags require approval or cannot
+            be read (fail-closed); ``None`` to abstain otherwise.
+        """
+        if event.phase != "tool_call" or not event.tool_name:
+            return None
+        uc_name = self._tool_uc_names.get(event.tool_name)
+        if uc_name is None:
+            return None  # not tag-governed — other policies decide
+        tags = self._tag_reader(uc_name)
+        if tags is None:
+            return self._ask(
+                rule="uc_tag:unreadable",
+                reason=(
+                    f"Unity Catalog tags for {uc_name!r} could not be read; "
+                    "approval required (fail closed)."
+                ),
+                tags=None,
+            )
+        # Normalize case so an "APX_RISK" key slip or "High" value cannot
+        # silently disarm the rule; both sides compare lowercased.
+        normalized = {
+            str(key).strip().lower(): str(value).strip().lower()
+            for key, value in tags.items()
+        }
+        recorded = {
+            key: normalized[key]
+            for key in (UC_RISK_TAG, UC_APPROVAL_TAG)
+            if key in normalized
+        }
+        risk = normalized.get(UC_RISK_TAG)
+        approval = normalized.get(UC_APPROVAL_TAG)
+        if approval is not None and approval != UC_APPROVAL_REQUIRED:
+            # Any value other than "required" is outside the convention —
+            # a typo must not silently disarm the approval requirement.
+            return self._ask(
+                rule=f"uc_tag:{UC_APPROVAL_TAG}=unrecognized",
+                reason=(
+                    f"{uc_name!r} carries an unrecognized {UC_APPROVAL_TAG}="
+                    f"{approval!r} tag; approval required (fail closed)."
+                ),
+                tags=recorded,
+            )
+        if approval == UC_APPROVAL_REQUIRED:
+            return self._ask(
+                rule=f"uc_tag:{UC_APPROVAL_TAG}={UC_APPROVAL_REQUIRED}",
+                reason=(
+                    f"{uc_name!r} is tagged {UC_APPROVAL_TAG}="
+                    f"{UC_APPROVAL_REQUIRED} in Unity Catalog; approval required."
+                ),
+                tags=recorded,
+            )
+        if risk is not None and risk not in UC_RISK_ORDER:
+            return self._ask(
+                rule=f"uc_tag:{UC_RISK_TAG}=unrecognized",
+                reason=(
+                    f"{uc_name!r} carries an unrecognized {UC_RISK_TAG}="
+                    f"{risk!r} tag; approval required (fail closed)."
+                ),
+                tags=recorded,
+            )
+        if risk is not None and UC_RISK_ORDER.index(risk) >= UC_RISK_ORDER.index(
+            self._ask_at
+        ):
+            return self._ask(
+                rule=f"uc_tag:{UC_RISK_TAG}>={self._ask_at}",
+                reason=(
+                    f"{uc_name!r} is tagged {UC_RISK_TAG}={risk} in Unity "
+                    f"Catalog (asks at {self._ask_at}); approval required."
+                ),
+                tags=recorded,
+            )
+        return None  # readable, no governing tag — other policies decide
+
+    def _ask(
+        self, *, rule: str, reason: str, tags: dict[str, str] | None,
+    ) -> PolicyResult:
+        """Build the ASK result with its audit attributes.
+
+        ``policy_rule`` names the tag condition that fired;
+        ``policy_uc_tags`` carries the convention tags that were read
+        (owner-declared object metadata, never tool arguments).
+        """
+        attrs = {"policy_rule": rule}
+        if tags:
+            attrs["policy_uc_tags"] = ",".join(
+                f"{key}={value}" for key, value in sorted(tags.items())
+            )
+        return PolicyResult(action=PolicyAction.ASK, reason=reason, attrs=attrs)
+
+
 def evaluate_policies(
     policies: Iterable[Any],
     event: PolicyEvent,
@@ -403,8 +568,9 @@ def evaluate_policies(
     """Evaluate *policies* against *event* with max-action composition.
 
     DENY beats ASK beats ALLOW. Abstentions (``None``) are skipped.
-    Reasons from non-ALLOW results are joined; ``set_labels`` dicts are
-    merged across all results (later policies win on key conflicts).
+    Reasons from non-ALLOW results are joined; ``set_labels`` and
+    ``attrs`` dicts are merged across all results (later policies win on
+    key conflicts).
 
     :param policies: Policy objects exposing
         ``evaluate(event) -> PolicyResult | None`` —
@@ -421,6 +587,7 @@ def evaluate_policies(
     final_action = PolicyAction.ALLOW
     reasons: list[str] = []
     labels: dict[str, str] = {}
+    attrs: dict[str, str] = {}
     for policy in policies:
         result = policy.evaluate(event)
         if result is None:
@@ -428,6 +595,7 @@ def evaluate_policies(
         if record is not None:
             record(policy, result)
         labels.update(result.set_labels)
+        attrs.update(result.attrs)
         if result.action > final_action:
             final_action = result.action
         if result.action != PolicyAction.ALLOW and result.reason:
@@ -436,6 +604,7 @@ def evaluate_policies(
         action=final_action,
         reason="; ".join(reasons) if reasons else None,
         set_labels=labels,
+        attrs=attrs,
     )
 
 
@@ -811,6 +980,7 @@ class PolicyGate:
                     action=result.action,
                     reason=result.reason,
                     set_labels=dict(result.set_labels),
+                    attrs=dict(result.attrs),
                 )
             )
         self._merge_labels(result.set_labels)
@@ -865,6 +1035,7 @@ class PolicyGate:
                 policy_phase=phase,
                 policy_action=result.action.name.lower(),
                 policy_reason=result.reason,
+                **result.attrs,
             )
         return result
 

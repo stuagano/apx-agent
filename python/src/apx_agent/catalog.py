@@ -8,7 +8,7 @@ _inspection.py sees the real Annotated[...] type, not a string.
 import logging
 import math
 import re
-from typing import Any, Literal
+from typing import Any, Callable, Iterable, Literal
 
 from databricks.sdk.errors.base import DatabricksError
 
@@ -465,6 +465,81 @@ def uc_tool(
         uc_function_tool(object_name, auth=auth, name=name, description=description, ws=ws),
         binding,
     )
+
+
+def tool_uc_names(tools: Iterable[Any]) -> dict[str, str]:
+    """Map each bound tool to the UC object it calls, for tag rules (#1434).
+
+    Collects the three-part UC name each tool declares: the
+    ``ServiceBinding(kind="function")`` that :func:`uc_tool` attaches and
+    the ``ResourceSpec("uc_function", ...)`` that ``@tool(uc=...)`` /
+    :func:`uc_function_tool` attach. Pass the result to
+    ``UCTagPolicy(tool_uc_names=...)`` so approval rules come from the
+    objects' Unity Catalog tags instead of per-agent configuration. When
+    a tool declares both, the resource (the executed object) wins.
+
+    Args:
+        tools: The agent's tool callables.
+
+    Returns:
+        ``{tool_name: uc_object_name}`` for every tool that declares a UC
+        function. Tools without one are omitted — they are not
+        tag-governed.
+    """
+    from ._resources import get_resources
+
+    names: dict[str, str] = {}
+    for tool_fn in tools:
+        uc_name = None
+        for binding in getattr(tool_fn, "_apx_service_bindings", None) or []:
+            if getattr(binding, "kind", None) == "function":
+                uc_name = binding.service
+        for spec in get_resources(tool_fn):
+            if spec.kind == "uc_function":
+                uc_name = spec.identifier
+        tool_name = getattr(tool_fn, "__name__", None)
+        if uc_name is not None and tool_name:
+            names[str(tool_name)] = uc_name
+    return names
+
+
+def uc_tag_reader(
+    ws: Any, *, entity_type: str = "function",
+) -> Callable[[str], dict[str, str] | None]:
+    """Build a ``UCTagPolicy`` tag reader from a workspace client (#1434).
+
+    The returned callable fetches the tag assignments on a three-part UC
+    object name and returns them as ``{tag_key: tag_value}``. Any lookup
+    failure returns ``None`` — ``UCTagPolicy`` treats that as fail-closed
+    (the call requires approval) rather than silently allowing it.
+
+    Args:
+        ws: A workspace client (or any object exposing
+            ``entity_tag_assignments.list``).
+        entity_type: The UC entity type the tags are read from. Defaults
+            to ``"function"`` — the object a bound tool executes. If a
+            workspace rejects tag assignments on functions, operators
+            can tag the enclosing object and read from that type
+            instead; the failure mode is fail-closed either way.
+
+    Returns:
+        A ``tag_reader`` callable for ``UCTagPolicy``.
+    """
+
+    def read(uc_name: str) -> dict[str, str] | None:
+        try:
+            return {
+                assignment.tag_key: assignment.tag_value
+                for assignment in ws.entity_tag_assignments.list(entity_type, uc_name)
+            }
+        except Exception as exc:  # any failure must fail closed, not raise
+            logger.warning(
+                "Could not read UC tags for %s (%s) — UCTagPolicy will fail closed.",
+                uc_name, exc,
+            )
+            return None
+
+    return read
 
 
 def uc_function_toolkit(
