@@ -337,7 +337,7 @@ async def test_text_api_does_not_replay_a_malformed_sdk_data_reply(monkeypatch):
     monkeypatch.setattr(remote, "_init_quietly", AsyncMock())
     monkeypatch.setattr(remote, "_post_via_sdk", AsyncMock(return_value=response))
     http = AsyncMock()
-    monkeypatch.setattr(remote, "_call_via_http", http)
+    monkeypatch.setattr(remote, "_post_via_http", http)
     with pytest.raises(ValueError, match="Invalid apx_data_parts"):
         await remote._run_with_incoming_headers([], {})
     http.assert_not_awaited()
