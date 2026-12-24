@@ -115,6 +115,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Conversation-turn persistence defined once for ChatAgent and ResponsesAgent
+  (#1713).** A shared `_save_conv_turn` in `_conversation.py` now carries the
+  steps both `_persist_conv_turn` helpers duplicated — the store/id guard, the
+  append, the new-conversation title synthesized from the first user message,
+  and the warning (turn not saved) on failure; each agent keeps its own item
+  conversion and the names tests patch are unchanged (bead apx-kkxr). No
+  behavior or public API change.
+
 - **Project-plan loading defined once for doctor and the Genie grant commands
   (#1711).** `load_project_config` (legacy-TOML rejection plus the agent config
   load) and `build_project_plan` (resolve, finalize and compile the
