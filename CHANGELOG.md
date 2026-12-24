@@ -126,6 +126,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **UC Delta agent-registry table setup and ownership gate defined once for
+  the three registry writers (#1731).** A shared `_prepare_registry_write` in
+  `_publish.py` now carries the preamble `publish_to_registry`,
+  `register_sandbox_preview` and `promote_agent_to_prod` each repeated before
+  their MERGE — table-name validation, the workspace host and calling
+  principal, the 3-part `CREATE SCHEMA IF NOT EXISTS`, `_REGISTRY_DDL` +
+  `migrate_registry_schema`, and the `_assert_registry_owner` gate (#464).
+  The per-writer differences stay explicit at each call site: the registry vs
+  sandbox agent-id key, `publish_to_registry`'s endpoint-type validation
+  before any SQL, its warn-and-reraise around the DDL/migration
+  (`warn_ddl_errors=`), its default-tag application, and its post-setup
+  `now` resolution (bead apx-miiw). No behavior or public API change.
+
 - **Lakebase pgvector `add_batch` and filtered `list` defined once for the
   memory and example stores (#1721).** `_add_batch_rows`, `_query_list_rows`
   and `_tags_overlap_clause` in `_memory_lakebase.py` now carry the pipelines
