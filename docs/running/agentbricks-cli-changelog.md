@@ -12,14 +12,14 @@ Dates are the PyPI `upload_time` (UTC). The GitHub `published_at` is named when
 a release exists. Every release requires Python `>=3.10`.
 
 The apx extra in `python/pyproject.toml` is
-`databricks-agentbricks[langgraph]>=0.9.0,<0.14`. That range installs 0.9.x,
-0.10.x, 0.11.x, 0.12.x, and 0.13.x. It does not install 0.14.0, and this page
-does not change the pin.
+`databricks-agentbricks[langgraph]>=0.9.0,<0.15`. That range installs 0.9.x,
+0.10.x, 0.11.x, 0.12.x, 0.13.x, and 0.14.x. It does not install 0.15.0, and
+this page does not change the pin.
 
-PyPI versions, checked 2026-12-14 with `pip index versions databricks-agentbricks`
+PyPI versions, checked 2026-12-22 with `pip index versions databricks-agentbricks`
 and the [PyPI JSON](https://pypi.org/pypi/databricks-agentbricks/json): 0.2.0,
 0.3.0, 0.4.0, 0.5.0, 0.5.1, 0.6.0, 0.7.0, 0.7.1, 0.8.0, 0.9.0, 0.10.0, 0.11.0,
-0.12.0, 0.13.0. There is no 0.1.0.
+0.12.0, 0.13.0, 0.14.0. There is no 0.1.0.
 
 ## How to add the next version
 
@@ -57,6 +57,66 @@ and the [PyPI JSON](https://pypi.org/pypi/databricks-agentbricks/json): 0.2.0,
 ```
 
 Use `None.` when a heading has nothing to report.
+
+## 0.14.0
+
+**Released:** 2026-12-18 (PyPI `2026-12-18T21:42:29Z`).
+
+**Release notes:** [databricks-agentbricks v0.14.0](https://github.com/databricks/databricks-ai-bridge/releases/tag/databricks-agentbricks-v0.14.0) (published `2026-12-18T22:02:54Z`).
+
+**Compared with:** 0.13.0.
+
+### Commands and flags
+
+None. No CLI file changed.
+
+### Behavior
+
+- *(diff, notes)* `databricks_agentkit/langgraph/session_store.py` imports
+  `WRITES_IDX_MAP` from `langgraph.checkpoint.base` and keys pending writes
+  per checkpoint by `(write["task_id"], WRITES_IDX_MAP.get(write["channel"], idx))`
+  instead of extending a flat list. A resent write keeps its first copy when
+  the index is `>= 0`; a special channel's latest write replaces the earlier
+  one. LangGraph nodes with several interrupts resume in
+  `DatabricksSessionStoreSaver`
+  ([databricks/databricks-ai-bridge#958](https://github.com/databricks/databricks-ai-bridge/pull/958)).
+- *(diff, notes)* `databricks_agentkit/memory_store.py` `MemoryStore.put()`
+  on `ALREADY_EXISTS` parses `(existing entry id: ...)` from the error and
+  prefers that `memory.id` in `_find_memory()`, so `put(session_id=...)` can
+  update a memory the service returns without a session
+  ([databricks/databricks-ai-bridge#964](https://github.com/databricks/databricks-ai-bridge/pull/964)).
+- *(diff, notes)* `databricks_agentbricks/clients/mlflow_trace_client.py`
+  `search_traces` passes `include_spans=False`, so `agentbricks tracing list`
+  still lists traces whose span data cannot be downloaded
+  ([databricks/databricks-ai-bridge#963](https://github.com/databricks/databricks-ai-bridge/pull/963)).
+- *(notes)* [databricks/databricks-ai-bridge#971](https://github.com/databricks/databricks-ai-bridge/pull/971)
+  makes the telemetry transport-failure test assert it is silent. The sdist
+  omits tests, so this is not in the unpacked package.
+
+### Removals and renames
+
+None.
+
+### Dependencies
+
+None. `Requires-Dist` is unchanged. The four templates (`agent-langgraph`,
+`agent-openai`, `custom-agent-langgraph`, `custom-agent-openai`) bump their
+`databricks-agentbricks` floor from `>=0.13.0` to `>=0.14.0` *(diff)*.
+
+### What this means for apx-agent
+
+The extra `databricks-agentbricks[langgraph]>=0.9.0,<0.15` installs 0.14.0
+([#1707](https://github.com/stuagano/apx-agent/issues/1707)); the lock
+resolves 0.14.0. apx instantiates `DatabricksSessionStoreSaver` in
+`python/src/apx_agent/_durable_agent.py` and does not regroup pending writes
+itself, so the multi-interrupt resume fix lands with the pin and needs no
+change or extra test in `_durable_agent.py`. apx's `ManagedMemoryStore` uses
+`add()` with unique paths and `entry.update()`, not `put(session_id=...)`, so
+the `ALREADY_EXISTS` handling does not change writes through
+`ManagedMemoryStore`. apx does not shell out to `agentbricks tracing list`.
+This release does not unblock sandbox
+downscope (#1146), UC Agent Services (#575), or managed-store provisioning
+(#855, #864). See [Still absent](#still-absent).
 
 ## 0.13.0
 
@@ -99,9 +159,10 @@ None.
 
 ### What this means for apx-agent
 
-The extra `databricks-agentbricks[langgraph]>=0.9.0,<0.14` installs 0.13.0
+0.13.0 is inside the extra. When it landed, the extra was
+`databricks-agentbricks[langgraph]>=0.9.0,<0.14`
 ([#1401](https://github.com/stuagano/apx-agent/issues/1401)); the lock
-resolves 0.13.0 and psycopg `>=3.3.6`, and apx's own `psycopg[binary]` floor
+resolved 0.13.0 and psycopg `>=3.3.6`, and apx's own `psycopg[binary]` floor
 is `>=3.3.6` to match. apx does not use
 the OpenAI session adapter
 ([managed-state-contract-map.md](../design/managed-state-contract-map.md)

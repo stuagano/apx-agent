@@ -120,6 +120,17 @@ All notable changes to apx-agent. Format loosely follows
   `_policy.py` now reuse the shared `_clock._now`; both keep their old private
   names importable. No behavior or public API change.
 
+- **Agent Bricks extra now installs 0.14.x (#1707).** The `agentbricks` extra
+  and every place that named the range — the durable-doctor fix hint, the
+  readiness sweep, the langgraph migration skill, its example, the migrate
+  check pin hint, and the matching test fixtures — moved to
+  `>=0.9.0,<0.15`, and the lock resolves 0.14.0. 0.14.0 changes no CLI,
+  agent.toml, or Requires-Dist; it keys LangGraph pending writes in
+  `DatabricksSessionStoreSaver` by `(task_id, WRITES_IDX_MAP.get(channel, idx))`
+  so a node with several interrupts resumes, which apx picks up by
+  instantiating that saver. `_durable_agent.py` needs no change.
+  `docs/running/agentbricks-cli-changelog.md` has the full 0.14.0 entry.
+
 - **Gates verified for the shared trace-search-result normalization (#1564).**
   On current main, `uv run pyright src/apx_agent/` (0 errors), the full
   pytest suite and `pre-commit run --all-files` all pass for the
