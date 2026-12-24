@@ -59,8 +59,8 @@ from ._conversation import (
     FunctionCallOutputData,
     MessageData,
     NewConversationItem,
+    _save_conv_turn,
     drop_orphaned_tool_outputs,
-    synthesize_conversation_title,
 )
 from ._mlflow_tracing import safe_span, set_span_outputs
 from ._model_override import _resolve_model
@@ -922,26 +922,9 @@ def chat_agent_for(
                 for msg in all_msgs
                 for item in _chat_msg_to_new_items(msg, model, response_id)
             ]
-            try:
-                self._conversation_store.append(conv_id, new_items)
-                if is_new:
-                    user_item = next(
-                        (it for it in new_items
-                         if it.type == "message" and isinstance(it.data, MessageData)
-                         and it.data.role == "user"),
-                        None,
-                    )
-                    if user_item is not None:
-                        assert isinstance(user_item.data, MessageData)
-                        title = synthesize_conversation_title(user_item.data.content)
-                        if title:
-                            self._conversation_store.update_conversation(
-                                conv_id, title=title
-                            )
-            except Exception as exc:
-                logger.warning(
-                    "_persist_conv_turn(%s) failed — turn not saved: %s", conv_id, exc
-                )
+            _save_conv_turn(
+                self._conversation_store, conv_id, new_items, is_new=is_new
+            )
 
         def predict(
             self,
