@@ -50,6 +50,7 @@ from ._memory_lakebase import (
     _epoch_to_iso,
     _iso_to_epoch,
     _require_sqlalchemy,
+    _run_schema_ddl,
     _vector_literal,
 )
 
@@ -146,49 +147,31 @@ class LakebaseExampleStore:
     # -- DDL ----------------------------------------------------------------
 
     def _ensure_schema(self) -> None:
-        """Run the table + index DDL exactly once per instance."""
-        if self._created or not self._auto_create:
-            return
-        self._created = True
-        sa = _require_sqlalchemy()
+        """Run the table + index DDL once per instance (see ``_run_schema_ddl``)."""
         table = self.table_name
-        statements: list[str] = []
-        if self._ensure_extension:
-            statements.append("CREATE EXTENSION IF NOT EXISTS vector")
-        statements.append(
-            f"CREATE TABLE IF NOT EXISTS {table} ("
-            f"  id TEXT PRIMARY KEY,"
-            f"  agent_id TEXT NOT NULL,"
-            f"  intent TEXT NOT NULL DEFAULT 'default',"
-            f"  input TEXT NOT NULL,"
-            f"  output TEXT NOT NULL,"
-            f"  score REAL,"
-            f"  tags TEXT[] NOT NULL DEFAULT '{{}}',"
-            f"  embedding vector({self.embedding_dim}),"
-            f"  metadata JSONB NOT NULL DEFAULT '{{}}',"
-            f"  created_at DOUBLE PRECISION,"
-            f"  updated_at DOUBLE PRECISION"
-            f")"
+        _run_schema_ddl(
+            self,
+            [
+                f"CREATE TABLE IF NOT EXISTS {table} ("
+                f"  id TEXT PRIMARY KEY,"
+                f"  agent_id TEXT NOT NULL,"
+                f"  intent TEXT NOT NULL DEFAULT 'default',"
+                f"  input TEXT NOT NULL,"
+                f"  output TEXT NOT NULL,"
+                f"  score REAL,"
+                f"  tags TEXT[] NOT NULL DEFAULT '{{}}',"
+                f"  embedding vector({self.embedding_dim}),"
+                f"  metadata JSONB NOT NULL DEFAULT '{{}}',"
+                f"  created_at DOUBLE PRECISION,"
+                f"  updated_at DOUBLE PRECISION"
+                f")",
+                f"CREATE INDEX IF NOT EXISTS {table}_agent_idx "
+                f"ON {table} (agent_id)",
+                f"CREATE INDEX IF NOT EXISTS {table}_embedding_idx "
+                f"ON {table} USING ivfflat (embedding vector_cosine_ops) "
+                f"WITH (lists = 100)",
+            ],
         )
-        statements.append(
-            f"CREATE INDEX IF NOT EXISTS {table}_agent_idx "
-            f"ON {table} (agent_id)"
-        )
-        statements.append(
-            f"CREATE INDEX IF NOT EXISTS {table}_embedding_idx "
-            f"ON {table} USING ivfflat (embedding vector_cosine_ops) "
-            f"WITH (lists = 100)"
-        )
-        try:
-            with self.engine.begin() as conn:
-                for stmt in statements:
-                    conn.execute(sa.text(stmt))
-        except Exception as e:
-            logger.warning(
-                "LakebaseExampleStore: DDL on %s failed: %s — "
-                "subsequent reads/writes may fail until the table exists.",
-                table, e,
-            )
 
     # -- ExampleStore protocol ---------------------------------------------
 

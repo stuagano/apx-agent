@@ -8,6 +8,7 @@ shape, bind values, vector serialization, and ordering of operations.
 Covers:
   * Constructor validation (embedding_fn / embedding_dim required).
   * Auto-create DDL emits the right statements once.
+  * A failed DDL is retried on the next operation (latch set on success only).
   * Add / add_batch round-trip params correctly and embed content.
   * Update fetches the existing row, applies the patch, re-embeds on
     content change.
@@ -20,6 +21,7 @@ Covers:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
@@ -106,6 +108,20 @@ class RecordingEngine:
 
     def connect(self) -> _FakeConn:
         return _FakeConn(self)
+
+
+class _FailFirstDDLEngine(RecordingEngine):
+    """Fails the first CREATE statement; later statements and retries succeed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._fail_next_create = True
+
+    def next_result(self, sql: str) -> "_FakeResult":
+        if self._fail_next_create and "CREATE" in sql:
+            self._fail_next_create = False
+            raise RuntimeError("transient DDL failure")
+        return super().next_result(sql)
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +217,28 @@ def test_ensure_schema_runs_only_once() -> None:
     store.add({"principal_id": "u", "content": "y"})
     later_ddl = sum(1 for c in engine.calls if "CREATE" in c[0])
     assert initial_ddl == later_ddl  # No new CREATE statements emitted
+
+
+def test_ensure_schema_retries_after_failed_ddl(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    engine = _FailFirstDDLEngine()
+    store = _store(engine)
+    with caplog.at_level(logging.WARNING):
+        store.add({"principal_id": "u", "content": "x1"})
+    # DDL failed once: warning logged, and the latch must NOT be set.
+    assert store._created is False
+    assert "DDL on apx_memories failed" in caplog.text
+    assert not any("CREATE TABLE" in c[0] for c in engine.calls)
+
+    # The next operation retries the DDL and succeeds.
+    store.add({"principal_id": "u", "content": "x2"})
+    assert store._created is True
+    assert sum(1 for c in engine.calls if "CREATE TABLE" in c[0]) == 1
+
+    # Successful DDL still runs only once per instance.
+    store.add({"principal_id": "u", "content": "x3"})
+    assert sum(1 for c in engine.calls if "CREATE TABLE" in c[0]) == 1
 
 
 def test_ensure_extension_false_skips_extension_ddl() -> None:

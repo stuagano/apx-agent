@@ -115,6 +115,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Lakebase pgvector schema setup defined once for the memory and example
+  stores (#1710).** `_run_schema_ddl` in `_memory_lakebase.py` now carries the
+  latch check, the optional `CREATE EXTENSION`, DDL execution and the failure
+  warning that `LakebaseMemoryStore._ensure_schema` and
+  `LakebaseExampleStore._ensure_schema` used to duplicate; each store keeps
+  its own table and index DDL, and `_created` latches only after the DDL
+  succeeds — the example store used to set it before running the DDL, so a
+  transient or permission failure was never retried (bead apx-pm09). No
+  public API change.
+
 - **Project-plan loading defined once for doctor and the Genie grant commands
   (#1711).** `load_project_config` (legacy-TOML rejection plus the agent config
   load) and `build_project_plan` (resolve, finalize and compile the
