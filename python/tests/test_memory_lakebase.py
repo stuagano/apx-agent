@@ -587,6 +587,15 @@ def test_recall_applies_namespace_and_tag_filters() -> None:
     assert "importance >= :min_importance" in sql
     assert params["namespace"] == "profile"
     assert params["tags"] == ["a"]
+    assert params["min_importance"] == 0.5
+
+
+def test_recall_propagates_infra_error_not_empty() -> None:
+    # H21: [] must mean "no memories", never "the query failed".
+    _, fn = make_recording_embedder()
+    store = _store(_RaisingEngine(), embedding_fn=fn, auto_create=False)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="warehouse unreachable"):
+        store.recall(RecallOptions(principal_id="u", query="q"))
 
 
 # ===========================================================================

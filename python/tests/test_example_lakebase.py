@@ -505,6 +505,15 @@ def test_find_similar_applies_intent_and_tag_filters() -> None:
     assert "score IS NOT NULL AND score >= :min_score" in sql
     assert params["intent"] == "classify"
     assert params["tags"] == ["a"]
+    assert params["min_score"] == 0.4
+
+
+def test_find_similar_propagates_infra_error_not_empty() -> None:
+    # H21/#380: [] must mean "no examples", never "the query failed".
+    _, fn = make_recording_embedder()
+    store = _store(_RaisingEngine(), embedding_fn=fn, auto_create=False)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="warehouse unreachable"):
+        store.find_similar(FindSimilarOptions(agent_id="triage", query="q"))
 
 
 # ===========================================================================
