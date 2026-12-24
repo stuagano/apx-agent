@@ -964,6 +964,31 @@ class TestCheckDeclaredTools:
         assert "Python factories" in checks[0].detail  # the rejection names its own next step
         make_ws.assert_not_called()
 
+    def test_config_load_failure_reports_could_not_load(self, tmp_path, monkeypatch):
+        self._project(tmp_path)
+        monkeypatch.setenv("APX_AGENT_NAME", " ")  # a blank override makes the config load raise
+        with patch("apx_agent._defaults._make_workspace_client") as make_ws:
+            [check] = doctor.check_declared_tools(tmp_path, auth_ok=True)
+        assert check.status is Status.FAIL
+        assert check.detail == "Could not load agent config: APX_AGENT_NAME must not be blank"
+        assert check.fix == "Fix the agent configuration in pyproject.toml."
+        make_ws.assert_not_called()
+
+    def test_inspection_failure_reports_could_not_inspect(self, tmp_path, monkeypatch):
+        # Routed through the shared project-plan builder (apx-4oqo): patching it
+        # must reach doctor's Declared tools row.
+        self._project(tmp_path)
+
+        def boom(*a, **k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("apx_agent._genie_access.build_project_plan", boom)
+        with patch("apx_agent._defaults._make_workspace_client", return_value=MagicMock()):
+            [check] = doctor.check_declared_tools(tmp_path, auth_ok=True)
+        assert check.status is Status.FAIL
+        assert check.detail == "Could not inspect Python agent resources: boom"
+        assert check.fix == "Fix the agent module imports, tool declarations, or authorization configuration."
+
     def test_auth_unavailable_skips_import_and_session_probe(self, tmp_path):
         self._project(tmp_path, "genie_tool('space-1')", kwargs=(
             ", session={'type': 'lakebase', 'warehouse_id': 'session-wh'}"

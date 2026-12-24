@@ -115,6 +115,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Project-plan loading defined once for doctor and the Genie grant commands
+  (#1711).** `load_project_config` (legacy-TOML rejection plus the agent config
+  load) and `build_project_plan` (resolve, finalize and compile the
+  authorization plan) in `_genie_access.py` now carry the sequence that
+  `_doctor.check_declared_tools` and `_genie_access.load_project_plan` used to
+  duplicate; doctor keeps its gate ordering, error handling and FAIL/SKIP
+  mapping unchanged (bead apx-4oqo). No behavior or public API change.
+
 - **Agent Bricks extra now installs 0.14.x (#1707).** The `agentbricks` extra
   and every place that named the range — the durable-doctor fix hint, the
   readiness sweep, the langgraph migration skill, its example, the migrate

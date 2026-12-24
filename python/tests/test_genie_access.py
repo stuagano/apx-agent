@@ -662,3 +662,69 @@ def test_resources_genie_grants_apply_runs_as_the_invoking_user(monkeypatch: pyt
     assert result.exit_code == 0
     assert applied == [(sdk, _PLAN)]  # the _require_sdk client: the invoking user
     assert "granted: GRANT SELECT ON TABLE" in result.output
+
+
+# --- Shared project-plan loading (apx-4oqo) ---------------------------------
+
+
+@pytest.fixture
+def isolate_agent_import(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Keep the tmp project's agent.py out of other tests' import caches."""
+    import sys
+
+    monkeypatch.delitem(sys.modules, "agent", raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    yield
+    sys.modules.pop("agent", None)
+
+
+def _plan_project(tmp_path: Path) -> Path:
+    (tmp_path / "pyproject.toml").write_text("[tool.apx.deploy]\nname='x'\n")
+    (tmp_path / "agent.py").write_text(
+        "from apx_agent import LlmAgent\n"
+        "agent = LlmAgent(name='x', target='responses_agent', tools=[])\n"
+    )
+    return tmp_path
+
+
+def test_load_project_plan_builds_agent_plan_and_config(tmp_path: Path, isolate_agent_import: Any) -> None:
+    from apx_agent._genie_access import load_project_plan
+
+    loaded = load_project_plan(_plan_project(tmp_path), MagicMock())
+    assert isinstance(loaded, ProjectPlan)
+    assert loaded.agent is not None
+    assert loaded.cfg is not None and loaded.cfg.name == "x"
+    assert not loaded.plan.user_resources
+
+
+def test_load_project_plan_rejects_legacy_tool_config(tmp_path: Path) -> None:
+    from apx_agent._genie_access import load_project_plan
+    from apx_agent._tool_config import ToolConfigError
+
+    (tmp_path / "pyproject.toml").write_text("[[tool.apx.tools]]\ntype='genie'\nspace_id='old-space'\n")
+    with pytest.raises(ToolConfigError, match="no longer supported"):
+        load_project_plan(tmp_path, MagicMock())
+
+
+def test_load_project_plan_propagates_config_load_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from apx_agent._genie_access import load_project_plan
+
+    _plan_project(tmp_path)
+    monkeypatch.setenv("APX_AGENT_NAME", " ")  # a blank override makes the config load raise
+    with pytest.raises(ValueError, match="APX_AGENT_NAME"):
+        load_project_plan(tmp_path, MagicMock())
+
+
+def test_load_project_plan_propagates_compile_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolate_agent_import: Any,
+) -> None:
+    from apx_agent._genie_access import load_project_plan
+
+    _plan_project(tmp_path)
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("apx_agent._apps_authorization.compile_authorization_plan", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        load_project_plan(tmp_path, MagicMock())

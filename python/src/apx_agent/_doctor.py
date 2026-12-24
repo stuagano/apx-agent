@@ -2823,22 +2823,20 @@ def check_declared_tools(cwd: Path, *, auth_ok: bool, online: bool = True) -> li
     if not (cwd / "pyproject.toml").exists():
         return []
 
-    from contextlib import chdir  # noqa: PLC0415
-
-    from ._apps_authorization import compile_authorization_plan  # noqa: PLC0415
     from ._defaults import _make_workspace_client  # noqa: PLC0415
-    from ._inspection import _load_agent_config  # noqa: PLC0415
+    from ._genie_access import build_project_plan, load_project_config  # noqa: PLC0415
     from ._llm import model_service_name  # noqa: PLC0415
     from ._tool_config import ToolConfigError, reject_legacy_tool_config  # noqa: PLC0415
-    from ._wiring import finalize_agent, resolve_agent  # noqa: PLC0415
-    from .cli import _detect_module_spec  # noqa: PLC0415
 
     pyproject = str(cwd.resolve() / "pyproject.toml")
     try:
+        # The apx gate sits between the legacy rejection and the config load:
+        # a non-apx project exits before its config is read. The shared loader
+        # re-runs the rejection on the same path, which passes whenever this one did.
         reject_legacy_tool_config(pyproject)
         if not _is_apx_project(cwd):
             return []
-        cfg = _load_agent_config(pyproject_path=pyproject)
+        cfg = load_project_config(pyproject)
     except ToolConfigError as exc:  # the message names its own next step
         return [Check("Declared tools", Status.FAIL, str(exc))]
     except Exception as exc:
@@ -2862,15 +2860,8 @@ def check_declared_tools(cwd: Path, *, auth_ok: bool, online: bool = True) -> li
         return [Check("Declared tools", Status.FAIL, f"Workspace client unavailable: {exc}", "Fix Databricks auth first.")]
 
     try:
-        # Use the same module detection, finalization and authorization walker as
-        # the CLI, not a second parser or a tool registry scan.
-        with chdir(cwd):
-            agent = resolve_agent(_detect_module_spec(), cfg, ws=ws)
-            finalize_agent(agent, cfg, pyproject_path=pyproject, ws=ws)
-            plan = compile_authorization_plan(
-                agent, model=cfg.model if cfg else "",
-                agent_identity=cfg.identity if cfg else None,
-            )
+        loaded = build_project_plan(cwd, ws, cfg, pyproject)
+        plan, agent = loaded.plan, loaded.agent
         resources = sorted(set(plan.user_resources + plan.service_resources), key=lambda spec: (spec.kind, spec.identifier))
     except Exception as exc:
         return [Check(
