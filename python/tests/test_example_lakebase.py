@@ -311,6 +311,8 @@ def test_add_batch_empty_short_circuits() -> None:
     store = _store(engine, embedding_fn=fn)
     assert store.add_batch([]) == []
     assert calls == []
+    # Not even the schema DDL runs — the batch short-circuits before any SQL.
+    assert engine.calls == []
 
 
 # ===========================================================================
@@ -405,6 +407,63 @@ def test_list_emits_intent_tags_min_score_guards() -> None:
     assert params["intent"] == "classify"
     assert params["tags"] == ["a", "b"]
     assert params["min_score"] == 0.5
+
+
+def test_list_emits_intent_alone() -> None:
+    engine = RecordingEngine(rows_to_return=[[]])
+    store = _store(engine, auto_create=False)
+    store.list(ExampleFilter(agent_id="triage", intent="classify"))
+    sql, params = engine.calls[-1]
+    assert "WHERE agent_id = :agent_id AND intent = :intent" in sql
+    assert params == {"agent_id": "triage", "limit": 100, "intent": "classify"}
+
+
+def test_list_emits_tags_alone() -> None:
+    engine = RecordingEngine(rows_to_return=[[]])
+    store = _store(engine, auto_create=False)
+    store.list(ExampleFilter(agent_id="triage", tags=("a", "b")))
+    sql, params = engine.calls[-1]
+    assert "WHERE agent_id = :agent_id AND tags && CAST(:tags AS TEXT[])" in sql
+    assert params == {"agent_id": "triage", "limit": 100, "tags": ["a", "b"]}
+
+
+def test_list_emits_min_score_alone() -> None:
+    engine = RecordingEngine(rows_to_return=[[]])
+    store = _store(engine, auto_create=False)
+    store.list(ExampleFilter(agent_id="triage", min_score=0.5))
+    sql, params = engine.calls[-1]
+    assert (
+        "WHERE agent_id = :agent_id AND score IS NOT NULL AND score >= :min_score"
+        in sql
+    )
+    assert params == {"agent_id": "triage", "limit": 100, "min_score": 0.5}
+
+
+class _RaisingEngine:
+    """Engine whose every execute raises — simulates an infra failure."""
+
+    class _Conn:
+        def execute(self, *_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("warehouse unreachable")
+
+        def __enter__(self) -> "_RaisingEngine._Conn":
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def connect(self) -> "_RaisingEngine._Conn":
+        return self._Conn()
+
+    def begin(self) -> "_RaisingEngine._Conn":
+        return self._Conn()
+
+
+def test_list_propagates_infra_error_not_empty() -> None:
+    # H21/#380: [] must mean "no examples", never "the query failed".
+    store = _store(_RaisingEngine(), auto_create=False)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="warehouse unreachable"):
+        store.list(ExampleFilter(agent_id="triage"))
 
 
 def test_find_similar_orders_by_distance_returns_similarity_score() -> None:

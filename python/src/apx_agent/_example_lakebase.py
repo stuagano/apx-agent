@@ -47,10 +47,13 @@ from ._lakebase_row import _parse_row_columns
 from ._memory import EmbeddingFn
 from ._memory_lakebase import (
     _SQLALCHEMY_MISSING,
+    _add_batch_rows,
     _epoch_to_iso,
     _iso_to_epoch,
+    _query_list_rows,
     _require_sqlalchemy,
     _run_schema_ddl,
+    _tags_overlap_clause,
     _vector_literal,
 )
 
@@ -185,16 +188,9 @@ class LakebaseExampleStore:
 
     def add_batch(self, examples: Sequence[Mapping[str, Any]]) -> list[Example]:
         """Insert many examples in one round-trip."""
-        if len(examples) == 0:
-            return []
-        self._ensure_schema()
-        embeddings = self._embedding_fn([str(e["input"]) for e in examples])
-        out = [
-            materialize_example(raw, embedding=emb)
-            for raw, emb in zip(examples, embeddings)
-        ]
-        self._insert_rows(out)
-        return out
+        return _add_batch_rows(
+            self, examples, text_field="input", materialize=materialize_example
+        )
 
     def _insert_rows(self, rows: Sequence[Example]) -> None:
         """Execute the per-row UPSERT SQL for a batch of materialized rows."""
@@ -301,37 +297,27 @@ class LakebaseExampleStore:
 
     def list(self, filter: ExampleFilter) -> list[Example]:
         """Return rows matching ``filter``, sorted by ``updated_at`` desc."""
-        self._ensure_schema()
-        sa = _require_sqlalchemy()
-        where_clauses = ["agent_id = :agent_id"]
-        params: dict[str, Any] = {
-            "agent_id": filter.agent_id,
-            "limit": filter.limit,
-        }
+        clauses: list[tuple[str, dict[str, Any]] | None] = []
         if filter.intent is not None:
-            where_clauses.append("intent = :intent")
-            params["intent"] = filter.intent
-        if filter.tags:
-            where_clauses.append("tags && CAST(:tags AS TEXT[])")
-            params["tags"] = list(filter.tags)
+            clauses.append(("intent = :intent", {"intent": filter.intent}))
+        clauses.append(_tags_overlap_clause(filter.tags))
         if filter.min_score is not None:
             # Rows with NULL score are excluded — mirrors InMemory behavior.
-            where_clauses.append("score IS NOT NULL AND score >= :min_score")
-            params["min_score"] = float(filter.min_score)
-        sql = sa.text(
-            f"SELECT id, agent_id, intent, input, output, score, tags, "
-            f" embedding, metadata, created_at, updated_at "
-            f"FROM {self.table_name} "
-            f"WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY updated_at DESC "
-            f"LIMIT :limit"
+            clauses.append((
+                "score IS NOT NULL AND score >= :min_score",
+                {"min_score": float(filter.min_score)},
+            ))
+        return _query_list_rows(
+            self,
+            owner_clause="agent_id = :agent_id",
+            owner_params={"agent_id": filter.agent_id, "limit": filter.limit},
+            clauses=clauses,
+            columns_sql=(
+                "id, agent_id, intent, input, output, score, tags, "
+                "embedding, metadata, created_at, updated_at"
+            ),
+            row_mapper=_row_to_example,
         )
-        # Let infra failures propagate: a swallowed error here would read as "no
-        # examples" to prompt assembly and silently degrade answer quality.
-        # Reserve [] for a genuinely empty result set. (matches the memory store, H21) (#380)
-        with self.engine.connect() as conn:
-            rows = conn.execute(sql, params).mappings().all()
-        return [_row_to_example(dict(r)) for r in rows]
 
     def find_similar(self, opts: FindSimilarOptions) -> list[ExampleResult]:
         """pgvector retrieval: ``embedding <=> :q::vector`` = cosine distance.
