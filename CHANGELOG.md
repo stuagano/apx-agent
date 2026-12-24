@@ -142,6 +142,21 @@ All notable changes to apx-agent. Format loosely follows
   `try`. Both runtime loaders keep their names, result types and logging. No
   behavior or public API change.
 
+- **Lakebase pgvector similarity query defined once for the memory and
+  example stores (#1727).** A shared `_query_similar_rows` in
+  `_memory_lakebase.py` now carries the retrieval pipeline both
+  `LakebaseMemoryStore.recall` and `LakebaseExampleStore.find_similar`
+  duplicated — ensure schema, embed the query, bind `_vector_literal` as
+  `query_vec`, assemble `WHERE` from the owner clause, the optional filters
+  and the tags overlap clause plus `embedding IS NOT NULL`, run the
+  cosine-distance `SELECT ... ORDER BY embedding <=> ... ASC LIMIT :k` with
+  the error-propagating execute, then pop the score column and map the rows.
+  Each store keeps its own owner clause, optional filters, columns, score
+  alias, result type and row mapper, and the recall-only embedding-dimension
+  check (M30) stays in `recall`, so scores, ordering and error propagation
+  (H21, #380) are unchanged (bead apx-j89o). No behavior or public API
+  change.
+
 - **Lakebase pgvector `add_batch` and filtered `list` defined once for the
   memory and example stores (#1721).** `_add_batch_rows`, `_query_list_rows`
   and `_tags_overlap_clause` in `_memory_lakebase.py` now carry the pipelines
