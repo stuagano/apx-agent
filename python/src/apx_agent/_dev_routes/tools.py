@@ -31,6 +31,7 @@ from apx_agent._dev import (
     _ws_upload_agent_file,
     save_tool_source,
     tool_file_response,
+    _query_first_accessible_warehouse,
 )
 
 
@@ -132,16 +133,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             return [{c: v for c, v in zip(cols, row)} for row in resp.result.data_array]
 
         def _query_with_fallback() -> list[dict[str, Any]]:
-            try:
-                return _query(warehouse_id)
-            except Exception:
-                for wh in ws_client.warehouses.list():
-                    if wh.id:
-                        try:
-                            return _query(wh.id)
-                        except Exception:
-                            continue
-                raise RuntimeError(f"No accessible warehouse found (configured: {warehouse_id})")
+            return _query_first_accessible_warehouse(ws_client, warehouse_id, _query)
 
         try:
             rows = await asyncio.to_thread(_query_with_fallback)
@@ -221,15 +213,8 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
                         ws_client, wh_id, uc_catalog, uc_schema
                     )
                 try:
-                    return _do(uc_warehouse)
+                    return _query_first_accessible_warehouse(ws_client, uc_warehouse, _do)
                 except Exception:
-                    ws_client = request.app.state.workspace_client
-                    for wh in ws_client.warehouses.list():
-                        if wh.id:
-                            try:
-                                return _do(wh.id)
-                            except Exception:
-                                continue
                     return {}
             try:
                 fetched_tables = await _asyncio.to_thread(_fetch_schemas)

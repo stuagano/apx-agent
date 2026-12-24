@@ -6,7 +6,8 @@ dev-UI setup wizard. Pure of any UI dependency.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import TypeVar, Any
 
 import json
 import logging
@@ -147,6 +148,30 @@ def _query_information_schema_columns(
             f"{r['column_name']}({r['data_type']})"
         )
     return result
+
+
+_T = TypeVar("_T")
+
+
+def _query_first_accessible_warehouse(
+    ws: Any,
+    warehouse_id: str,
+    query: Callable[[str], _T],
+) -> _T:
+    """Run ``query`` against the configured warehouse, then against every
+    warehouse with an id from ``warehouses.list()`` in listing order. Raises
+    RuntimeError naming the configured id when none succeed — callers keep
+    their own terminal-failure policy."""
+    try:
+        return query(warehouse_id)
+    except Exception:
+        for wh in ws.warehouses.list():
+            if wh.id:
+                try:
+                    return query(wh.id)
+                except Exception:
+                    continue
+        raise RuntimeError(f"No accessible warehouse found (configured: {warehouse_id})")
 
 
 def introspect_schema(
