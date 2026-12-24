@@ -14,8 +14,11 @@ design spec at `docs/superpowers/specs/2026-04-19-durable-workflows-design.md`.
 from __future__ import annotations
 
 import copy
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Protocol, TypeVar, runtime_checkable
+
+from .._clock import _now
 
 T = TypeVar("T")
 
@@ -81,6 +84,44 @@ def _replay_cached_step(step_key: str, cached: StepRecord) -> Any:
     if cached.status == "completed":
         return copy.deepcopy(cached.output)
     raise StepFailedError(step_key, cached.error or "step failed")
+
+
+async def _execute_uncached_step(
+    step_key: str,
+    handler: Callable[[], Awaitable[T]],
+    persist: Callable[[StepRecord], Awaitable[None]],
+    transform_output: Callable[[Any], Any] | None = None,
+) -> T:
+    """Shared cache-miss step execution: run the handler, build the StepRecord
+    for either outcome, and persist it before returning the result or
+    re-raising the handler's exception. `persist` receives the record so each
+    engine adds its own post-persist bookkeeping (cache fill, run timestamp);
+    `transform_output` shapes what the completed record stores (the in-memory
+    engine deep-copies so callers cannot mutate stored state)."""
+    start = time.monotonic()
+    try:
+        result = await handler()
+    except Exception as err:
+        await persist(
+            StepRecord(
+                step_key=step_key,
+                status="failed",
+                error=str(err),
+                duration_ms=int((time.monotonic() - start) * 1000),
+                recorded_at=_now(),
+            )
+        )
+        raise
+    await persist(
+        StepRecord(
+            step_key=step_key,
+            status="completed",
+            output=transform_output(result) if transform_output is not None else result,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            recorded_at=_now(),
+        )
+    )
+    return result
 
 
 @runtime_checkable
