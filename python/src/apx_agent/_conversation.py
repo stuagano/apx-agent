@@ -503,31 +503,38 @@ def synthesize_conversation_title(
 
 
 def _save_conv_turn(
-    store: ConversationStore,
-    conv_id: str,
-    new_items: list[NewConversationItem],
+    store: ConversationStore | None,
+    conv_id: str | None,
+    new_items: Callable[[], list[NewConversationItem]],
     *,
     is_new: bool = False,
 ) -> None:
-    """Append an already-converted turn to the conversation store (shared).
+    """Convert (lazily) and append a turn to the conversation store (shared).
 
-    Both ChatAgent's and ResponsesAgent's ``_persist_conv_turn`` call this after
-    their own item conversion, so the append, the new-conversation title and the
-    failure handling are defined once. Best-effort: any failure is logged as a
-    warning and the turn still succeeds (degrades to ephemeral).
+    Both ChatAgent's and ResponsesAgent's ``_persist_conv_turn`` call this with
+    a thunk that converts their own items, so every shared persistence step —
+    the no-op guard, the append, the new-conversation title and the failure
+    handling — is defined once. The thunk runs only after the guard, so a turn
+    with no store or conversation id does no conversion work. Best-effort: any
+    failure is logged as a warning and the turn still succeeds (degrades to
+    ephemeral).
 
-    :param store: The conversation store (non-``None``; callers guard first).
-    :param conv_id: The conversation id to append to (non-``None``).
-    :param new_items: The turn's converted items, in order.
+    :param store: The conversation store, or ``None`` for no-op.
+    :param conv_id: The conversation id to append to, or ``None`` for no-op.
+    :param new_items: Callable returning the turn's converted items, in order;
+        invoked only after the guard passes (conversion errors still raise).
     :param is_new: ``True`` when the conversation was just created. When set,
         a title is synthesized from the first user message and persisted via
         ``update_conversation``.
     """
+    if store is None or conv_id is None:
+        return
+    items = new_items()
     try:
-        store.append(conv_id, new_items)
+        store.append(conv_id, items)
         if is_new:
             user_item = next(
-                (it for it in new_items
+                (it for it in items
                  if it.type == "message" and isinstance(it.data, MessageData)
                  and it.data.role == "user"),
                 None,

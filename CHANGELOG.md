@@ -117,11 +117,12 @@ All notable changes to apx-agent. Format loosely follows
 
 - **Conversation-turn persistence defined once for ChatAgent and ResponsesAgent
   (#1713).** A shared `_save_conv_turn` in `_conversation.py` now carries the
-  steps both `_persist_conv_turn` helpers duplicated — the store/id guard, the
-  append, the new-conversation title synthesized from the first user message,
-  and the warning (turn not saved) on failure; each agent keeps its own item
-  conversion and the names tests patch are unchanged (bead apx-kkxr). No
-  behavior or public API change.
+  steps both `_persist_conv_turn` helpers duplicated — the store/id no-op guard,
+  the append, the new-conversation title synthesized from the first user
+  message, and the warning (turn not saved) on failure. The helpers hand over
+  their item conversion as a callable so it still runs only after the guard;
+  each agent keeps its own conversion and the names tests patch are unchanged
+  (bead apx-kkxr). No behavior or public API change.
 
 - **Lakebase pgvector schema setup defined once for the memory and example
   stores (#1710).** `_run_schema_ddl` in `_memory_lakebase.py` now carries the

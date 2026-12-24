@@ -839,15 +839,16 @@ def _persist_conv_turn(
         a title is synthesized from the first user message and persisted via
         ``update_conversation``.
     """
-    if store is None or conv_id is None:
-        return
-    all_items = list(input_items) + list(output_items)
-    new_items = [
-        ci
-        for it in all_items
-        for ci in _resp_item_to_new_conv_items(it, model, response_id)
-    ]
-    _save_conv_turn(store, conv_id, new_items, is_new=is_new)
+    _save_conv_turn(
+        store,
+        conv_id,
+        lambda: [
+            ci
+            for it in list(input_items) + list(output_items)
+            for ci in _resp_item_to_new_conv_items(it, model, response_id)
+        ],
+        is_new=is_new,
+    )
 
 
 # ---------------------------------------------------------------------------
