@@ -144,6 +144,13 @@ class AuditAttrs:
     POLICY_PHASE = "apx.policy.phase"  # request | tool_call | tool_result | response
     POLICY_ACTION = "apx.policy.action"  # ask | deny
     POLICY_REASON = "apx.policy.reason"
+    # The rule behind the verdict (#1434). RULE names the tag condition that
+    # fired (e.g. "uc_tag:apx_approval=required", or "uc_tag:unreadable" for
+    # the fail-closed path); UC_TAGS carries the owner-declared Unity Catalog
+    # tag values the rule was evaluated against — object metadata, never tool
+    # arguments or message content.
+    POLICY_RULE = "apx.policy.rule"
+    POLICY_UC_TAGS = "apx.policy.uc_tags"
 
     # Service Policy decisions — names, modes, and fingerprints only; never
     # raw prompts, SQL bodies, arguments, or model payloads.
@@ -270,6 +277,8 @@ _KWARG_TO_KEY: dict[str, str] = {
     "policy_phase": AuditAttrs.POLICY_PHASE,
     "policy_action": AuditAttrs.POLICY_ACTION,
     "policy_reason": AuditAttrs.POLICY_REASON,
+    "policy_rule": AuditAttrs.POLICY_RULE,
+    "policy_uc_tags": AuditAttrs.POLICY_UC_TAGS,
     "service_policy_name": AuditAttrs.SERVICE_POLICY_NAME,
     "service_policy_kind": AuditAttrs.SERVICE_POLICY_KIND,
     "service_policy_phase": AuditAttrs.SERVICE_POLICY_PHASE,
