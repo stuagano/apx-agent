@@ -40,9 +40,9 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from ._lakebase_engine import _import_sqlalchemy_or_raise
 from ._lakebase_row import _parse_row_columns
@@ -130,6 +130,82 @@ def _run_schema_ddl(store: Any, table_statements: list[str]) -> None:
             "subsequent reads/writes may fail until the table exists.",
             type(store).__name__, store.table_name, e,
         )
+
+
+_M = TypeVar("_M")
+
+
+def _tags_overlap_clause(
+    tags: Sequence[str] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    """The shared pgvector tags-overlap filter, or ``None`` when no tags."""
+    if not tags:
+        return None
+    return ("tags && CAST(:tags AS TEXT[])", {"tags": list(tags)})
+
+
+def _add_batch_rows(
+    store: Any,
+    items: Sequence[Mapping[str, Any]],
+    *,
+    text_field: str,
+    materialize: Callable[..., _M],
+) -> list[_M]:
+    """Shared ``add_batch`` pipeline of the Lakebase pgvector stores.
+
+    Returns ``[]`` for an empty batch without touching the database, then
+    ensures the schema, embeds every item's ``text_field`` in one
+    ``_embedding_fn`` call, materializes each item with its embedding,
+    inserts via the store's ``_insert_rows``, and returns the materialized
+    rows. ``materialize`` is the store-specific row builder
+    (``materialize_example`` / ``materialize_memory``).
+    """
+    if len(items) == 0:
+        return []
+    store._ensure_schema()
+    embeddings = store._embedding_fn([str(i[text_field]) for i in items])
+    out = [materialize(raw, embedding=emb) for raw, emb in zip(items, embeddings)]
+    store._insert_rows(out)
+    return out
+
+
+def _query_list_rows(
+    store: Any,
+    *,
+    owner_clause: str,
+    owner_params: dict[str, Any],
+    clauses: Sequence[tuple[str, dict[str, Any]] | None],
+    columns_sql: str,
+    row_mapper: Callable[[Mapping[str, Any]], _M],
+) -> list[_M]:
+    """Shared filtered-``list`` scaffolding of the Lakebase pgvector stores.
+
+    Assembles ``WHERE`` from the owner clause plus the given optional clauses
+    in order (``None`` entries — the tags-overlap filter when no tags were
+    given — are skipped), appends ``ORDER BY updated_at DESC LIMIT :limit``,
+    and lets infrastructure errors propagate: a swallowed error would read as
+    "no rows" to recall and prompt assembly, so ``[]`` is reserved for a
+    genuinely empty result set. (H21, #380)
+    """
+    store._ensure_schema()
+    sa = _require_sqlalchemy()
+    where_clauses = [owner_clause]
+    params: dict[str, Any] = dict(owner_params)
+    for entry in clauses:
+        if entry is None:
+            continue
+        where_clauses.append(entry[0])
+        params.update(entry[1])
+    sql = sa.text(
+        f"SELECT {columns_sql} "
+        f"FROM {store.table_name} "
+        f"WHERE {' AND '.join(where_clauses)} "
+        f"ORDER BY updated_at DESC "
+        f"LIMIT :limit"
+    )
+    with store.engine.connect() as conn:
+        rows = conn.execute(sql, params).mappings().all()
+    return [row_mapper(dict(r)) for r in rows]
 
 
 def _row_to_memory(row: Mapping[str, Any]) -> Memory:
@@ -271,16 +347,9 @@ class LakebaseMemoryStore:
 
     def add_batch(self, memories: Sequence[Mapping[str, Any]]) -> list[Memory]:
         """Insert many memories in one round-trip."""
-        if len(memories) == 0:
-            return []
-        self._ensure_schema()
-        embeddings = self._embedding_fn([str(m["content"]) for m in memories])
-        out = [
-            materialize_memory(raw, embedding=emb)
-            for raw, emb in zip(memories, embeddings)
-        ]
-        self._insert_rows(out)
-        return out
+        return _add_batch_rows(
+            self, memories, text_field="content", materialize=materialize_memory
+        )
 
     def _insert_rows(self, rows: Sequence[Memory]) -> None:
         """Execute the per-row UPSERT SQL for a batch of materialized rows."""
@@ -438,36 +507,29 @@ class LakebaseMemoryStore:
 
     def list(self, filter: MemoryFilter) -> list[Memory]:
         """Return rows matching ``filter``, sorted by ``updated_at`` desc."""
-        self._ensure_schema()
-        sa = _require_sqlalchemy()
-        where_clauses = ["principal_id = :principal_id"]
-        params: dict[str, Any] = {
-            "principal_id": filter.principal_id,
-            "limit": filter.limit,
-        }
+        clauses: list[tuple[str, dict[str, Any]] | None] = []
         if filter.namespace is not None:
-            where_clauses.append("namespace = :namespace")
-            params["namespace"] = filter.namespace
-        if filter.tags:
-            where_clauses.append("tags && CAST(:tags AS TEXT[])")
-            params["tags"] = list(filter.tags)
+            clauses.append(("namespace = :namespace", {"namespace": filter.namespace}))
+        clauses.append(_tags_overlap_clause(filter.tags))
         if filter.min_importance is not None:
-            where_clauses.append("importance >= :min_importance")
-            params["min_importance"] = float(filter.min_importance)
-        sql = sa.text(
-            f"SELECT id, principal_id, namespace, content, tags, importance, "
-            f" embedding, metadata, created_at, updated_at "
-            f"FROM {self.table_name} "
-            f"WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY updated_at DESC "
-            f"LIMIT :limit"
+            clauses.append((
+                "importance >= :min_importance",
+                {"min_importance": float(filter.min_importance)},
+            ))
+        return _query_list_rows(
+            self,
+            owner_clause="principal_id = :principal_id",
+            owner_params={
+                "principal_id": filter.principal_id,
+                "limit": filter.limit,
+            },
+            clauses=clauses,
+            columns_sql=(
+                "id, principal_id, namespace, content, tags, importance, "
+                "embedding, metadata, created_at, updated_at"
+            ),
+            row_mapper=_row_to_memory,
         )
-        # Let infra failures propagate: a swallowed error here would read
-        # as "no memories found" to the recall tool. Reserve [] (an empty
-        # result set) for a genuinely empty table. (H21)
-        with self.engine.connect() as conn:
-            rows = conn.execute(sql, params).mappings().all()
-        return [_row_to_memory(dict(r)) for r in rows]
 
     def recall(self, opts: RecallOptions) -> list[RecallResult]:
         """pgvector recall: ``embedding <=> :q::vector`` returns cosine distance.

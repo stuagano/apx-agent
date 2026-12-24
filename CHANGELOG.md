@@ -115,6 +115,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Lakebase pgvector `add_batch` and filtered `list` defined once for the
+  memory and example stores (#1721).** `_add_batch_rows`, `_query_list_rows`
+  and `_tags_overlap_clause` in `_memory_lakebase.py` now carry the pipelines
+  both `LakebaseMemoryStore` and `LakebaseExampleStore` duplicated — the
+  empty-batch short-circuit, one embedding call over every item's text,
+  materialize and insert, and the owner clause plus optional filters, `ORDER
+  BY updated_at DESC LIMIT :limit`, and the error-propagating connect and
+  execute. Each store keeps its own text field, optional filters, column list
+  and row mapper, so an empty batch still returns `[]` without touching the
+  database and `list` still lets infrastructure errors propagate (H21, #380)
+  (bead apx-wffh). No behavior or public API change.
+
 - **Per-request OBO workspace-client and identity-header resolution defined
   once for ChatAgent and ResponsesAgent (#1722).** A shared
   `resolve_ws_and_headers` in `_obo.py` now carries the pipeline both

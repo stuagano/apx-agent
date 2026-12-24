@@ -343,9 +343,9 @@ def test_add_batch_empty_short_circuits() -> None:
     calls, fn = make_recording_embedder()
     store = _store(engine, embedding_fn=fn)
     assert store.add_batch([]) == []
-    # Embedder never called and no INSERT ran
+    # Embedder never called and no SQL at all ran — not even the schema DDL.
     assert calls == []
-    assert not any("INSERT INTO" in c[0] for c in engine.calls)
+    assert engine.calls == []
 
 
 # ===========================================================================
@@ -510,6 +510,42 @@ def test_list_emits_namespace_tags_min_importance_guards() -> None:
     assert params["namespace"] == "profile"
     assert params["tags"] == ["a", "b"]
     assert params["min_importance"] == 0.4
+
+
+def test_list_emits_namespace_alone() -> None:
+    engine = RecordingEngine(rows_to_return=[[]])
+    store = _store(engine, auto_create=False)
+    store.list(MemoryFilter(principal_id="u", namespace="profile"))
+    sql, params = engine.calls[-1]
+    assert "WHERE principal_id = :principal_id AND namespace = :namespace" in sql
+    assert params == {"principal_id": "u", "limit": 100, "namespace": "profile"}
+
+
+def test_list_emits_tags_alone() -> None:
+    engine = RecordingEngine(rows_to_return=[[]])
+    store = _store(engine, auto_create=False)
+    store.list(MemoryFilter(principal_id="u", tags=("a", "b")))
+    sql, params = engine.calls[-1]
+    assert "WHERE principal_id = :principal_id AND tags && CAST(:tags AS TEXT[])" in sql
+    assert params == {"principal_id": "u", "limit": 100, "tags": ["a", "b"]}
+
+
+def test_list_emits_min_importance_alone() -> None:
+    engine = RecordingEngine(rows_to_return=[[]])
+    store = _store(engine, auto_create=False)
+    store.list(MemoryFilter(principal_id="u", min_importance=0.4))
+    sql, params = engine.calls[-1]
+    assert (
+        "WHERE principal_id = :principal_id AND importance >= :min_importance" in sql
+    )
+    assert params == {"principal_id": "u", "limit": 100, "min_importance": 0.4}
+
+
+def test_list_propagates_infra_error_not_empty() -> None:
+    # H21: [] must mean "no memories", never "the query failed".
+    store = _store(_RaisingEngine(), auto_create=False)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="warehouse unreachable"):
+        store.list(MemoryFilter(principal_id="u"))
 
 
 def test_recall_orders_by_distance_and_returns_similarity_score() -> None:
