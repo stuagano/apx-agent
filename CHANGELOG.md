@@ -136,6 +136,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Per-table OKF markdown enrichment loop defined once for
+  `apply_table_enrichment` and `apply_uc_comments` (#1734).** A shared
+  `_apply_per_table` in `_okf.py` now carries the pipeline both functions
+  duplicated — resolve `tables/<table>.md`, parse the `OKFDocument`, run the
+  function's own section updates through a callback, write back only on
+  change, and the per-table `skipped` counting with its warning logs. A
+  `_set_section_escaped` helper carries the escape-then-replace step for
+  Overview/Joins/table comments; Examples stays unescaped so `###` headings
+  and golden-query fences survive. No behavior or public API change.
+
 - **Fleet action orchestration defined once for tag, repoint and backfill
   (#1736).** A shared `_run_fleet_action` in `cli.py` now carries the pipeline
   `fleet tag` and `fleet repoint` (and the hidden `fleet redeploy` alias) each
