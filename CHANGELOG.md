@@ -124,6 +124,16 @@ All notable changes to apx-agent. Format loosely follows
   the dev probe route uses the separate `_run_probe_checks`, which stays
   unchanged along with its callers.
 
+### Fixed
+
+- **Flaky skip-event test identified the duplicate by sink position (#1748).**
+  `test_skipped_event_type_renames_the_skip_event_per_subscriber` compared the
+  skip's `parent_event_id` to `sink.events[1]`, but the dispatcher forwards
+  subscriber outputs from its background loop, so the duplicate source event's
+  position in the sink depends on scheduling under load. The test now matches
+  on the duplicate's event id, which `emit` assigns in place. Dispatcher
+  behavior is unchanged.
+
 ### Changed
 
 - **Remote transport selection and SDK-to-HTTP fallback defined once for the
@@ -137,6 +147,72 @@ All notable changes to apx-agent. Format loosely follows
   transport fallback: a malformed payload is never replayed over HTTP. Each
   path keeps its result shape — text for the former, `_RemoteReply` for the
   latter (bead apx-b3l9). No behavior or public API change.
+
+- **Timed chat-completion invocation shared by the dev-UI judge and replay
+  routes (#1730).** `_timed_completion` in `_model_call.py` now carries the
+  pipeline both `eval_judge` and `replay_llm` duplicated — the
+  `time.monotonic()` timer, the client construction and
+  `chat.completions.create` call, the defensive reply-text extraction (empty
+  when `choices` are empty or the message is missing), and the `200`
+  `ok: false` error response with `duration_ms`. Each route keeps its own
+  request validation, messages, text post-processing (the judge strips and
+  parses a verdict, replay returns the text as-is) and success response
+  shape (bead apx-eghu). No behavior or public API change.
+
+- **UC Delta agent-registry table setup and ownership gate defined once for
+  the three registry writers (#1731).** A shared `_prepare_registry_write` in
+  `_publish.py` now carries the preamble `publish_to_registry`,
+  `register_sandbox_preview` and `promote_agent_to_prod` each repeated before
+  their MERGE — table-name validation, the workspace host and calling
+  principal, the 3-part `CREATE SCHEMA IF NOT EXISTS`, `_REGISTRY_DDL` +
+  `migrate_registry_schema`, and the `_assert_registry_owner` gate (#464).
+  The per-writer differences stay explicit at each call site: the registry vs
+  sandbox agent-id key, `publish_to_registry`'s endpoint-type validation
+  before any SQL, its warn-and-reraise around the DDL/migration
+  (`warn_ddl_errors=`), its default-tag application, and its post-setup
+  `now` resolution (bead apx-miiw). No behavior or public API change.
+
+- **Workflow step execution defined once for the Delta and in-memory engines
+  (bead apx-xm5j).** A shared `_execute_uncached_step` in
+  `workflow/engine.py` now carries the cache-miss flow both `DeltaEngine.step`
+  and `InMemoryEngine.step` duplicated — monotonic timing around the handler,
+  `StepRecord` construction for the failed and completed outcomes, and
+  persistence on both paths before the result is returned or the handler's
+  exception re-raised. Each engine keeps its own cache lookup and persist
+  callback, and the in-memory engine's deep-copied record output and
+  `run.updated_at` refresh stay explicit parameters of the helper. No behavior
+  or public API change.
+
+- **Conversation load-or-create pipeline defined once for ChatAgent and
+  ResponsesAgent (#1726).** A shared `_load_or_create_conv` in
+  `_conversation.py` (next to `_save_conv_turn`) now carries the two-stage
+  pipeline both `_load_or_create_conversation` copies duplicated — resolve
+  `conv_id` from `custom_inputs`, `get_conversation` and, when missing,
+  `create_conversation(..., agent_id=...)` degrading to `None`, then a
+  separate history `try` (the #488 guarantee: a `list_items` failure degrades
+  to empty history while keeping `conv_id` and `is_new` so the turn still
+  persists) with the newest-first `order="desc"` window reversed to
+  chronological order. The per-runtime `custom_inputs` key order stays an
+  explicit `keys=` parameter — ChatAgent `("session_id",)`, ResponsesAgent
+  `("thread_id", "session_id")` — and ChatAgent's compaction stage and
+  message conversion run through a `convert=` callback inside the history
+  `try`. Both runtime loaders keep their names, result types and logging. No
+  behavior or public API change.
+
+- **Lakebase pgvector similarity query defined once for the memory and
+  example stores (#1727).** A shared `_query_similar_rows` in
+  `_memory_lakebase.py` now carries the retrieval pipeline both
+  `LakebaseMemoryStore.recall` and `LakebaseExampleStore.find_similar`
+  duplicated — ensure schema, embed the query, bind `_vector_literal` as
+  `query_vec`, assemble `WHERE` from the owner clause, the optional filters
+  and the tags overlap clause plus `embedding IS NOT NULL`, run the
+  cosine-distance `SELECT ... ORDER BY embedding <=> ... ASC LIMIT :k` with
+  the error-propagating execute, then pop the score column and map the rows.
+  Each store keeps its own owner clause, optional filters, columns, score
+  alias, result type and row mapper, and the recall-only embedding-dimension
+  check (M30) stays in `recall`, so scores, ordering and error propagation
+  (H21, #380) are unchanged (bead apx-j89o). No behavior or public API
+  change.
 
 - **Lakebase pgvector `add_batch` and filtered `list` defined once for the
   memory and example stores (#1721).** `_add_batch_rows`, `_query_list_rows`
