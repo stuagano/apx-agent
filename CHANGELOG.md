@@ -136,6 +136,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **UC registry scan shared across the Apps canary/release/prod readers
+  (#1735).** A private `_scan_full_versions` in `_apps_registry.py` now
+  carries the pipeline `find_latest_canary_version`, `list_apps_releases`
+  and `get_latest_prod_version` each duplicated — enter
+  `_uc_registry_context(profile)`, resolve the `MlflowClient` (or the
+  injected one), page every version summary with `_all_version_summaries`,
+  and hydrate each full `ModelVersion`. Each reader keeps its own tag
+  filtering, ordering and result shaping, so signatures, return types,
+  error propagation and paging are unchanged (bead apx-9b98). No behavior
+  or public API change.
+
+
 - **Remote transport selection and SDK-to-HTTP fallback defined once for the
   text and control-aware run paths (#1732).** A shared `_dispatch` in
   `_remote.py` now carries the pipeline both `_run_with_incoming_headers` and
