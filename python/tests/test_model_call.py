@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sys
 from types import ModuleType, SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.responses import JSONResponse
 
-from apx_agent._model_call import _model_client_cls, _no_model_response, _pick_model
+from apx_agent._model_call import _Completion, _model_client_cls, _no_model_response, _pick_model, _timed_completion
 
 
 class _Configured:
@@ -71,3 +73,41 @@ def test_model_client_cls_500_when_import_fails(
     assert response.status_code == 500
     assert isinstance(response.body, bytes)
     assert response.body.startswith(b'{"ok":false,"error":"databricks_openai not available:')
+
+
+def _completion_client_cls(resp: Any = None, exc: Exception | None = None) -> Any:
+    """A client class whose completion call returns ``resp``, or raises ``exc``."""
+
+    class _Client:
+        def __init__(self) -> None:
+            create = AsyncMock(return_value=resp, side_effect=exc)
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+    return _Client
+
+
+@pytest.mark.asyncio
+async def test_timed_completion_returns_unstripped_text_and_duration() -> None:
+    resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="  hi  "))])
+    out = await _timed_completion(_completion_client_cls(resp), "m", [{"role": "user", "content": "q"}])
+    assert isinstance(out, _Completion)
+    assert out.text == "  hi  "
+    assert isinstance(out.duration_ms, int)
+
+
+@pytest.mark.asyncio
+async def test_timed_completion_empty_or_messageless_choices_are_empty_text() -> None:
+    for resp in (SimpleNamespace(choices=[]), SimpleNamespace(choices=[SimpleNamespace()])):
+        out = await _timed_completion(_completion_client_cls(resp), "m", [{"role": "user", "content": "q"}])
+        assert isinstance(out, _Completion)
+        assert out.text == ""
+
+
+@pytest.mark.asyncio
+async def test_timed_completion_error_is_200_ok_false_with_duration() -> None:
+    out = await _timed_completion(
+        _completion_client_cls(exc=Exception("boom")), "m", [{"role": "user", "content": "q"}]
+    )
+    assert isinstance(out, JSONResponse)
+    assert out.status_code == 200
+    assert out.body.startswith(b'{"ok":false,"error":"boom","duration_ms":')
