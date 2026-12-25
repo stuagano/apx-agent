@@ -1296,3 +1296,73 @@ def test_load_degrades_to_none_when_conversation_resolve_fails() -> None:
             return None
 
     assert _load_or_create_conversation(_Store(), {"thread_id": "T"}) is None
+
+
+def test_load_returns_none_without_store_inputs_or_key() -> None:
+    """No store, no custom_inputs, or none of the runtime's keys → sessionless."""
+    from apx_agent._responses_agent import _load_or_create_conversation
+
+    class _Store:
+        def get_conversation(self, cid: str) -> Any:
+            return object()
+
+        def create_conversation(self, **kw: Any) -> None:
+            ...
+
+        def list_items(self, *a: Any, **k: Any) -> Any:
+            return None
+
+    assert _load_or_create_conversation(None, {"thread_id": "T"}) is None
+    assert _load_or_create_conversation(_Store(), None) is None
+    assert _load_or_create_conversation(_Store(), {}) is None
+    assert _load_or_create_conversation(_Store(), {"other": "x"}) is None
+
+
+def test_load_resolves_thread_id_before_session_id() -> None:
+    """Apps key order: ``thread_id`` wins; ``session_id`` is the fallback."""
+    from apx_agent._conversation import PagedList
+    from apx_agent._responses_agent import _load_or_create_conversation
+
+    class _Store:
+        def get_conversation(self, cid: str) -> Any:
+            return object()  # existing conversation
+
+        def create_conversation(self, **kw: Any) -> None:
+            ...
+
+        def list_items(self, *a: Any, **k: Any) -> Any:
+            return PagedList(data=[])
+
+    load = _load_or_create_conversation(
+        _Store(), {"thread_id": "T", "session_id": "S"}
+    )
+    assert load is not None
+    assert load.conversation_id == "T"
+
+    fallback = _load_or_create_conversation(_Store(), {"session_id": "S"})
+    assert fallback is not None
+    assert fallback.conversation_id == "S"
+
+
+def test_load_creates_missing_conversation_with_agent_id() -> None:
+    """A missing conversation is created bound to ``agent_id``, flagged ``is_new``."""
+    from apx_agent._conversation import PagedList
+    from apx_agent._responses_agent import _load_or_create_conversation
+
+    created: dict[str, Any] = {}
+
+    class _Store:
+        def get_conversation(self, cid: str) -> Any:
+            return None  # missing → create
+
+        def create_conversation(self, **kw: Any) -> None:
+            created.update(kw)
+
+        def list_items(self, *a: Any, **k: Any) -> Any:
+            return PagedList(data=[])
+
+    load = _load_or_create_conversation(_Store(), {"thread_id": "T"}, agent_id="my-agent")
+    assert load is not None
+    assert load.is_new is True
+    assert load.items == []
+    assert created == {"id": "T", "agent_id": "my-agent"}

@@ -133,6 +133,7 @@ def _run_schema_ddl(store: Any, table_statements: list[str]) -> None:
 
 
 _M = TypeVar("_M")
+_R = TypeVar("_R")
 
 
 def _tags_overlap_clause(
@@ -206,6 +207,61 @@ def _query_list_rows(
     with store.engine.connect() as conn:
         rows = conn.execute(sql, params).mappings().all()
     return [row_mapper(dict(r)) for r in rows]
+
+
+def _query_similar_rows(
+    store: Any,
+    *,
+    query_emb: Sequence[float] | None,
+    owner_clause: str,
+    owner_params: dict[str, Any],
+    clauses: Sequence[tuple[str, dict[str, Any]] | None],
+    columns_sql: str,
+    score_alias: str,
+    row_mapper: Callable[[Mapping[str, Any]], _M],
+    result_builder: Callable[[_M, float], _R],
+) -> list[_R]:
+    """Shared pgvector similarity query of the Lakebase pgvector stores.
+
+    Ensures the schema, assembles ``WHERE`` from the owner clause plus the
+    given optional clauses in order (``None`` entries — the tags-overlap
+    filter when no tags were given — are skipped) plus
+    ``embedding IS NOT NULL``, then runs ``SELECT <columns>, 1 - (embedding
+    <=> CAST(:query_vec AS vector)) AS <score_alias> ... ORDER BY embedding
+    <=> CAST(:query_vec AS vector) ASC LIMIT :k``. Pops the score column
+    from each row, maps the rest with ``row_mapper`` and wraps it via
+    ``result_builder(mapped, score)``. Lets infrastructure errors propagate:
+    a swallowed error would read as "no rows" to recall and prompt assembly,
+    so ``[]`` is reserved for a genuinely empty result set. (H21, #380)
+    """
+    store._ensure_schema()
+    sa = _require_sqlalchemy()
+    where_clauses = [owner_clause]
+    params: dict[str, Any] = dict(owner_params)
+    params["query_vec"] = _vector_literal(query_emb)
+    for entry in clauses:
+        if entry is None:
+            continue
+        where_clauses.append(entry[0])
+        params.update(entry[1])
+    # Skip rows without embeddings — they cannot be ranked.
+    where_clauses.append("embedding IS NOT NULL")
+    sql = sa.text(
+        f"SELECT {columns_sql}, "
+        f" 1 - (embedding <=> CAST(:query_vec AS vector)) AS {score_alias} "
+        f"FROM {store.table_name} "
+        f"WHERE {' AND '.join(where_clauses)} "
+        f"ORDER BY embedding <=> CAST(:query_vec AS vector) ASC "
+        f"LIMIT :k"
+    )
+    with store.engine.connect() as conn:
+        rows = conn.execute(sql, params).mappings().all()
+    results: list[_R] = []
+    for r in rows:
+        d = dict(r)
+        score = float(d.pop(score_alias, 0.0) or 0.0)
+        results.append(result_builder(row_mapper(d), score))
+    return results
 
 
 def _row_to_memory(row: Mapping[str, Any]) -> Memory:
@@ -538,7 +594,6 @@ class LakebaseMemoryStore:
         (i.e. most-similar first), then capped at ``k``.
         """
         self._ensure_schema()
-        sa = _require_sqlalchemy()
         query_emb = self._embedding_fn([opts.query])[0]
         # Validate dimensionality up front (mirrors the TS store): a
         # mismatch must raise here rather than surface as a swallowed DB
@@ -549,43 +604,31 @@ class LakebaseMemoryStore:
                 f"{0 if query_emb is None else len(query_emb)} dims, "
                 f"expected {self.embedding_dim}."
             )
-        where_clauses = ["principal_id = :principal_id"]
-        params: dict[str, Any] = {
-            "principal_id": opts.principal_id,
-            "query_vec": _vector_literal(query_emb),
-            "k": opts.k,
-        }
+        clauses: list[tuple[str, dict[str, Any]] | None] = []
         if opts.namespace is not None:
-            where_clauses.append("namespace = :namespace")
-            params["namespace"] = opts.namespace
-        if opts.tags:
-            where_clauses.append("tags && CAST(:tags AS TEXT[])")
-            params["tags"] = list(opts.tags)
+            clauses.append(("namespace = :namespace", {"namespace": opts.namespace}))
+        clauses.append(_tags_overlap_clause(opts.tags))
         if opts.min_importance is not None:
-            where_clauses.append("importance >= :min_importance")
-            params["min_importance"] = float(opts.min_importance)
-        # Skip rows without embeddings — they cannot be ranked.
-        where_clauses.append("embedding IS NOT NULL")
-        sql = sa.text(
-            f"SELECT id, principal_id, namespace, content, tags, importance, "
-            f" embedding, metadata, created_at, updated_at, "
-            f" 1 - (embedding <=> CAST(:query_vec AS vector)) AS score "
-            f"FROM {self.table_name} "
-            f"WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY embedding <=> CAST(:query_vec AS vector) ASC "
-            f"LIMIT :k"
+            clauses.append((
+                "importance >= :min_importance",
+                {"min_importance": float(opts.min_importance)},
+            ))
+        return _query_similar_rows(
+            self,
+            query_emb=query_emb,
+            owner_clause="principal_id = :principal_id",
+            owner_params={"principal_id": opts.principal_id, "k": opts.k},
+            clauses=clauses,
+            columns_sql=(
+                "id, principal_id, namespace, content, tags, importance, "
+                "embedding, metadata, created_at, updated_at"
+            ),
+            score_alias="score",
+            row_mapper=_row_to_memory,
+            result_builder=lambda memory, score: RecallResult(
+                memory=memory, score=score
+            ),
         )
-        # Let infra failures propagate: a swallowed error here would read
-        # as "no memories found" to the recall tool. Reserve [] (an empty
-        # result set) for a genuinely empty match. (H21)
-        with self.engine.connect() as conn:
-            rows = conn.execute(sql, params).mappings().all()
-        results: list[RecallResult] = []
-        for r in rows:
-            d = dict(r)
-            score = float(d.pop("score", 0.0) or 0.0)
-            results.append(RecallResult(memory=_row_to_memory(d), score=score))
-        return results
 
 
 __all__ = ["LakebaseMemoryStore"]

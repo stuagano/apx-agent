@@ -59,6 +59,7 @@ from ._conversation import (
     FunctionCallOutputData,
     MessageData,
     NewConversationItem,
+    _load_or_create_conv,
     _save_conv_turn,
     drop_orphaned_tool_outputs,
 )
@@ -758,58 +759,33 @@ def chat_agent_for(
             session key is present in ``custom_inputs``. On backend failure,
             logs a warning and returns ``None`` (degrades to a sessionless turn).
 
+            Shared two-stage pipeline in ``_conversation.py``; this runtime
+            resolves ``conv_id`` from ``session_id`` ONLY (Model Serving
+            convention — see test_serving_conformance.py for the deliberate
+            asymmetry with the Apps ``thread_id`` convention), then runs its
+            compaction stage and message conversion on the loaded items inside
+            the history try (so a compaction failure also degrades to empty
+            history while keeping the turn).
+
             :param custom_inputs: Per-request custom inputs dict from the caller,
                 e.g. ``{"session_id": "my_session"}``.
             :returns: A :class:`_ChatConvLoad` on success; ``None`` otherwise.
             """
-            if self._conversation_store is None or not custom_inputs:
+            conv = _load_or_create_conv(
+                self._conversation_store,
+                custom_inputs,
+                agent_id=self._agent_id,
+                keys=("session_id",),
+                convert=lambda conv_id, items: _conv_items_to_chat_msgs(
+                    self._maybe_compact_items(conv_id, items, custom_inputs)
+                ),
+            )
+            if conv is None:
                 return None
-            conv_id = custom_inputs.get("session_id")
-            if not conv_id:
-                return None
-            try:
-                existing = self._conversation_store.get_conversation(conv_id)
-                is_new = existing is None
-                if is_new:
-                    self._conversation_store.create_conversation(
-                        id=conv_id, agent_id=self._agent_id
-                    )
-            except Exception as exc:
-                # Can't resolve the conversation key → degrade to a sessionless
-                # turn (nothing to key it to).
-                logger.warning(
-                    "_load_or_create_conversation(%s) degraded to sessionless: %s",
-                    conv_id, exc,
-                )
-                return None
-            # History load is separate: a transient list_items failure must NOT
-            # lose the turn (#488). Keep the resolved conv_id so this turn still
-            # persists — it just runs without prior context for this one turn —
-            # instead of returning None (which no-ops the persist and drops the
-            # whole exchange permanently).
-            try:
-                # Replay the MOST RECENT items, not the oldest: order="desc"
-                # returns newest-first (highest positions), so a long conversation
-                # sees its recent turns instead of freezing on ancient history.
-                # Reverse back to chronological order for replay; a
-                # function_call_output orphaned at the window's older edge is
-                # dropped by _conv_items_to_chat_msgs.
-                page = self._conversation_store.list_items(
-                    conv_id, order="desc", limit=10_000
-                )
-                items = self._maybe_compact_items(
-                    conv_id, list(reversed(page.data)), custom_inputs
-                )
-                history = _conv_items_to_chat_msgs(items)
-            except Exception as exc:
-                logger.warning(
-                    "_load_or_create_conversation(%s): history unavailable this "
-                    "turn (turn still persisted, runs without prior context): %s",
-                    conv_id, exc,
-                )
-                history = []
             return _ChatConvLoad(
-                conversation_id=conv_id, messages=history, is_new=is_new
+                conversation_id=conv.conversation_id,
+                messages=conv.items,
+                is_new=conv.is_new,
             )
 
         def _maybe_compact_items(
