@@ -516,3 +516,129 @@ def test_chat_landing_renders_attached_workflow_examples_once_and_escapes_text()
         'class="starter-chip workflow-chip" onclick="useExample(this)" '
         f'data-q="{data_q}"'
     ) in html
+
+
+# ---------------------------------------------------------------------------
+# Conversation load-or-create (shared pipeline; session_id-ONLY key order)
+# ---------------------------------------------------------------------------
+
+
+def _chat_loader(store: Any = None, agent_id: str | None = "my-agent") -> Any:
+    """A ChatAgent whose conversation loader is callable directly."""
+    return chat_agent_for(
+        LlmAgent(tools=[_trivial_tool]),
+        model="m",
+        conversation_store=store,
+        agent_id=agent_id,
+    )._load_or_create_conversation
+
+
+def test_chat_load_none_without_store_inputs_or_session_key() -> None:
+    """No store, no custom_inputs, or no ``session_id`` → sessionless (None).
+
+    ``thread_id``-only inputs stay sessionless here — Model Serving convention
+    reads ``session_id`` ONLY (the deliberate asymmetry with the Apps runtime).
+    """
+
+    class _Store:
+        def get_conversation(self, cid: str) -> Any:
+            return object()
+
+        def create_conversation(self, **kw: Any) -> None:
+            ...
+
+        def list_items(self, *a: Any, **k: Any) -> Any:
+            return None
+
+    load = _chat_loader()
+    assert load is not None
+    assert load(None) is None
+    assert load({}) is None
+    assert load({"other": "x"}) is None
+    assert load({"thread_id": "T"}) is None
+
+    no_store = _chat_loader(store=None)
+    assert no_store is not None
+    assert no_store({"session_id": "s"}) is None
+
+
+def test_chat_load_creates_missing_conversation_with_agent_id_and_replays() -> None:
+    """A missing conversation is created bound to ``agent_id`` (``is_new``), and
+    history is requested newest-first (order='desc', limit=10_000) then replayed
+    chronologically as ChatAgentMessages."""
+    from apx_agent._conversation import ConversationItem, MessageData, PagedList
+
+    recorded: dict[str, Any] = {}
+    created: dict[str, Any] = {}
+
+    def _msg(item_id: str, text: str) -> ConversationItem:
+        return ConversationItem(
+            id=item_id, type="message", status="completed", response_id="r",
+            created_at=1000,
+            data=MessageData(role="user", content=[{"type": "input_text", "text": text}]),
+        )
+
+    class _Store:
+        def get_conversation(self, cid: str) -> Any:
+            return None  # missing → create
+
+        def create_conversation(self, **kw: Any) -> None:
+            created.update(kw)
+
+        def list_items(
+            self, conversation_id: str, limit: int = 100, after: Any = None,
+            before: Any = None, order: str = "asc", type: Any = None,
+        ) -> Any:
+            recorded["order"] = order
+            recorded["limit"] = limit
+            # Newest-first page, like the real store for order="desc".
+            return PagedList(data=[_msg("i3", "t3"), _msg("i2", "t2")])
+
+    load = _chat_loader(store=_Store())({"session_id": "s-1"})
+    assert load is not None
+    assert load.conversation_id == "s-1"
+    assert load.is_new is True
+    assert created == {"id": "s-1", "agent_id": "my-agent"}
+    assert recorded == {"order": "desc", "limit": 10_000}
+    assert [(m.role, m.content, m.id) for m in load.messages] == [
+        ("user", "t2", "i2"), ("user", "t3", "i3"),
+    ]
+
+
+def test_chat_load_keeps_turn_when_history_load_fails() -> None:
+    """#488: a list_items failure keeps conv_id + is_new with empty history, so
+    the turn still persists instead of being dropped."""
+
+    class _Store:
+        def get_conversation(self, cid: str) -> Any:
+            return object()  # existing conversation
+
+        def create_conversation(self, **kw: Any) -> None:
+            ...
+
+        def list_items(self, *a: Any, **k: Any) -> Any:
+            raise RuntimeError("warehouse throttled")
+
+    load = _chat_loader(store=_Store())({"session_id": "s-1"})
+    assert load is not None  # NOT degraded to sessionless
+    assert load.conversation_id == "s-1"
+    assert load.messages == []
+    assert load.is_new is False
+
+
+def test_chat_load_degrades_to_none_when_resolve_fails() -> None:
+    """A get/create failure can't key the turn → sessionless (return None)."""
+
+    class _Store:
+        def get_conversation(self, cid: str) -> Any:
+            raise RuntimeError("store down")
+
+        def create_conversation(self, **kw: Any) -> None:
+            ...
+
+        def list_items(self, *a: Any, **k: Any) -> Any:
+            return None
+
+    load = _chat_loader(store=_Store())
+    assert load is not None
+    assert load({"session_id": "s-1"}) is None
