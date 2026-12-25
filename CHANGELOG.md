@@ -126,6 +126,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **ChatAgent per-turn setup defined once for `predict` and `predict_stream`
+  (bead apx-mn5n).** A shared `_prepare_turn` + `_turn_graph` pair on the
+  served ChatAgent now carries the setup both entry points repeated —
+  capture-processor install, principal/tenant session scoping, request-context
+  validation, conversation load-or-create, thread/checkpointer wiring and
+  effective-message selection, auth resolution and user-hash span stamping,
+  steering registration, the `compile_to_langgraph` call, the pre-turn session
+  budget check, and input conversion with the resume-or-messages graph input.
+  The per-entry-point differences stay explicit at each call site: `predict`
+  keeps its `compile_to_langgraph` CHAIN span (`compile_span=`), each method
+  keeps its own AGENT span name and `MODEL_STREAMING` attribute, and invoke
+  vs. stream stays the caller's. No behavior or public API change.
+
 - **UC Delta agent-registry table setup and ownership gate defined once for
   the three registry writers (#1731).** A shared `_prepare_registry_write` in
   `_publish.py` now carries the preamble `publish_to_registry`,
