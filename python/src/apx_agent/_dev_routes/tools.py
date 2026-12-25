@@ -28,7 +28,6 @@ from apx_agent._dev import (
     _render_tools_ui,
     _splice_tool,
     _tools_payload,
-    _ws_upload_agent_file,
     save_tool_source,
     tool_file_response,
     _query_first_accessible_warehouse,
@@ -296,6 +295,9 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         from fastapi.responses import JSONResponse
         import re as _re
 
+        from apx_agent._dev_routes._agent_edit import _edit_agent_source
+        from apx_agent._ui_edit import _parse_agent_nodes
+
         name: str = _re.sub(r"\W", "_", (body.name or "").strip()) or "my_tool"
         description: str = (body.description or "").strip()
         params: list[dict[str, Any]] = [
@@ -305,29 +307,23 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         fn_body: str | None = body.body or None
         target: str = (body.agent or "agent").strip() or "agent"
 
-        path = _find_agent_router_path()
-        if not path:
-            return JSONResponse({"ok": False, "error": "agent.py not found"})
-
-        source = path.read_text()
-        _m = _re.search(r"^(\w+)\s*=\s*Dependencies\.Client", source, _re.MULTILINE)
-        ws_type = _m.group(1) if _m else "AppClient"
-
-        fn_code = _build_tool_function(name, description, params, returns, ws_type, body=fn_body)
-        updated = _splice_tool(source, fn_code, name, target=target)
+        def _splice(source: str) -> str:
+            _m = _re.search(r"^(\w+)\s*=\s*Dependencies\.Client", source, _re.MULTILINE)
+            ws_type = _m.group(1) if _m else "AppClient"
+            fn_code = _build_tool_function(name, description, params, returns, ws_type, body=fn_body)
+            return _splice_tool(source, fn_code, name, target=target)
 
         try:
-            compile(updated, str(path), "exec")
+            result = await _edit_agent_source(request, _splice, write_when_unchanged=True)
         except SyntaxError as e:
             return JSONResponse({"ok": False, "error": f"Syntax error at line {e.lineno}: {e.msg}"})
-
-        path.write_text(updated)
-        await _ws_upload_agent_file(request, path, updated)
+        if result.path is None:
+            return JSONResponse({"ok": False, "error": "agent.py not found"})
 
         # Honest reporting: if the agent is a composition, the new tool is defined
         # but not attached to any single agent — tell the user to pick a leaf.
-        from apx_agent._ui_edit import _parse_agent_nodes
-        nodes = _parse_agent_nodes(updated)
+        assert result.updated is not None  # the pipeline ran the transform to get here
+        nodes = _parse_agent_nodes(result.updated)
         wired = any(name in (n.get("tools") or []) for n in nodes)
         if not wired:
             leaves = [n["name"] for n in nodes if n["name"] != "agent" and n.get("wrapper") is None]
@@ -345,20 +341,21 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         from fastapi.responses import JSONResponse
         import re as _re
 
-        path = _find_agent_router_path()
-        if not path:
-            return JSONResponse({"ok": False, "error": "agent_router.py not found"})
+        from apx_agent._dev_routes._agent_edit import _AgentEditSkip, _edit_agent_source
 
-        source = path.read_text()
-        if not _re.search(rf'^def {_re.escape(fn_name)}\b', source, _re.MULTILINE):
-            return JSONResponse({"ok": False, "error": f"Tool '{fn_name}' not found"})
+        def _remove(source: str) -> str:
+            if not _re.search(rf'^def {_re.escape(fn_name)}\b', source, _re.MULTILINE):
+                raise _AgentEditSkip(JSONResponse({"ok": False, "error": f"Tool '{fn_name}' not found"}))
+            return _remove_tool(source, fn_name)
 
-        updated = _remove_tool(source, fn_name)
         try:
-            compile(updated, "agent_router.py", "exec")
+            result = await _edit_agent_source(
+                request, _remove, write_when_unchanged=True, compile_name="agent_router.py",
+            )
+        except _AgentEditSkip as skip:
+            return skip.response
         except SyntaxError as e:
             return JSONResponse({"ok": False, "error": f"Syntax error after removal at line {e.lineno}: {e.msg}"})
-
-        path.write_text(updated)
-        await _ws_upload_agent_file(request, path, updated)
+        if result.path is None:
+            return JSONResponse({"ok": False, "error": "agent_router.py not found"})
         return {"ok": True}

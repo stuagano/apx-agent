@@ -126,6 +126,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **agent.py edit pipeline defined once for the five dev-UI mutation routes
+  (#1747).** A shared `_edit_agent_source` in `_dev_routes/_agent_edit.py` now
+  carries the find, read, transform, compile, write and upload flow that
+  `setup_save_agents`, `setup_set_agent_pattern` and `setup_compose` in
+  `setup.py` and `create_new_tool` and `delete_tool` in `tools.py` each
+  repeated — with the `compile(..., "exec")` check always running before any
+  write. The helper reports outcomes (`_AgentEditResult`, plus the
+  `_AgentEditSkip` a route's transform raises to keep its own early returns)
+  instead of choosing responses: the setup routes keep their 404, their
+  syntax/transform replies and the skip-when-unchanged write condition, the
+  tools routes keep their default-status not-found and syntax replies and
+  always write, and `delete_tool` still compiles as `agent_router.py`. No
+  behavior or public API change.
+
 - **UC Delta agent-registry table setup and ownership gate defined once for
   the three registry writers (#1731).** A shared `_prepare_registry_write` in
   `_publish.py` now carries the preamble `publish_to_registry`,

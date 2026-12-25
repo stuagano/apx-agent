@@ -47,7 +47,6 @@ from apx_agent._dev import (
     _render_setup_ui,
     _validate_probe_url,
     _write_env_file,
-    _ws_upload_agent_file,
     asyncio,
     logger,
     os,
@@ -458,58 +457,59 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         from fastapi.responses import JSONResponse
         import re as _re
 
+        from apx_agent._dev_routes._agent_edit import _AgentEditSkip, _edit_agent_source
         from apx_agent._ui_edit import _parse_agent_nodes, _set_agent_instructions, _set_agent_tools
 
         nodes_data = body.nodes
 
-        path = _find_agent_router_path()
-        if not path or not path.exists():
-            return JSONResponse({"ok": False, "error": "agent.py not found"}, status_code=404)
-
-        source = path.read_text()
-        known_tools = {
-            s["name"] for s in _extract_schemas_from_source(source) if not s.get("_error")
-        }
-        existing = {n["name"] for n in _parse_agent_nodes(source)}
-
-        # Surgically patch each EXISTING agent's tools + instructions, preserving
-        # every other argument (name=, sub_agents=, etc.). New agent names are
-        # deferred to the multi-agent composition follow-up rather than appended
-        # as orphan, never-referenced Agent(...) lines.
+        # The per-agent patch loop stays here; the shared pipeline (find, read,
+        # compile, write, upload) runs around it via _edit_agent_source.
         applied: list[str] = []
         skipped: list[str] = []
-        updated = source
-        for node_data in nodes_data:
-            name = str(node_data.get("name", "")).strip()
-            if not name or not _re.match(r"^[a-z_][a-z0-9_]*$", name):
-                continue
-            if name not in existing:
-                skipped.append(name)
-                continue
-            tools = [t for t in (node_data.get("tools") or []) if t in known_tools]
-            instr = str(node_data.get("instructions") or "")
-            try:
-                updated = _set_agent_tools(updated, tools, target=name)
-                updated = _set_agent_instructions(updated, instr, target=name)
-            except Exception as exc:  # noqa: BLE001
-                return JSONResponse(
-                    {"ok": False, "error": f"Could not update `{name}`: {exc}"}, status_code=400
-                )
-            applied.append(name)
+
+        def _patch_agents(source: str) -> str:
+            known_tools = {
+                s["name"] for s in _extract_schemas_from_source(source) if not s.get("_error")
+            }
+            existing = {n["name"] for n in _parse_agent_nodes(source)}
+
+            # Surgically patch each EXISTING agent's tools + instructions, preserving
+            # every other argument (name=, sub_agents=, etc.). New agent names are
+            # deferred to the multi-agent composition follow-up rather than appended
+            # as orphan, never-referenced Agent(...) lines.
+            updated = source
+            for node_data in nodes_data:
+                name = str(node_data.get("name", "")).strip()
+                if not name or not _re.match(r"^[a-z_][a-z0-9_]*$", name):
+                    continue
+                if name not in existing:
+                    skipped.append(name)
+                    continue
+                tools = [t for t in (node_data.get("tools") or []) if t in known_tools]
+                instr = str(node_data.get("instructions") or "")
+                try:
+                    updated = _set_agent_tools(updated, tools, target=name)
+                    updated = _set_agent_instructions(updated, instr, target=name)
+                except Exception as exc:  # noqa: BLE001
+                    raise _AgentEditSkip(JSONResponse(
+                        {"ok": False, "error": f"Could not update `{name}`: {exc}"}, status_code=400,
+                    )) from exc
+                applied.append(name)
+            return updated
 
         try:
-            compile(updated, str(path), "exec")
+            result = await _edit_agent_source(request, _patch_agents, require_exists=True)
+        except _AgentEditSkip as skip:
+            return skip.response
         except SyntaxError as exc:
             return JSONResponse({"ok": False, "error": f"Generated code has syntax error: {exc}"}, status_code=400)
-
-        if updated != source:
-            path.write_text(updated)
-            await _ws_upload_agent_file(request, path, updated)
+        if result.path is None or not result.exists:
+            return JSONResponse({"ok": False, "error": "agent.py not found"}, status_code=404)
 
         resp: dict[str, Any] = {
             "ok": True,
             "applied": applied,
-            "restart_required": updated != source,
+            "restart_required": result.changed,
         }
         if skipped:
             resp["skipped"] = skipped
@@ -628,50 +628,52 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         if pattern not in _AUTO_PATTERNS:
             return JSONResponse({"ok": False, "error": f"Unknown pattern: {pattern}"}, status_code=400)
 
+        from apx_agent._dev_routes._agent_edit import _AgentEditSkip, _edit_agent_source
         from apx_agent._ui_edit import _parse_agent_nodes, _set_agent_wrapper
 
-        path = _find_agent_router_path()
-        if not path or not path.exists():
-            return JSONResponse({"ok": False, "error": "agent.py not found"}, status_code=404)
+        # The pre-transform early returns ride _AgentEditSkip so they stay this
+        # route's own responses; the shared pipeline runs around them.
+        def _switch_wrapper(source: str) -> str:
+            nodes = _parse_agent_nodes(source)
+            agent_node = next((n for n in nodes if n["name"] == "agent"), None)
+            if not agent_node:
+                raise _AgentEditSkip(JSONResponse(
+                    {"ok": False, "error": "No 'agent' variable in agent.py"}, status_code=400,
+                ))
 
-        source = path.read_text()
-        nodes = _parse_agent_nodes(source)
-        agent_node = next((n for n in nodes if n["name"] == "agent"), None)
-        if not agent_node:
-            return JSONResponse({"ok": False, "error": "No 'agent' variable in agent.py"}, status_code=400)
+            current_type = agent_node["wrapper"] or "Agent"
+            # Leaf→leaf switch is a no-op: DataAgent/CoworkerAgent carry extra positional
+            # args (catalog, schema) that _set_agent_wrapper would corrupt by blindly
+            # renaming the class. Edit agent.py directly to change between leaf types.
+            if current_type == pattern or (pattern in _LEAF_AGENT_TYPES and current_type in _LEAF_AGENT_TYPES):
+                raise _AgentEditSkip({"ok": True, "type": current_type, "changed": False})
 
-        current_type = agent_node["wrapper"] or "Agent"
-        # Leaf→leaf switch is a no-op: DataAgent/CoworkerAgent carry extra positional
-        # args (catalog, schema) that _set_agent_wrapper would corrupt by blindly
-        # renaming the class. Edit agent.py directly to change between leaf types.
-        if current_type == pattern or (pattern in _LEAF_AGENT_TYPES and current_type in _LEAF_AGENT_TYPES):
-            return {"ok": True, "type": current_type, "changed": False}
+            # Can't collapse a multi-agent composition back to a single agent here —
+            # give a specific, actionable message rather than a raw AST error.
+            if current_type in ("SequentialAgent", "ParallelAgent", "RouterAgent", "HandoffAgent"):
+                members = ", ".join(agent_node.get("members") or [])
+                raise _AgentEditSkip(JSONResponse({
+                    "ok": False,
+                    "error": (
+                        f"This agent is a {current_type} composing [{members}]. Switching it "
+                        f"back to a single {pattern} isn't supported here — edit agent.py in the "
+                        f"Editor, or recompose with a different pattern."
+                    ),
+                }, status_code=400))
 
-        # Can't collapse a multi-agent composition back to a single agent here —
-        # give a specific, actionable message rather than a raw AST error.
-        if current_type in ("SequentialAgent", "ParallelAgent", "RouterAgent", "HandoffAgent"):
-            members = ", ".join(agent_node.get("members") or [])
-            return JSONResponse({
-                "ok": False,
-                "error": (
-                    f"This agent is a {current_type} composing [{members}]. Switching it "
-                    f"back to a single {pattern} isn't supported here — edit agent.py in the "
-                    f"Editor, or recompose with a different pattern."
-                ),
-            }, status_code=400)
+            # Surgically re-wrap the inner Agent(...) call, preserving all its args
+            # (name=, sub_agents=, etc.) instead of regenerating a lossy assignment.
+            return _set_agent_wrapper(source, pattern, target="agent")
 
-        # Surgically re-wrap the inner Agent(...) call, preserving all its args
-        # (name=, sub_agents=, etc.) instead of regenerating a lossy assignment.
         try:
-            updated = _set_agent_wrapper(source, pattern, target="agent")
-            compile(updated, str(path), "exec")
-        except Exception as exc:  # noqa: BLE001
+            result = await _edit_agent_source(request, _switch_wrapper, require_exists=True)
+        except _AgentEditSkip as skip:
+            return skip.response
+        except Exception as exc:  # noqa: BLE001 — transform and compile failures share this reply
             return JSONResponse({"ok": False, "error": f"Could not switch pattern: {exc}"}, status_code=400)
-
-        if updated != source:
-            path.write_text(updated)
-            await _ws_upload_agent_file(request, path, updated)
-        return {"ok": True, "type": pattern, "changed": updated != source}
+        if result.path is None or not result.exists:
+            return JSONResponse({"ok": False, "error": "agent.py not found"}, status_code=404)
+        return {"ok": True, "type": pattern, "changed": result.changed}
 
     @router.post("/_apx/setup/compose", response_model=dict[str, Any])
     async def setup_compose(request: Request, body: ComposeRequest) -> Any:
@@ -682,6 +684,8 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         root into agent.py and adds the wrapper import.
         """
         from fastapi.responses import JSONResponse
+
+        from apx_agent._dev_routes._agent_edit import _edit_agent_source
         from apx_agent._ui_edit import _compose_agents
 
         pattern: str = body.pattern.strip()
@@ -691,26 +695,22 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         # Leaves = the named agents (everything but the reserved root wrapper).
         leaves = [n for n in nodes if str(n.get("name", "")).strip() and n.get("name") != "agent"]
 
-        path = _find_agent_router_path()
-        if not path or not path.exists():
-            return JSONResponse({"ok": False, "error": "agent.py not found"}, status_code=404)
-
-        source = path.read_text()
         try:
-            updated = _compose_agents(source, pattern, leaves, start=start)
-            compile(updated, str(path), "exec")
-        except Exception as exc:  # noqa: BLE001
+            result = await _edit_agent_source(
+                request,
+                lambda source: _compose_agents(source, pattern, leaves, start=start),
+                require_exists=True,
+            )
+        except Exception as exc:  # noqa: BLE001 — transform and compile failures share this reply
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-
-        if updated != source:
-            path.write_text(updated)
-            await _ws_upload_agent_file(request, path, updated)
+        if result.path is None or not result.exists:
+            return JSONResponse({"ok": False, "error": "agent.py not found"}, status_code=404)
         return {
             "ok": True,
             "type": pattern,
             "agents": [leaf["name"] for leaf in leaves],
-            "changed": updated != source,
-            "restart_required": updated != source,
+            "changed": result.changed,
+            "restart_required": result.changed,
         }
 
     @router.get("/_apx/wizard", include_in_schema=False)
