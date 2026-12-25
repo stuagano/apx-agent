@@ -29,7 +29,8 @@ so the dataclass-shape is at one place and easy to update.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._tool_slug import _slug as _shared_slug
 
@@ -511,6 +512,73 @@ def _assert_registry_owner(
         )
 
 
+class _RegistryWriteCtx(NamedTuple):
+    """What each registry writer needs once the table is ready and gated."""
+
+    ws: "WorkspaceClient"
+    host: str
+    agent_id: str
+    published_by: str
+
+
+def _prepare_registry_write(
+    *,
+    registry_table: str,
+    key_fn: Callable[[str], str],
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+    warn_ddl_errors: bool = False,
+) -> _RegistryWriteCtx:
+    """Shared preamble of the registry writers, through the ownership gate.
+
+    Validates the table name, resolves the workspace host and calling
+    principal, keys the row via ``key_fn(host)`` (each writer passes its own
+    key: registry or sandbox agent id), creates the 3-part schema (failure
+    ignored — the table DDL surfaces the real error), runs ``_REGISTRY_DDL``
+    + ``migrate_registry_schema``, and runs the ownership gate (#464) before
+    any row write. Returns what the writer's MERGE needs.
+
+    ``warn_ddl_errors`` keeps publish_to_registry's warn-and-reraise around
+    the DDL/migration explicit; the other writers propagate the error bare.
+    """
+    from ._memory import validate_table_name as _validate_table_name
+    from ._sql import run_sql
+
+    _validate_table_name(registry_table)
+    ws = _ensure_ws(ws)
+    host = getattr(getattr(ws, "config", None), "host", None) or ""
+    agent_id = key_fn(host)
+    published_by = _current_principal(ws)
+
+    # Ensure the schema exists before the table.
+    parts = registry_table.split(".")
+    if len(parts) == 3:
+        schema_fqn = f"{parts[0]}.{parts[1]}"
+        try:
+            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
+        except Exception:
+            pass  # may lack CREATE SCHEMA; table creation will surface the real error
+
+    try:
+        run_sql(ws, _REGISTRY_DDL.format(table=registry_table), warehouse_id=warehouse_id)
+        # CREATE TABLE IF NOT EXISTS leaves a pre-#1436 table untouched, so add
+        # the ledger columns before any MERGE references them (idempotent).
+        migrate_registry_schema(ws, registry_table=registry_table, warehouse_id=warehouse_id)
+    except Exception as e:
+        if warn_ddl_errors:
+            logger.warning("Could not create registry table %s: %s", registry_table, e)
+        raise
+
+    # Ownership gate: an existing row keyed on this (public) agent_id may only be
+    # rewritten by the principal that published it — otherwise anyone could
+    # repoint or unregister another user's agent (sub-agent spoofing).
+    _assert_registry_owner(
+        ws, table=registry_table, agent_id=agent_id,
+        caller=published_by, warehouse_id=warehouse_id,
+    )
+    return _RegistryWriteCtx(ws=ws, host=host, agent_id=agent_id, published_by=published_by)
+
+
 def publish_to_registry(
     *,
     name: str,
@@ -543,49 +611,23 @@ def publish_to_registry(
 
     from ._data_governance import apply_default_agent_tags
     from ._sql import run_sql
-    from ._memory import validate_table_name as _validate_table_name
 
-    _validate_table_name(registry_table)
     # Validate the deployment type before any SQL runs: the MERGE records the
     # mapped routing-ledger value (#1436), so an unmappable type is rejected.
     # This writer handles production app / model-serving publishes; the
     # sandbox preview writer is register_sandbox_preview (#1437), and the
     # app-deploy promotion writer is promote_agent_to_prod (#1438).
     runtime_target = runtime_target_for_endpoint_type(endpoint_type)
-    ws = _ensure_ws(ws)
-
-    host = getattr(getattr(ws, "config", None), "host", None) or ""
-    agent_id = _registry_agent_id(name, host)
-
-    # Ensure the schema exists before the table.
-    parts = registry_table.split(".")
-    if len(parts) == 3:
-        schema_fqn = f"{parts[0]}.{parts[1]}"
-        try:
-            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
-        except Exception:
-            pass  # may lack CREATE SCHEMA; table creation will surface the real error
-
-    try:
-        run_sql(ws, _REGISTRY_DDL.format(table=registry_table), warehouse_id=warehouse_id)
-        # CREATE TABLE IF NOT EXISTS leaves a pre-#1436 table untouched, so add
-        # the ledger columns before the MERGE below references them (idempotent).
-        migrate_registry_schema(ws, registry_table=registry_table, warehouse_id=warehouse_id)
-    except Exception as e:
-        logger.warning("Could not create registry table %s: %s", registry_table, e)
-        raise
+    ws, host, agent_id, published_by = _prepare_registry_write(
+        registry_table=registry_table,
+        key_fn=lambda host: _registry_agent_id(name, host),
+        ws=ws,
+        warehouse_id=warehouse_id,
+        warn_ddl_errors=True,
+    )
     apply_default_agent_tags(registry_table, kind="registry", ws=ws, warehouse_id=warehouse_id)
 
     now = time.time()
-    published_by = _current_principal(ws)
-
-    # Ownership gate: an existing row keyed on this (public) agent_id may only be
-    # rewritten by the principal that published it — otherwise anyone could
-    # repoint or unregister another user's agent (sub-agent spoofing).
-    _assert_registry_owner(
-        ws, table=registry_table, agent_id=agent_id,
-        caller=published_by, warehouse_id=warehouse_id,
-    )
 
     run_sql(
         ws,
@@ -712,32 +754,13 @@ def register_sandbox_preview(
     import time
 
     from ._sql import run_sql
-    from ._memory import validate_table_name as _validate_table_name
 
-    _validate_table_name(registry_table)
-    ws = _ensure_ws(ws)
-    host = getattr(getattr(ws, "config", None), "host", None) or ""
-    agent_id = _sandbox_agent_id(sandbox_name, host)
     now = time.time() if now is None else now
-    published_by = _current_principal(ws)
-
-    parts = registry_table.split(".")
-    if len(parts) == 3:
-        schema_fqn = f"{parts[0]}.{parts[1]}"
-        try:
-            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
-        except Exception:
-            pass  # may lack CREATE SCHEMA; table creation will surface the real error
-    run_sql(ws, _REGISTRY_DDL.format(table=registry_table), warehouse_id=warehouse_id)
-    # CREATE TABLE IF NOT EXISTS leaves a pre-#1436 table untouched; add the
-    # ledger columns before the MERGE references them (idempotent).
-    migrate_registry_schema(ws, registry_table=registry_table, warehouse_id=warehouse_id)
-
-    # Same ownership gate as publish: only the principal that registered this
-    # sandbox's row may rewrite it.
-    _assert_registry_owner(
-        ws, table=registry_table, agent_id=agent_id,
-        caller=published_by, warehouse_id=warehouse_id,
+    ws, host, agent_id, published_by = _prepare_registry_write(
+        registry_table=registry_table,
+        key_fn=lambda host: _sandbox_agent_id(sandbox_name, host),
+        ws=ws,
+        warehouse_id=warehouse_id,
     )
 
     run_sql(
@@ -923,32 +946,13 @@ def promote_agent_to_prod(
     import time
 
     from ._sql import run_sql
-    from ._memory import validate_table_name as _validate_table_name
 
-    _validate_table_name(registry_table)
-    ws = _ensure_ws(ws)
-    host = getattr(getattr(ws, "config", None), "host", None) or ""
-    agent_id = _registry_agent_id(name, host)
     now = time.time() if now is None else now
-    published_by = _current_principal(ws)
-
-    parts = registry_table.split(".")
-    if len(parts) == 3:
-        schema_fqn = f"{parts[0]}.{parts[1]}"
-        try:
-            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
-        except Exception:
-            pass  # may lack CREATE SCHEMA; table creation will surface the real error
-    run_sql(ws, _REGISTRY_DDL.format(table=registry_table), warehouse_id=warehouse_id)
-    # CREATE TABLE IF NOT EXISTS leaves a pre-#1436 table untouched; add the
-    # ledger columns before the MERGE references them (idempotent).
-    migrate_registry_schema(ws, registry_table=registry_table, warehouse_id=warehouse_id)
-
-    # Same ownership gate as publish: only the principal that published this
-    # agent's row may promote it.
-    _assert_registry_owner(
-        ws, table=registry_table, agent_id=agent_id,
-        caller=published_by, warehouse_id=warehouse_id,
+    ws, host, agent_id, published_by = _prepare_registry_write(
+        registry_table=registry_table,
+        key_fn=lambda host: _registry_agent_id(name, host),
+        ws=ws,
+        warehouse_id=warehouse_id,
     )
 
     run_sql(
