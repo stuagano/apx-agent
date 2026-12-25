@@ -126,6 +126,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **UC registry scan shared across the Apps canary/release/prod readers
+  (#1735).** A private `_scan_full_versions` in `_apps_registry.py` now
+  carries the pipeline `find_latest_canary_version`, `list_apps_releases`
+  and `get_latest_prod_version` each duplicated — enter
+  `_uc_registry_context(profile)`, resolve the `MlflowClient` (or the
+  injected one), page every version summary with `_all_version_summaries`,
+  and hydrate each full `ModelVersion`. Each reader keeps its own tag
+  filtering, ordering and result shaping, so signatures, return types,
+  error propagation and paging are unchanged (bead apx-9b98). No behavior
+  or public API change.
+
 - **Lakebase pgvector similarity query defined once for the memory and
   example stores (#1727).** A shared `_query_similar_rows` in
   `_memory_lakebase.py` now carries the retrieval pipeline both
