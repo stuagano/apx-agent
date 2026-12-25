@@ -549,6 +549,102 @@ def _save_conv_turn(
         )
 
 
+@dataclass(frozen=True)
+class _ConvLoad:
+    """Loaded or created conversation with its history (shared shape).
+
+    :param conversation_id: The conversation key resolved from ``custom_inputs``.
+    :param items: Ascending-ordered history for this conversation — stored
+        ``ConversationItem`` objects, or the ``convert``-transformed values when
+        a converter is passed. Empty list when history is unavailable.
+    :param is_new: ``True`` when the conversation row was just created (first
+        turn). Used to gate title synthesis so we only set it once.
+    """
+
+    conversation_id: str
+    items: list[Any]
+    is_new: bool = False
+
+
+def _load_or_create_conv(
+    store: ConversationStore | None,
+    custom_inputs: dict[str, Any] | None,
+    agent_id: str | None = None,
+    *,
+    keys: tuple[str, ...],
+    convert: Callable[[str, list[ConversationItem]], list[Any]] | None = None,
+) -> _ConvLoad | None:
+    """Load or create the conversation keyed by the first ``keys`` hit in ``custom_inputs``.
+
+    Two-stage pipeline shared by ChatAgent (Model Serving, ``("session_id",)``)
+    and ResponsesAgent (Apps, ``("thread_id", "session_id")``); the per-runtime
+    key order is the required ``keys`` parameter. Stage 1 resolves ``conv_id``,
+    fetches the conversation and, when missing, creates it bound to
+    ``agent_id``; any failure here is logged and degrades to ``None`` (a
+    sessionless turn — there is nothing to key the turn to). Stage 2 is a
+    separate ``try`` (the #488 guarantee): it fetches the most recent items
+    reversed to chronological order plus any ``convert`` post-processing, and a
+    failure there degrades to empty history while keeping ``conv_id`` and
+    ``is_new`` — so the turn still persists instead of being silently dropped.
+
+    :param store: The conversation store, or ``None`` for no-op.
+    :param custom_inputs: Per-request custom inputs, e.g.
+        ``{"thread_id": "my_conv_id"}``.
+    :param agent_id: Agent identifier bound on conversation creation,
+        e.g. ``"my-agent"``. Readers that filter by agent (the dev-UI
+        History panel) only see conversations bound to their agent —
+        creating without it makes the conversation invisible to them.
+    :param keys: ``custom_inputs`` keys to try in order; the first non-empty
+        value is the conversation id (Apps convention ``thread_id`` vs the
+        Model Serving ``session_id`` convention).
+    :param convert: Optional post-processing of the chronological items,
+        called as ``convert(conv_id, items)``; runs inside the stage-2 ``try``,
+        so a failure degrades to empty history.
+    :returns: A :class:`_ConvLoad` on success; ``None`` otherwise.
+    """
+    if store is None or not custom_inputs:
+        return None
+    conv_id: str | None = None
+    for key in keys:
+        val = custom_inputs.get(key)
+        if val:
+            conv_id = val
+            break
+    if not conv_id:
+        return None
+    try:
+        existing = store.get_conversation(conv_id)
+        is_new = existing is None
+        if is_new:
+            store.create_conversation(id=conv_id, agent_id=agent_id)
+    except Exception as exc:
+        # Can't resolve the conversation key → degrade to a sessionless turn.
+        logger.warning(
+            "_load_or_create_conversation(%s) degraded to sessionless: %s", conv_id, exc
+        )
+        return None
+    # History load is separate: a transient list_items failure must NOT lose the
+    # turn (#488). Keep the resolved conv_id so this turn still persists — it just
+    # runs without prior context for this one turn — instead of returning None
+    # (which no-ops the persist and drops the whole exchange permanently).
+    try:
+        # Replay the MOST RECENT items, not the oldest: order="desc" returns
+        # newest-first, so a long conversation sees its recent turns instead of
+        # freezing on ancient history. Reverse back to chronological order; a
+        # function_call_output orphaned at the older edge is dropped downstream.
+        page = store.list_items(conv_id, order="desc", limit=10_000)
+        items = list(reversed(page.data))
+        if convert is not None:
+            items = convert(conv_id, items)
+    except Exception as exc:
+        logger.warning(
+            "_load_or_create_conversation(%s): history unavailable this turn "
+            "(turn still persisted, runs without prior context): %s", conv_id, exc
+        )
+        items = []
+    return _ConvLoad(conversation_id=conv_id, items=items, is_new=is_new)
+
+
 def compute_search_text(item_type: str, data: ItemData) -> str:
     """
     Extract indexable plain text from an item for full-text search.
