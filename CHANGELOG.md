@@ -126,6 +126,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **File-or-UC eval dataset resolution defined once for `eval genie-space` and
+  `handoff compare` (#1746).** A shared `_load_eval_dataset` in `cli.py` now
+  carries the DATASET resolution both commands repeated line for line — a
+  local file read with `eval_rows_from_file`, a `catalog.schema.table` name
+  fetched with `get_eval_dataset` (`EvalDatasetError` surfaced as a
+  `click.ClickException`), and the `click.BadParameter` fallthrough with
+  `param_hint="DATASET"` — and hands back the managed dataset (`None` for a
+  file) each command records afterwards. The commands keep their names,
+  options, exit codes and messages, and `eval run` keeps its own EVALSET
+  resolution (bead apx-i5b1). No behavior or public API change.
+
 - **UC Delta agent-registry table setup and ownership gate defined once for
   the three registry writers (#1731).** A shared `_prepare_registry_write` in
   `_publish.py` now carries the preamble `publish_to_registry`,

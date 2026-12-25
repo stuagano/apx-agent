@@ -20,6 +20,7 @@ import pytest
 from click.testing import CliRunner
 
 from apx_agent import _handoff_compare
+from apx_agent._eval_datasets import EvalDatasetError
 from apx_agent._handoff_compare import (
     CompareTarget,
     HandoffCompareError,
@@ -566,3 +567,58 @@ def test_cli_compare_requires_a_supervisor(
     ])
     assert result.exit_code == 2
     assert "--supervisor is required" in result.output
+
+
+def test_cli_compare_loads_a_managed_uc_dataset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_mlflow: dict[str, Any],
+) -> None:
+    _compare_cli_harness(monkeypatch, tmp_path, payload={"output": []})
+    _fake_url_target(monkeypatch)
+
+    class FakeUcDataset:
+        dataset_id = "ds-uc-1"
+
+        def __iter__(self) -> Any:
+            return iter(DATA)
+
+    monkeypatch.setattr(
+        "apx_agent._eval_datasets.get_eval_dataset",
+        lambda name: FakeUcDataset(),
+    )
+    result = CliRunner().invoke(main, [
+        "handoff", "compare", "main.evals.genie",
+        "--supervisor", "sup-1", "--current-url", "https://app.example.com",
+        "--no-default-scorers",
+    ])
+    assert result.exit_code == 0, result.output
+    assert any(uri == "ds-uc-1" for _run, _key, uri in fake_mlflow["datasets"])
+
+
+def test_cli_compare_surfaces_dataset_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    _compare_cli_harness(monkeypatch, tmp_path, payload={"output": []})
+
+    def raise_error(name: str) -> Any:
+        raise EvalDatasetError("main.evals.genie is not readable: no SELECT grant")
+
+    monkeypatch.setattr("apx_agent._eval_datasets.get_eval_dataset", raise_error)
+    result = CliRunner().invoke(main, [
+        "handoff", "compare", "main.evals.genie",
+        "--supervisor", "sup-1", "--current-url", "https://app.example.com",
+    ])
+    assert result.exit_code == 1
+    assert "no SELECT grant" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_cli_compare_rejects_a_bad_dataset_reference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    _compare_cli_harness(monkeypatch, tmp_path, payload={"output": []})
+    result = CliRunner().invoke(main, [
+        "handoff", "compare", "missing.jsonl",
+        "--supervisor", "sup-1", "--current-url", "https://app.example.com",
+    ])
+    assert result.exit_code == 2
+    assert "neither an existing file nor a catalog.schema.table" in result.output
