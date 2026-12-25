@@ -124,6 +124,16 @@ All notable changes to apx-agent. Format loosely follows
   the dev probe route uses the separate `_run_probe_checks`, which stays
   unchanged along with its callers.
 
+### Fixed
+
+- **Flaky skip-event test identified the duplicate by sink position (#1748).**
+  `test_skipped_event_type_renames_the_skip_event_per_subscriber` compared the
+  skip's `parent_event_id` to `sink.events[1]`, but the dispatcher forwards
+  subscriber outputs from its background loop, so the duplicate source event's
+  position in the sink depends on scheduling under load. The test now matches
+  on the duplicate's event id, which `emit` assigns in place. Dispatcher
+  behavior is unchanged.
+
 ### Changed
 
 - **Timed chat-completion invocation shared by the dev-UI judge and replay
