@@ -25,7 +25,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from ._memory import EmbeddingFn, cosine_similarity, iso_now, tags_overlap
+from ._memory import (
+    EmbeddingFn,
+    _batch_embed_insert,
+    _rank_candidates,
+    cosine_similarity,
+    iso_now,
+    tags_overlap,
+)
 
 # ---------------------------------------------------------------------------
 # Value types
@@ -254,25 +261,14 @@ class InMemoryExampleStore:
 
     def add_batch(self, examples: Sequence[Mapping[str, Any]]) -> list[Example]:
         """Insert many examples; returns materialized rows in input order."""
-        if len(examples) == 0:
-            return []
-        embeddings: list[list[float] | None]
-        if self._embedding_fn is not None:
-            embeddings = list(
-                self._embedding_fn([str(e["input"]) for e in examples])
-            )
-        else:
-            embeddings = [None] * len(examples)
-        out: list[Example] = []
-        materialized_rows = [
-            materialize_example(raw, embedding=emb)
-            for raw, emb in zip(examples, embeddings)
-        ]
-        with self._lock:
-            for materialized in materialized_rows:
-                self._rows[materialized.id] = materialized
-                out.append(materialized)
-        return out
+        return _batch_embed_insert(
+            examples,
+            text_field="input",
+            embedding_fn=self._embedding_fn,
+            rows_by_id=self._rows,
+            lock=self._lock,
+            materialize=materialize_example,
+        )
 
     def get(self, example_id: str) -> Example | None:
         """Return the example with ``example_id``, or ``None`` if missing."""
@@ -339,30 +335,10 @@ class InMemoryExampleStore:
                 limit=10_000,
             )
         )
-
-        if self._embedding_fn is None or len(candidates) == 0:
-            n = max(len(candidates), 1)
-            return [
-                ExampleResult(
-                    example=ex,
-                    score=(0.0 if len(candidates) == 0 else 1 - idx / n),
-                )
-                for idx, ex in enumerate(candidates[: opts.k])
-            ]
-
-        query_embedding = self._embedding_fn([opts.query])[0]
-        scored: list[ExampleResult] = []
-        for ex in candidates:
-            if ex.embedding is None or len(ex.embedding) == 0:
-                continue
-            scored.append(
-                ExampleResult(
-                    example=ex,
-                    score=cosine_similarity(ex.embedding, query_embedding),
-                )
-            )
-        scored.sort(key=lambda r: r.score, reverse=True)
-        return scored[: opts.k]
+        ranked = _rank_candidates(
+            candidates, opts.query, embedding_fn=self._embedding_fn, k=opts.k
+        )
+        return [ExampleResult(example=ex, score=score) for ex, score in ranked]
 
 
 __all__ = [

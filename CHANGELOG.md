@@ -136,6 +136,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **In-memory store batch insert and similarity ranking defined once for the
+  memory and example stores (bead apx-ld9d).** Shared `_batch_embed_insert`
+  and `_rank_candidates` in `_memory.py` now carry the pipelines
+  `InMemoryMemoryStore.add_batch`/`recall` and
+  `InMemoryExampleStore.add_batch`/`find_similar` each duplicated — the
+  empty-input early return, the one batched embed of the discriminating
+  field (`content` / `input`) or `None` embeddings, materialize and
+  lock-guarded insert in input order, and the recency-normalized fallback
+  (`1 - idx / n`, `0.0` when empty), single query embed, missing/empty
+  embedding skip, cosine scoring, descending sort and top-k. Each store
+  keeps its own filtering, text field, materializer and result type. No
+  behavior or public API change.
+
 - **Per-table OKF markdown enrichment loop defined once for
   `apply_table_enrichment` and `apply_uc_comments` (#1734).** A shared
   `_apply_per_table` in `_okf.py` now carries the pipeline both functions

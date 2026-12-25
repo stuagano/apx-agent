@@ -32,7 +32,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 # ---------------------------------------------------------------------------
 # Type aliases
@@ -346,6 +346,91 @@ def apply_patch(memory: Memory, patch: Mapping[str, Any]) -> Memory:
 
 
 # ---------------------------------------------------------------------------
+# Shared in-memory store internals (used by InMemoryMemoryStore and
+# InMemoryExampleStore)
+# ---------------------------------------------------------------------------
+
+
+class _RowLike(Protocol):
+    """Structural row surface the shared in-memory store helpers rely on."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def embedding(self) -> tuple[float, ...] | None: ...
+
+
+_RowT = TypeVar("_RowT", bound=_RowLike)
+
+
+def _batch_embed_insert(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    text_field: str,
+    embedding_fn: EmbeddingFn | None,
+    rows_by_id: dict[str, _RowT],
+    lock: threading.Lock,
+    materialize: Callable[[Mapping[str, Any], Sequence[float] | None], _RowT],
+) -> list[_RowT]:
+    """Shared ``add_batch`` tail: batch-embed, materialize, lock-guarded insert.
+
+    Returns early on empty input, embeds each row's ``text_field`` in one
+    batched call (or fills ``None`` embeddings when no embedder is wired),
+    materializes every row, and inserts them under ``lock`` preserving input
+    order.
+    """
+    if len(rows) == 0:
+        return []
+    embeddings: list[list[float] | None]
+    if embedding_fn is not None:
+        embeddings = list(embedding_fn([str(r[text_field]) for r in rows]))
+    else:
+        embeddings = [None] * len(rows)
+    materialized_rows = [
+        materialize(raw, emb) for raw, emb in zip(rows, embeddings)
+    ]
+    out: list[_RowT] = []
+    with lock:
+        for materialized in materialized_rows:
+            rows_by_id[materialized.id] = materialized
+            out.append(materialized)
+    return out
+
+
+def _rank_candidates(
+    candidates: Sequence[_RowT],
+    query: str,
+    *,
+    embedding_fn: EmbeddingFn | None,
+    k: int,
+) -> list[tuple[_RowT, float]]:
+    """Shared ``find_similar``/``recall`` ranking pipeline.
+
+    Without an embedder (or with no candidates), returns the top ``k`` rows
+    with the recency-normalized score ``1 - idx / n`` (``0.0`` when there are
+    no candidates). Otherwise embeds the query once, skips rows whose
+    embedding is missing or empty, scores the rest with cosine similarity,
+    sorts by score descending and returns the top ``k`` pairs.
+    """
+    if embedding_fn is None or len(candidates) == 0:
+        n = max(len(candidates), 1)
+        return [
+            (row, 0.0 if len(candidates) == 0 else 1 - idx / n)
+            for idx, row in enumerate(candidates[:k])
+        ]
+    query_embedding = embedding_fn([query])[0]
+    scored: list[tuple[float, _RowT]] = []
+    for row in candidates:
+        embedding = row.embedding
+        if embedding is None or len(embedding) == 0:
+            continue
+        scored.append((cosine_similarity(embedding, query_embedding), row))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [(row, score) for score, row in scored[:k]]
+
+
+# ---------------------------------------------------------------------------
 # InMemoryMemoryStore — baseline for dev, tests, and fallback
 # ---------------------------------------------------------------------------
 
@@ -388,25 +473,14 @@ class InMemoryMemoryStore:
 
     def add_batch(self, memories: Sequence[Mapping[str, Any]]) -> list[Memory]:
         """Insert many memories; returns materialized rows in input order."""
-        if len(memories) == 0:
-            return []
-        embeddings: list[list[float] | None]
-        if self._embedding_fn is not None:
-            embeddings = list(
-                self._embedding_fn([str(m["content"]) for m in memories])
-            )
-        else:
-            embeddings = [None] * len(memories)
-        out: list[Memory] = []
-        materialized_rows = [
-            materialize_memory(raw, embedding=emb)
-            for raw, emb in zip(memories, embeddings)
-        ]
-        with self._lock:
-            for materialized in materialized_rows:
-                self._rows[materialized.id] = materialized
-                out.append(materialized)
-        return out
+        return _batch_embed_insert(
+            memories,
+            text_field="content",
+            embedding_fn=self._embedding_fn,
+            rows_by_id=self._rows,
+            lock=self._lock,
+            materialize=materialize_memory,
+        )
 
     def get(self, memory_id: str) -> Memory | None:
         """Return the memory with ``memory_id``, or ``None`` if missing."""
@@ -479,30 +553,10 @@ class InMemoryMemoryStore:
                 limit=10_000,
             )
         )
-
-        if self._embedding_fn is None or len(candidates) == 0:
-            n = max(len(candidates), 1)
-            return [
-                RecallResult(
-                    memory=memory,
-                    score=(0.0 if len(candidates) == 0 else 1 - idx / n),
-                )
-                for idx, memory in enumerate(candidates[: opts.k])
-            ]
-
-        query_embedding = self._embedding_fn([opts.query])[0]
-        scored: list[RecallResult] = []
-        for m in candidates:
-            if m.embedding is None or len(m.embedding) == 0:
-                continue
-            scored.append(
-                RecallResult(
-                    memory=m,
-                    score=cosine_similarity(m.embedding, query_embedding),
-                )
-            )
-        scored.sort(key=lambda r: r.score, reverse=True)
-        return scored[: opts.k]
+        ranked = _rank_candidates(
+            candidates, opts.query, embedding_fn=self._embedding_fn, k=opts.k
+        )
+        return [RecallResult(memory=m, score=score) for m, score in ranked]
 
 
 __all__ = [
