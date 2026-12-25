@@ -126,6 +126,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Per-table OKF markdown enrichment loop defined once for
+  `apply_table_enrichment` and `apply_uc_comments` (#1734).** A shared
+  `_apply_per_table` in `_okf.py` now carries the pipeline both functions
+  duplicated — resolve `tables/<table>.md`, parse the `OKFDocument`, run the
+  function's own section updates through a callback, write back only on
+  change, and the per-table `skipped` counting with its warning logs. A
+  `_set_section_escaped` helper carries the escape-then-replace step for
+  Overview/Joins/table comments; Examples stays unescaped so `###` headings
+  and golden-query fences survive. No behavior or public API change.
+
 - **Conversation load-or-create pipeline defined once for ChatAgent and
   ResponsesAgent (#1726).** A shared `_load_or_create_conv` in
   `_conversation.py` (next to `_save_conv_turn`) now carries the two-stage
