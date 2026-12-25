@@ -924,6 +924,57 @@ class TestRun:
         assert chunks == ["hel", "lo"]
 
 
+class TestRunWithControl:
+    """The control-aware run path shares the text path's dispatch pipeline."""
+
+    def _make_agent(self) -> RemoteDatabricksAgent:
+        return RemoteDatabricksAgent("https://peer.example", app_name="peer")
+
+    @pytest.mark.asyncio
+    async def test_long_task_returns_text_reply_without_http_fallback(self, monkeypatch):
+        """Long-task continuation is text-only and never falls back to HTTP:
+        /invocations cannot resume a paused task, so a fallback would
+        silently truncate it."""
+        agent = self._make_agent()
+        agent._long_task = True
+
+        async def stream(messages, extra_headers):
+            yield "a"
+            yield "b"
+
+        http = AsyncMock()
+        monkeypatch.setattr(agent, "_init_quietly", AsyncMock())
+        monkeypatch.setattr(agent, "_stream_via_sdk", stream)
+        monkeypatch.setattr(agent, "_post_via_http", http)
+
+        reply = await agent.run_with_control([Message(role="user", content="q")], {})
+
+        assert reply.text == "ab"
+        assert reply.control is None
+        http.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_user_token_skips_sdk_and_uses_http(self, monkeypatch):
+        """A request-user token must not take the Apps SDK path — the SDK
+        signs as the app SP and would run the peer as the caller (#903)."""
+        agent = self._make_agent()
+        sdk = AsyncMock()
+        http = AsyncMock(return_value=make_responses_payload("peer ok"))
+        monkeypatch.setattr(agent, "_init_quietly", AsyncMock())
+        monkeypatch.setattr(agent, "_post_via_sdk", sdk)
+        monkeypatch.setattr(agent, "_post_via_http", http)
+
+        reply = await agent.run_with_control(
+            [Message(role="user", content="hi")],
+            {"X-Forwarded-Access-Token": "user-obo-token"},
+        )
+
+        sdk.assert_not_awaited()
+        assert reply.text == "peer ok"
+        assert reply.control is None
+        assert http.call_args.args[1]["X-Forwarded-Access-Token"] == "user-obo-token"
+
+
 # ---------------------------------------------------------------------------
 # stream() — SDK streaming path (#447)
 # ---------------------------------------------------------------------------

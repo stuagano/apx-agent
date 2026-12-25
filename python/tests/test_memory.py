@@ -182,6 +182,21 @@ def test_add_batch_empty_returns_empty() -> None:
     assert store.add_batch([]) == []
 
 
+def test_add_batch_embeds_content_fields_in_one_batched_call() -> None:
+    calls: list[list[str]] = []
+
+    def fn(texts: Sequence[str]) -> list[list[float]]:
+        calls.append(list(texts))
+        return [[float(len(texts)), 0.0] for _ in texts]
+
+    store = InMemoryMemoryStore(embedding_fn=fn)
+    ms = store.add_batch([make_input(content="a"), make_input(content="b")])
+    assert calls == [["a", "b"]]
+    assert [m.content for m in ms] == ["a", "b"]
+    assert ms[0].embedding == (2.0, 0.0)
+    assert ms[1].embedding == (2.0, 0.0)
+
+
 def test_update_applies_patch_and_bumps_updated_at() -> None:
     store = InMemoryMemoryStore()
     m = store.add(make_input(content="old"))

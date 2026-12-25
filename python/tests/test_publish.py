@@ -576,6 +576,93 @@ def test_publish_standalone_tools_to_registry_applies_default_tags() -> None:
     assert "'apx_agent_kind' = 'tools'" in ddl
 
 
+def _ping_tool(x: str) -> str:
+    """Ping."""
+    return x
+
+
+def test_both_tools_writers_share_the_bootstrap_in_order() -> None:
+    """#1743: both tools writers go through the shared bootstrap — 3-part
+    schema creation, then the tools DDL, then the default tags — before any
+    row write, in that order."""
+    import warnings
+
+    from apx_agent._publish import (
+        publish_standalone_tools_to_registry,
+        publish_tools_to_registry,
+    )
+
+    writes = [
+        lambda: publish_tools_to_registry(
+            agent_id="a1", agent_name="A1", tool_fns=[_ping_tool],
+            ws=MagicMock(), warehouse_id="wh", tools_table="main.apx.agent_tools",
+        ),
+        lambda: publish_standalone_tools_to_registry(
+            tool_fns=[_ping_tool], ws=MagicMock(), warehouse_id="wh",
+            tools_table="main.apx.agent_tools",
+        ),
+    ]
+    for write in writes:
+        calls: list[str] = []
+        with (
+            patch("apx_agent._sql.run_sql", side_effect=_capture_run_sql(calls)),
+            patch("apx_agent._data_governance.run_sql", side_effect=_capture_run_sql(calls)),
+            warnings.catch_warnings(),
+        ):
+            warnings.simplefilter("ignore", DeprecationWarning)
+            write()
+        assert calls[0] == "CREATE SCHEMA IF NOT EXISTS main.apx", calls
+        assert calls[1].startswith("\nCREATE TABLE IF NOT EXISTS main.apx.agent_tools"), calls
+        assert sum("CREATE TABLE" in s for s in calls) == 1, calls
+        tag_start = next(i for i, s in enumerate(calls) if "GOVERNED TAG" in s or "SET TAGS" in s)
+        assert tag_start == 2, calls  # tagging runs right after the DDL
+        insert = next(i for i, s in enumerate(calls) if "INSERT INTO" in s)
+        assert insert == len(calls) - 1, calls  # the row write comes last
+        assert any("DELETE FROM" in s for s in calls[:insert]), calls
+
+
+def test_both_tools_writers_warn_and_reraise_when_tools_ddl_fails(caplog) -> None:
+    """#1743: a tools-table DDL failure logs 'Could not create tools table'
+    and re-raises the original exception, for both writers."""
+    import logging
+    import warnings
+
+    from apx_agent._publish import (
+        publish_standalone_tools_to_registry,
+        publish_tools_to_registry,
+    )
+
+    def _no_create_table(_ws, sql, warehouse_id=None, **_kw):
+        if "CREATE TABLE" in sql:
+            raise RuntimeError("missing CREATE TABLE grant")
+        return []
+
+    writes = [
+        lambda: publish_tools_to_registry(
+            agent_id="a1", agent_name="A1", tool_fns=[_ping_tool],
+            ws=MagicMock(), warehouse_id="wh", tools_table="main.apx.agent_tools",
+        ),
+        lambda: publish_standalone_tools_to_registry(
+            tool_fns=[_ping_tool], ws=MagicMock(), warehouse_id="wh",
+            tools_table="main.apx.agent_tools",
+        ),
+    ]
+    for write in writes:
+        with (
+            patch("apx_agent._sql.run_sql", side_effect=_no_create_table),
+            patch("apx_agent._data_governance.run_sql", side_effect=_capture_run_sql([])),
+            warnings.catch_warnings(),
+            caplog.at_level(logging.WARNING),
+        ):
+            warnings.simplefilter("ignore", DeprecationWarning)
+            with pytest.raises(RuntimeError, match="missing CREATE TABLE grant"):
+                write()
+        assert any(
+            "Could not create tools table main.apx.agent_tools" in rec.getMessage()
+            for rec in caplog.records
+        ), caplog.records
+
+
 def test_publish_standalone_tools_to_registry_warns_deprecation() -> None:
     # Issue #1430: standalone agent_tools writes are frozen behind a
     # deprecation warning that names the Unity Catalog replacement.

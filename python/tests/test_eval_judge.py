@@ -157,6 +157,38 @@ class TestEvalJudgeRoute:
         assert "model" in r.json()["error"].lower()
 
     @pytest.mark.asyncio
+    async def test_strips_reply_text_before_parsing(self, app_with_model: FastAPI):
+        # The judge route strips the extracted reply before parsing: a
+        # whitespace-only reply becomes empty text and fails closed with the
+        # parser's "no output" reason (unstripped, the reason would be blank).
+        patch_ctx, _ = _patch_judge_output("   ")
+        with patch_ctx:
+            async with AsyncClient(transport=ASGITransport(app=app_with_model), base_url="http://test") as ac:
+                r = await ac.post("/_apx/eval/judge", json={
+                    "question": "Q?", "response": "x", "criterion": "y",
+                })
+        data = r.json()
+        assert data["ok"] is True
+        assert data["verdict"] == "FAIL"
+        assert data["reason"] == "No output from judge model"
+
+    @pytest.mark.asyncio
+    async def test_empty_choices_yield_empty_text_and_fail_closed(self, app_with_model: FastAPI):
+        sdk = AsyncMock()
+        sdk.chat.completions.create = AsyncMock(return_value=MagicMock(choices=[]))
+        with patch("databricks_openai.AsyncDatabricksOpenAI", return_value=sdk):
+            async with AsyncClient(transport=ASGITransport(app=app_with_model), base_url="http://test") as ac:
+                r = await ac.post("/_apx/eval/judge", json={
+                    "question": "Q?", "response": "x", "criterion": "y",
+                })
+        data = r.json()
+        assert data["ok"] is True
+        assert data["verdict"] == "FAIL"
+        assert data["reason"] == "No output from judge model"
+        assert isinstance(data["duration_ms"], int)
+        assert data["model"] == "claude-fake"
+
+    @pytest.mark.asyncio
     async def test_returns_503_when_no_context(self):
         app = FastAPI()
         app.state.agent_context = None
