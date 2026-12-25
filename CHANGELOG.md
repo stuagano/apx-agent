@@ -136,6 +136,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Remote transport selection and SDK-to-HTTP fallback defined once for the
+  text and control-aware run paths (#1732).** A shared `_dispatch` in
+  `_remote.py` now carries the pipeline both `_run_with_incoming_headers` and
+  `run_with_control` duplicated — header setup, the long-task `_stream_via_sdk`
+  branch with no HTTP fallback, the Apps SDK attempt gated on no durable peer
+  and no request-user token (`_sdk_drops_user_token`, #903), and the
+  direct-HTTP fallback — and returns the raw outcome (streamed text, SDK
+  response or HTTP reply) so each caller keeps its own parsing outside the
+  transport fallback: a malformed payload is never replayed over HTTP. Each
+  path keeps its result shape — text for the former, `_RemoteReply` for the
+  latter (bead apx-b3l9). No behavior or public API change.
+
 - **Timed chat-completion invocation shared by the dev-UI judge and replay
   routes (#1730).** `_timed_completion` in `_model_call.py` now carries the
   pipeline both `eval_judge` and `replay_llm` duplicated — the
