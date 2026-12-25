@@ -136,6 +136,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Eval MLflow bootstrap shared by `evaluate` and `eval_against_endpoint`
+  (#1753).** A private `_mlflow_eval_bootstrap` in `_eval.py` now carries the
+  pipeline both entry points duplicated — the lazy `import mlflow` with the
+  `apx-agent[eval]` install hint naming the caller, and the
+  `mlflow.set_experiment(experiment)` call wrapped in `RuntimeError` (only
+  `evaluate` appends the Databricks workspace-path hint) — and a shared
+  `_eval_with_recorded_versions` resolves default scorers and dispatches
+  through `_evaluate_versioned` so both runs record the same resolved +
+  pinned-judge versions. Each entry point keeps its own predict and
+  pinned-prompt setup, so behavior and the public API are unchanged
+  (bead apx-hp89).
+
 - **UC registry scan shared across the Apps canary/release/prod readers
   (#1735).** A private `_scan_full_versions` in `_apps_registry.py` now
   carries the pipeline `find_latest_canary_version`, `list_apps_releases`
