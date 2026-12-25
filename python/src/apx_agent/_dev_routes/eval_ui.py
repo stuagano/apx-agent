@@ -114,8 +114,7 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
         The semantic 503 (no agent context) is preserved.
         """
         from fastapi.responses import JSONResponse
-        import time as _time
-        from apx_agent._model_call import _model_client_cls, _no_model_response, _pick_model
+        from apx_agent._model_call import _model_client_cls, _no_model_response, _pick_model, _timed_completion
 
         ctx: AgentContext | None = request.app.state.agent_context
         if ctx is None:
@@ -149,37 +148,20 @@ def register(router: APIRouter, ctx: DevRouteContext) -> None:
             "Strict pass: response clearly meets the criterion. If unclear or partial, FAIL."
         )
 
-        t0 = _time.monotonic()
-        try:
-            client = client_cls()
-            resp = await client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            elapsed = int((_time.monotonic() - t0) * 1000)
-            choices = getattr(resp, "choices", None) or []
-            text = ""
-            if choices:
-                msg = getattr(choices[0], "message", None)
-                text = ((getattr(msg, "content", None) or "") if msg else "").strip()
-            _judge = _parse_judge_output(text)
-            # Raw dict (not JSONResponse) so ``response_model`` validates the
-            # JudgeResponse shape; ``pass`` serialises via its field alias.
-            return {
-                "ok": True,
-                "pass": _judge.verdict == "PASS",
-                "verdict": _judge.verdict,
-                "reason": _judge.reason,
-                "duration_ms": elapsed,
-                "model": model,
-            }
-        except Exception as exc:  # noqa: BLE001
-            elapsed = int((_time.monotonic() - t0) * 1000)
-            return JSONResponse({
-                "ok": False,
-                "error": str(exc),
-                "duration_ms": elapsed,
-            }, status_code=200)
+        out = await _timed_completion(client_cls, model, [{"role": "user", "content": prompt}])
+        if isinstance(out, JSONResponse):
+            return out
+        _judge = _parse_judge_output(out.text.strip())
+        # Raw dict (not JSONResponse) so ``response_model`` validates the
+        # JudgeResponse shape; ``pass`` serialises via its field alias.
+        return {
+            "ok": True,
+            "pass": _judge.verdict == "PASS",
+            "verdict": _judge.verdict,
+            "reason": _judge.reason,
+            "duration_ms": out.duration_ms,
+            "model": model,
+        }
 
     # Redirects for old routes
     @router.get("/_apx/eval", response_class=HTMLResponse)

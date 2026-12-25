@@ -9,7 +9,6 @@ Use `DeltaEngine` for real durability.
 from __future__ import annotations
 
 import copy
-import time
 import uuid
 from typing import Any, Awaitable, Callable, TypeVar
 
@@ -21,6 +20,7 @@ from .engine import (
     RunSummary,
     StepRecord,
     WorkflowEngine,
+    _execute_uncached_step,
     _replay_cached_step,
 )
 
@@ -85,31 +85,11 @@ class InMemoryEngine(WorkflowEngine):
         if cached is not None:
             return _replay_cached_step(step_key, cached)
 
-        start = time.monotonic()
-        try:
-            result = await handler()
-        except Exception as err:
-            record = StepRecord(
-                step_key=step_key,
-                status="failed",
-                error=str(err),
-                duration_ms=int((time.monotonic() - start) * 1000),
-                recorded_at=_now(),
-            )
+        async def persist(record: StepRecord) -> None:
             run.steps[step_key] = record
             run.updated_at = record.recorded_at
-            raise
 
-        record = StepRecord(
-            step_key=step_key,
-            status="completed",
-            output=copy.deepcopy(result),
-            duration_ms=int((time.monotonic() - start) * 1000),
-            recorded_at=_now(),
-        )
-        run.steps[step_key] = record
-        run.updated_at = record.recorded_at
-        return result
+        return await _execute_uncached_step(step_key, handler, persist, copy.deepcopy)
 
     async def finish_run(
         self,
