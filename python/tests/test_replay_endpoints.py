@@ -186,6 +186,37 @@ class TestReplayLlm:
         assert "upstream timeout" in data["error"]
 
     @pytest.mark.asyncio
+    async def test_returns_output_unstripped(self, app_with_tool: FastAPI):
+        sdk = AsyncMock()
+        sdk.chat.completions.create = AsyncMock(
+            return_value=MagicMock(choices=[MagicMock(message=MagicMock(content="  padded answer  "))])
+        )
+        with patch("databricks_openai.AsyncDatabricksOpenAI", return_value=sdk):
+            async with AsyncClient(transport=ASGITransport(app=app_with_tool), base_url="http://test") as ac:
+                r = await ac.post("/_apx/replay/llm", json={
+                    "messages": [{"role": "user", "content": "hi"}],
+                })
+        assert r.status_code == 200
+        # Replay returns the model's text as-is: no route-level strip.
+        assert r.json()["output"] == "  padded answer  "
+
+    @pytest.mark.asyncio
+    async def test_empty_choices_yield_empty_output(self, app_with_tool: FastAPI):
+        sdk = AsyncMock()
+        sdk.chat.completions.create = AsyncMock(return_value=MagicMock(choices=[]))
+        with patch("databricks_openai.AsyncDatabricksOpenAI", return_value=sdk):
+            async with AsyncClient(transport=ASGITransport(app=app_with_tool), base_url="http://test") as ac:
+                r = await ac.post("/_apx/replay/llm", json={
+                    "messages": [{"role": "user", "content": "hi"}],
+                })
+        assert r.status_code == 200
+        data = r.json()
+        assert data["ok"] is True
+        assert data["output"] == ""
+        assert isinstance(data["duration_ms"], int)
+        assert data["model"] == "claude-fake"
+
+    @pytest.mark.asyncio
     async def test_returns_503_when_no_agent_context(self):
         app = FastAPI()
         app.state.agent_context = None

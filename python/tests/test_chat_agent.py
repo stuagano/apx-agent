@@ -18,6 +18,7 @@ Skips if optional extras (``langgraph``, ``eval``) are not installed.
 from __future__ import annotations
 
 import textwrap
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
@@ -38,6 +39,8 @@ from mlflow.types.agent import (  # noqa: E402
 )
 
 from apx_agent import Agent, AgentConfig, AgentContext, LlmAgent, chat_agent_for, genie_tool  # noqa: E402
+from apx_agent._audit import AuditAttrs  # noqa: E402
+from apx_agent._conversation import InMemoryConversationStore  # noqa: E402
 from apx_agent._resources import collect_resource_specs  # noqa: E402
 from apx_agent._wiring import finalize_agent  # noqa: E402
 
@@ -68,6 +71,15 @@ def _make_fake_graph(final_text: str = "done") -> MagicMock:
     graph.invoke.side_effect = _invoke
     graph.stream.side_effect = _stream
     return graph
+
+
+@dataclass(frozen=True)
+class _RecordedTurn:
+    """What one fake-graph turn recorded: the compile mock and the message
+    lists the graph was fed."""
+
+    compile: MagicMock
+    graph_inputs: list[list[Any]]
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +165,204 @@ class TestPredictStream:
 
         assert mock_compile.call_args.kwargs["ws"] is user_ws
         assert mock_compile.call_args.kwargs["service_ws"] is service_ws
+
+
+class TestSharedTurnSetup:
+    """#1742: predict and predict_stream share one per-turn setup
+    (``_prepare_turn`` + ``_turn_graph``). These pins keep the two entry
+    points from drifting on scoping, history replay, auth threading, the
+    budget pre-check, steering cleanup and the trace span structure."""
+
+    @staticmethod
+    def _recording_graph() -> _RecordedTurn:
+        """A fake compiled graph that records the messages each run receives."""
+        from types import SimpleNamespace
+
+        graph = MagicMock(name="fake_compiled_graph")
+        graph_inputs: list[list[Any]] = []
+        # lg_config is set (checkpointer thread) → get_state is read for the
+        # approval check and predict's pre_count; answer with real values so
+        # the MagicMock's truthy .interrupts can't fake a paused turn.
+        graph.get_state.return_value = SimpleNamespace(
+            values={"messages": []}, interrupts=[]
+        )
+
+        def _invoke(state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            graph_inputs.append(list(state["messages"]))
+            return {"messages": [*state["messages"], AIMessage(content="ok")]}
+
+        def _stream(state: dict[str, Any], stream_mode: Any = "updates",
+                    subgraphs: bool = False, config: Any = None):
+            graph_inputs.append(list(state["messages"]))
+            yield ((), "updates", {"reporter": {"messages": [AIMessage(content="ok")]}})
+
+        graph.invoke.side_effect = _invoke
+        graph.stream.side_effect = _stream
+        return _RecordedTurn(compile=graph, graph_inputs=graph_inputs)
+
+    def _run_turn(
+        self,
+        stream: bool,
+        *,
+        store: Any = None,
+        checkpointer: Any = None,
+        custom_inputs: dict[str, Any] | None = None,
+        compile_side_effect: Any = None,
+    ) -> _RecordedTurn:
+        """Run one turn through predict or predict_stream with a fake graph.
+
+        Returns the ``compile_to_langgraph`` mock (for kwargs assertions) and
+        the message lists the graph was fed (for history-replay assertions).
+        """
+        agent = LlmAgent(tools=[_trivial_tool])
+        wrapped = chat_agent_for(
+            agent, model="any-endpoint",
+            conversation_store=store, checkpointer=checkpointer,
+        )
+        recorded = self._recording_graph()
+        graph = recorded.compile
+        graph_inputs = recorded.graph_inputs
+        compile_kwargs: dict[str, Any] = {"return_value": graph}
+        if compile_side_effect is not None:
+            compile_kwargs = {"side_effect": compile_side_effect}
+        with patch(
+            "apx_agent._defaults._make_workspace_client",
+            return_value=MagicMock(name="sp_ws"),
+        ), patch(
+            "apx_agent._chat_agent.compile_to_langgraph", **compile_kwargs
+        ) as mock_compile:
+            if stream:
+                list(wrapped.predict_stream(
+                    messages=[ChatAgentMessage(role="user", content="go", id="u1")],
+                    custom_inputs=custom_inputs,
+                ))
+            else:
+                wrapped.predict(
+                    messages=[ChatAgentMessage(role="user", content="go", id="u1")],
+                    custom_inputs=custom_inputs,
+                )
+        return _RecordedTurn(compile=mock_compile, graph_inputs=graph_inputs)
+
+    def test_compile_receives_identical_arguments_on_both_paths(self) -> None:
+        """One turn setup → both entry points compile with the same arguments."""
+        kw_predict = self._run_turn(stream=False).compile.call_args.kwargs
+        kw_stream = self._run_turn(stream=True).compile.call_args.kwargs
+        assert set(kw_predict) == set(kw_stream)
+        assert {"ws", "service_ws", "model", "headers", "steering"} <= set(kw_predict)
+        for key in ("model", "headers", "steering", "request_context",
+                    "checkpointer", "tenant"):
+            assert kw_predict.get(key) == kw_stream.get(key), key
+        assert kw_predict["model"] == "any-endpoint"
+        # Sessionless turn (no store, no session_id): no steering drain.
+        assert kw_predict["steering"] is None and kw_stream["steering"] is None
+
+    def test_capture_processor_installed_on_both_paths(self) -> None:
+        """The capture-processor install is part of the shared setup, both paths."""
+        with patch("apx_agent._trace_store.ensure_capture_processor") as ensure:
+            self._run_turn(stream=False)
+            self._run_turn(stream=True)
+        assert ensure.call_count == 2
+
+    def test_steering_registered_and_cleaned_on_both_paths(self) -> None:
+        """A sessioned turn registers steering and always ends the same turn."""
+        store = InMemoryConversationStore()
+        begin_calls: list[tuple[Any, Any]] = []
+        end_calls: list[Any] = []
+
+        def _begin(conv_id: Any, custom: Any, tenant: Any) -> Any:
+            begin_calls.append((conv_id, tenant))
+            return "drain"
+
+        with patch(
+            "apx_agent._chat_agent._begin_steering", side_effect=_begin
+        ), patch(
+            "apx_agent._chat_agent._end_steering", side_effect=end_calls.append
+        ):
+            self._run_turn(
+                stream=False, store=store, custom_inputs={"session_id": "s1"})
+            self._run_turn(
+                stream=True, store=store, custom_inputs={"session_id": "s2"})
+
+        assert [conv for conv, _tenant in begin_calls] == end_calls
+        assert all(conv is not None for conv, _tenant in begin_calls)
+        assert all(tenant is None for _conv, tenant in begin_calls)
+
+    def test_steering_cleaned_up_when_compile_fails_on_both_paths(self) -> None:
+        """A compile failure must not leak the steering registration (#1404)."""
+        for stream in (False, True):
+            ended: list[Any] = []
+            with patch(
+                "apx_agent._chat_agent._end_steering", side_effect=ended.append
+            ), patch(
+                "apx_agent._chat_agent.compile_to_langgraph",
+                side_effect=RuntimeError("compile boom"),
+            ):
+                with pytest.raises(RuntimeError, match="compile boom"):
+                    self._run_turn(
+                        stream=stream, store=InMemoryConversationStore(),
+                        custom_inputs={"session_id": "s"},
+                        compile_side_effect=RuntimeError("compile boom"),
+                    )
+            assert len(ended) == 1
+
+    def test_agent_span_names_and_compile_chain_span(self) -> None:
+        """Span structure is unchanged: per-method AGENT span name with its
+        MODEL_STREAMING attribute, and the compile CHAIN span in predict only."""
+        import apx_agent._chat_agent as ca
+
+        for stream, op, streaming in (
+            (False, "predict", False), (True, "predict_stream", True),
+        ):
+            recorded: list[tuple[str, Any, Any]] = []
+            real_safe_span = ca.safe_span
+
+            def _spy(name: str, **kwargs: Any) -> Any:
+                recorded.append((name, kwargs.get("span_type"), kwargs.get("attributes")))
+                return real_safe_span(name, **kwargs)
+
+            with patch.object(ca, "safe_span", _spy):
+                self._run_turn(stream=stream)
+
+            agent_spans = [
+                (name, attrs) for name, span_type, attrs in recorded
+                if span_type == "AGENT" and attrs
+            ]
+            assert len(agent_spans) == 1
+            span_name, attrs = agent_spans[0]
+            assert span_name == f"ApxChatAgent.{op}"
+            assert attrs.get(AuditAttrs.OPERATION) == op
+            assert attrs.get(AuditAttrs.MODEL_STREAMING) is streaming
+            chain_names = [name for name, span_type, _attrs in recorded
+                           if span_type == "CHAIN"]
+            if stream:
+                assert "compile_to_langgraph" not in chain_names
+            else:
+                assert "compile_to_langgraph" in chain_names
+
+    def test_history_replay_identical_on_both_paths(self) -> None:
+        """Without a checkpointer, turn 2 replays the stored transcript plus the
+        new turn — on BOTH entry points."""
+        for stream in (False, True):
+            store = InMemoryConversationStore()
+            inputs = self._run_turn(
+                stream=stream, store=store, custom_inputs={"session_id": "s"}).graph_inputs
+            assert len(inputs[0]) == 1  # first turn: only the new user message
+            inputs = self._run_turn(
+                stream=stream, store=store, custom_inputs={"session_id": "s"}).graph_inputs
+            assert len(inputs[-1]) == 3  # user + assistant from turn 1 + new user
+
+    def test_checkpointer_thread_sends_only_new_turn_on_both_paths(self) -> None:
+        """With a checkpointer thread, the transcript is NOT replayed — only the
+        new turn reaches the graph, on BOTH entry points."""
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        for stream in (False, True):
+            checkpointer = InMemorySaver()
+            for _turn in range(2):
+                graph_inputs = self._run_turn(
+                    stream=stream, checkpointer=checkpointer,
+                    custom_inputs={"session_id": "s"}).graph_inputs
+                assert len(graph_inputs[-1]) == 1
 
 
 class TestUserScopeAuth:
