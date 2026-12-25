@@ -14,11 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 import uuid
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
-from .._clock import _now
 from ._sql_exec import execute_and_poll
 from .engine import (
     RunFilter,
@@ -27,6 +25,7 @@ from .engine import (
     RunSummary,
     StepRecord,
     WorkflowEngine,
+    _execute_uncached_step,
     _replay_cached_step,
 )
 
@@ -134,33 +133,12 @@ class DeltaEngine(WorkflowEngine):
         if cached is not None:
             return _replay_cached_step(step_key, cached)
 
-        start = time.monotonic()
-        try:
-            result = await handler()
-        except Exception as err:
-            record = StepRecord(
-                step_key=step_key,
-                status="failed",
-                error=str(err),
-                duration_ms=int((time.monotonic() - start) * 1000),
-                recorded_at=_now(),
-            )
+        async def persist(record: StepRecord) -> None:
             await self._persist_step(run_id, record)
             if self._cache_enabled:
                 self._step_cache[(run_id, step_key)] = record
-            raise
 
-        record = StepRecord(
-            step_key=step_key,
-            status="completed",
-            output=result,
-            duration_ms=int((time.monotonic() - start) * 1000),
-            recorded_at=_now(),
-        )
-        await self._persist_step(run_id, record)
-        if self._cache_enabled:
-            self._step_cache[(run_id, step_key)] = record
-        return result
+        return await _execute_uncached_step(step_key, handler, persist)
 
     async def finish_run(
         self,
