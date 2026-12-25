@@ -7,7 +7,7 @@ import apx_agent._a2a as a2a
 import apx_agent._event_dispatch as event_dispatch
 import apx_agent._policy as policy
 import apx_agent._sub_agent_tasks as sub_agent_tasks
-import apx_agent.workflow.engine_delta as engine_delta
+import apx_agent.workflow.engine as workflow_engine
 import apx_agent.workflow.engine_memory as engine_memory
 from apx_agent import _clock
 from apx_agent._clock import _new_id, _now
@@ -30,7 +30,9 @@ def test_new_ids_are_unique() -> None:
 
 
 def test_modules_import_the_shared_helpers() -> None:
-    for module in (a2a, sub_agent_tasks, engine_delta, engine_memory):
+    # workflow/engine.py stamps step-record timestamps for both workflow
+    # engines, so the Delta engine no longer touches the clock directly.
+    for module in (a2a, sub_agent_tasks, workflow_engine, engine_memory):
         assert module._now is _clock._now
     for module in (a2a, sub_agent_tasks):
         assert module._new_id is _clock._new_id

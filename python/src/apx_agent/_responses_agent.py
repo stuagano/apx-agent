@@ -80,6 +80,8 @@ from ._conversation import (
     FunctionCallOutputData,
     MessageData,
     NewConversationItem,
+    _ConvLoad,
+    _load_or_create_conv,
     _save_conv_turn,
     drop_orphaned_tool_outputs,
 )
@@ -122,23 +124,6 @@ class _ResponsesTypes:
     request_cls: Any
     response_cls: Any
     stream_event_cls: Any
-
-
-@dataclass(frozen=True)
-class _ConvLoad:
-    """Loaded or created conversation with its stored items.
-
-    :param conversation_id: The conversation key from ``custom_inputs``,
-        e.g. ``"thread-abc123"``.
-    :param items: Ascending-ordered ConversationItems already persisted for
-        this conversation. Empty list for a brand-new conversation.
-    :param is_new: ``True`` when the conversation row was just created (first
-        turn). Used to gate title synthesis so we only set it once.
-    """
-
-    conversation_id: str
-    items: list[ConversationItem]
-    is_new: bool = False
 
 
 class CompiledResponsesAgent(NamedTuple):
@@ -554,11 +539,10 @@ def _load_or_create_conversation(
 ) -> _ConvLoad | None:
     """Load or create the conversation keyed by ``custom_inputs.thread_id``.
 
-    Apps convention: the per-conversation key is ``thread_id`` (cf. the Model
-    Serving ``session_id`` convention used by ``_chat_agent.py``). Both are
-    plumbed through ``custom_inputs`` so the ConversationStore handles them.
-
-    On failure the agent degrades to sessionless rather than blocking the response.
+    Apps convention: ``thread_id`` first, ``session_id`` as the symmetry
+    fallback (cf. the Model Serving ``session_id``-only convention in
+    ``_chat_agent.py``). Delegates to the shared two-stage pipeline in
+    ``_conversation.py``.
 
     :param store: The conversation store, or ``None`` for no-op.
     :param custom_inputs: Per-request custom inputs, e.g.
@@ -569,40 +553,9 @@ def _load_or_create_conversation(
         creating without it makes the conversation invisible to them.
     :returns: A :class:`_ConvLoad` on success; ``None`` otherwise.
     """
-    if store is None or not custom_inputs:
-        return None
-    conv_id = custom_inputs.get("thread_id") or custom_inputs.get("session_id")
-    if not conv_id:
-        return None
-    try:
-        existing = store.get_conversation(conv_id)
-        is_new = existing is None
-        if is_new:
-            store.create_conversation(id=conv_id, agent_id=agent_id)
-    except Exception as exc:
-        # Can't resolve the conversation key → degrade to a sessionless turn.
-        logger.warning(
-            "_load_or_create_conversation(%s) degraded to sessionless: %s", conv_id, exc
-        )
-        return None
-    # History load is separate: a transient list_items failure must NOT lose the
-    # turn (#488). Keep the resolved conv_id so this turn still persists — it just
-    # runs without prior context for this one turn — instead of returning None
-    # (which no-ops the persist and drops the whole exchange permanently).
-    try:
-        # Replay the MOST RECENT items, not the oldest: order="desc" returns
-        # newest-first, so a long conversation sees its recent turns instead of
-        # freezing on ancient history. Reverse back to chronological order; a
-        # function_call_output orphaned at the older edge is dropped downstream.
-        page = store.list_items(conv_id, order="desc", limit=10_000)
-        items = list(reversed(page.data))
-    except Exception as exc:
-        logger.warning(
-            "_load_or_create_conversation(%s): history unavailable this turn "
-            "(turn still persisted, runs without prior context): %s", conv_id, exc
-        )
-        items = []
-    return _ConvLoad(conversation_id=conv_id, items=items, is_new=is_new)
+    return _load_or_create_conv(
+        store, custom_inputs, agent_id, keys=("thread_id", "session_id")
+    )
 
 
 def _conv_items_to_lc_messages(items: list[ConversationItem]) -> list[Any]:

@@ -1,6 +1,8 @@
 """Tests for the Python WorkflowEngine primitives."""
 from __future__ import annotations
 
+import asyncio
+import copy
 import re
 from typing import Any
 
@@ -11,7 +13,11 @@ from apx_agent.workflow import (
     RunFilter,
     StepFailedError,
 )
-from apx_agent.workflow.engine import StepRecord, _replay_cached_step
+from apx_agent.workflow.engine import (
+    StepRecord,
+    _execute_uncached_step,
+    _replay_cached_step,
+)
 from apx_agent.workflow.engine_delta import DeltaEngine, _esc
 
 
@@ -204,6 +210,12 @@ def _returning(value):
     return inner
 
 
+def _raising():
+    async def inner():
+        raise RuntimeError("boom")
+    return inner
+
+
 # ---------------------------------------------------------------------------
 # DeltaEngine — fake WorkspaceClient over the SQL Statements API
 # ---------------------------------------------------------------------------
@@ -313,13 +325,14 @@ class _FakeStatementExecution:
             # Distinguish output vs error by NULL markers in the statement.
             after = sql.split("AS status,", 1)[1]
             output_is_null = bool(re.match(r"\s*NULL\s+AS output", after))
+            dur = re.search(r"(\d+) AS duration_ms", sql)
             self.steps[(run_id, step_key)] = {
                 "run_id": run_id,
                 "step_key": step_key,
                 "status": status,
                 "output": None if output_is_null else _step_output_literal(sql),
                 "error": _step_error_literal(sql),
-                "duration_ms": 0,
+                "duration_ms": int(dur.group(1)) if dur else 0,
                 "recorded_at": "2026-01-01T00:00:00Z",
             }
             return _FakeResponse([])
@@ -543,3 +556,139 @@ class TestReplayCachedStep:
 
             assert await engine.step(run_id, "k", handler) == {"n": 1}
             assert calls == 1
+
+
+class TestExecuteUncachedStep:
+    """Focused tests for the shared cache-miss step-execution helper."""
+
+    @pytest.mark.asyncio
+    async def test_success_persists_completed_record_and_returns_result(self):
+        persisted: list[StepRecord] = []
+
+        async def persist(record: StepRecord) -> None:
+            persisted.append(record)
+
+        async def handler():
+            await asyncio.sleep(0.001)
+            return {"v": 1}
+
+        result = await _execute_uncached_step("k", handler, persist)
+        assert result == {"v": 1}
+        assert len(persisted) == 1
+        rec = persisted[0]
+        assert rec.step_key == "k"
+        assert rec.status == "completed"
+        assert rec.output == {"v": 1}
+        assert rec.error is None
+        # Monotonic timing wraps the handler await, so a >=1ms sleep shows up.
+        assert rec.duration_ms >= 1
+        assert rec.recorded_at
+
+    @pytest.mark.asyncio
+    async def test_failure_persists_failed_record_then_reraises(self):
+        persisted: list[StepRecord] = []
+
+        async def persist(record: StepRecord) -> None:
+            persisted.append(record)
+
+        async def handler():
+            await asyncio.sleep(0.001)
+            raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await _execute_uncached_step("k", handler, persist)
+        # The failed record is persisted before the exception propagates.
+        assert len(persisted) == 1
+        rec = persisted[0]
+        assert rec.step_key == "k"
+        assert rec.status == "failed"
+        assert rec.error == "boom"
+        assert rec.output is None
+        assert rec.duration_ms >= 1
+        assert rec.recorded_at
+
+    @pytest.mark.asyncio
+    async def test_transform_output_shapes_the_completed_record(self):
+        persisted: list[StepRecord] = []
+
+        async def persist(record: StepRecord) -> None:
+            persisted.append(record)
+
+        async def handler():
+            return {"v": [1]}
+
+        result = await _execute_uncached_step("k", handler, persist, copy.deepcopy)
+        assert result == {"v": [1]}
+        # The record stores a deep copy, independent of the returned value.
+        assert persisted[0].output == {"v": [1]}
+        assert persisted[0].output is not result
+
+
+class TestStepRecordPersistence:
+    """Pins the shared step-execution flow for both engines: records built with
+    timing stamps on both outcomes and persisted on both the failure and
+    success paths, plus the in-memory backend's own record semantics."""
+
+    @pytest.mark.asyncio
+    async def test_completed_record_is_persisted_with_timing(self):
+        for engine in (InMemoryEngine(), _delta_engine()):
+            run_id = await engine.start_run("wf", {})
+            result = await engine.step(run_id, "k", _returning({"v": 1}))
+            assert result == {"v": 1}
+
+            snap = await engine.get_run(run_id)
+            assert len(snap.steps) == 1
+            rec = snap.steps[0]
+            assert rec.step_key == "k"
+            assert rec.status == "completed"
+            assert rec.output == {"v": 1}
+            assert rec.error is None
+            assert isinstance(rec.duration_ms, int)
+            assert rec.recorded_at
+
+    @pytest.mark.asyncio
+    async def test_failed_record_is_persisted_before_reraise(self):
+        for engine in (InMemoryEngine(), _delta_engine()):
+            run_id = await engine.start_run("wf", {})
+            with pytest.raises(RuntimeError, match="boom"):
+                await engine.step(run_id, "k", _raising())
+
+            snap = await engine.get_run(run_id)
+            assert len(snap.steps) == 1
+            rec = snap.steps[0]
+            assert rec.status == "failed"
+            assert rec.error == "boom"
+            assert rec.output is None
+            assert isinstance(rec.duration_ms, int)
+            assert rec.recorded_at
+
+            # The persisted failure replays without invoking the handler.
+            with pytest.raises(StepFailedError, match="boom"):
+                await engine.step(run_id, "k", _raising())
+
+    @pytest.mark.asyncio
+    async def test_inmemory_step_updates_run_timestamp_on_both_paths(self):
+        engine = InMemoryEngine()
+        run_id = await engine.start_run("wf", {})
+
+        await engine.step(run_id, "ok", _returning(1))
+        snap = await engine.get_run(run_id)
+        assert snap.updated_at == snap.steps[0].recorded_at
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await engine.step(run_id, "bad", _raising())
+        snap = await engine.get_run(run_id)
+        assert snap.updated_at == snap.steps[1].recorded_at
+
+    @pytest.mark.asyncio
+    async def test_inmemory_records_deep_copy_of_output(self):
+        engine = InMemoryEngine()
+        run_id = await engine.start_run("wf", {})
+        payload = {"v": [1]}
+
+        result = await engine.step(run_id, "k", _returning(payload))
+        result["v"].append(2)  # mutate what the handler returned
+
+        # The stored record holds its own copy of the handler's output.
+        snap = await engine.get_run(run_id)
+        assert snap.steps[0].output == {"v": [1]}
