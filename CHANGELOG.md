@@ -126,6 +126,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Workflow step execution defined once for the Delta and in-memory engines
+  (bead apx-xm5j).** A shared `_execute_uncached_step` in
+  `workflow/engine.py` now carries the cache-miss flow both `DeltaEngine.step`
+  and `InMemoryEngine.step` duplicated — monotonic timing around the handler,
+  `StepRecord` construction for the failed and completed outcomes, and
+  persistence on both paths before the result is returned or the handler's
+  exception re-raised. Each engine keeps its own cache lookup and persist
+  callback, and the in-memory engine's deep-copied record output and
+  `run.updated_at` refresh stay explicit parameters of the helper. No behavior
+  or public API change.
+
 - **Conversation load-or-create pipeline defined once for ChatAgent and
   ResponsesAgent (#1726).** A shared `_load_or_create_conv` in
   `_conversation.py` (next to `_save_conv_turn`) now carries the two-stage
