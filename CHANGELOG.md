@@ -136,6 +136,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **UC Delta tools-table setup defined once for the two tools writers (#1743).**
+  A shared `_ensure_tools_table` in `_publish.py` now carries the preamble
+  `publish_tools_to_registry` and `publish_standalone_tools_to_registry` each
+  repeated before their row writes — table-name validation, workspace-client
+  resolution, the 3-part `CREATE SCHEMA IF NOT EXISTS`, `_TOOLS_DDL` with its
+  warn-and-reraise, and the default governance tags with `kind="tools"`. The
+  per-writer differences stay explicit at each call site: the standalone
+  writer's deprecation warning (#1430) before the bootstrap, and each writer's
+  own delete-then-insert logic after it. No behavior or public API change.
+
 - **In-memory store batch insert and similarity ranking defined once for the
   memory and example stores (bead apx-ld9d).** Shared `_batch_embed_insert`
   and `_rank_candidates` in `_memory.py` now carry the pipelines
