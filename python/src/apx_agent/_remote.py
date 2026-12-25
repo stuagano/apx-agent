@@ -611,11 +611,23 @@ class RemoteDatabricksAgent(BaseAgent):
     async def run(self, messages: list[Message], request: Request) -> str:
         return await self._run_with_incoming_headers(messages, request.headers)
 
-    async def _run_with_incoming_headers(
+    async def _dispatch(
         self,
         messages: Sequence[Message | dict[str, Any]],
         incoming_headers: Mapping[str, str],
-    ) -> str:
+    ) -> Any:
+        """Shared transport selection for the text and control-aware run paths.
+
+        Performs header setup, the long-task stream branch, the Apps SDK
+        attempt (gated on no durable peer and no request-user token — the
+        SDK signs as the app SP and overwrites Authorization, #903) and the
+        direct-HTTP fallback. Returns the raw outcome so each caller keeps
+        its own parsing outside the transport fallback: a malformed payload
+        must not replay a call that may already have had tool effects.
+
+        Returns one of: streamed text (``str``, long-task only), the SDK
+        response envelope, or the raw HTTP reply dict.
+        """
         await self._init_quietly(self._obo_headers(incoming_headers))
         obo_headers = self._obo_headers(incoming_headers)
         corr_headers = self._correlation_headers()
@@ -636,24 +648,34 @@ class RemoteDatabricksAgent(BaseAgent):
         # durable peer has its own contract, so it always takes direct HTTP.
         if self._app_name and self._durable_url is None and not self._sdk_drops_user_token(obo_headers):
             try:
-                response = await self._post_via_sdk(messages, corr_headers)
+                return await self._post_via_sdk(messages, corr_headers)
             except Exception as exc:
                 logger.warning(
                     "DatabricksOpenAI call to apps/%s failed (%s), falling back to direct HTTP",
                     self._app_name,
                     exc,
                 )
-            else:
-                # Parse completed replies outside the transport fallback: an
-                # invalid payload must not replay a call with tool effects.
-                if not response.output_text:
-                    data = response.model_dump()
-                    if data_parts(data.get("custom_outputs")):
-                        return _reply_text(data, url=self._last_http_url, agent_name=self.name)
-                return response.output_text
 
         # Direct POST /responses (also the user-token path for Apps peers).
-        return await self._call_via_http(messages, {**obo_headers, **corr_headers})
+        return await self._post_via_http(messages, {**obo_headers, **corr_headers})
+
+    async def _run_with_incoming_headers(
+        self,
+        messages: Sequence[Message | dict[str, Any]],
+        incoming_headers: Mapping[str, str],
+    ) -> str:
+        outcome = await self._dispatch(messages, incoming_headers)
+        if isinstance(outcome, str):
+            return outcome
+        if isinstance(outcome, dict):
+            return _reply_text(outcome, url=self._last_http_url, agent_name=self.name)
+        # Parse the SDK reply outside the transport fallback: an invalid
+        # payload must not replay a call with tool effects.
+        if not outcome.output_text:
+            data = outcome.model_dump()
+            if data_parts(data.get("custom_outputs")):
+                return _reply_text(data, url=self._last_http_url, agent_name=self.name)
+        return outcome.output_text
 
     async def stream(self, messages: list[Message], request: Request) -> AsyncGenerator[str, None]:
         await self._init_quietly(self._obo_headers(request.headers))
@@ -959,8 +981,9 @@ class RemoteDatabricksAgent(BaseAgent):
         """Direct POST /invocations; return the raw reply.
 
         The structured body — needed to recover a control ``function_call`` item
-        (``_extract_remote_control``) as well as the answer text. ``_call_via_http``
-        wraps this for the text-only callers.
+        (``_extract_remote_control``) as well as the answer text — is what
+        ``_dispatch`` hands both run paths for their own parsing; ``_call_via_http``
+        keeps the text-wrapping form for direct callers.
         """
         if self._durable_url is not None:
             return await self._post_durable(messages, headers, self._durable_url)
@@ -1010,29 +1033,11 @@ class RemoteDatabricksAgent(BaseAgent):
         HTTP and ordinary SDK calls retain the response envelope, including
         business DataParts. Long-task continuation remains text-only.
         """
-        await self._init_quietly(self._obo_headers(incoming_headers))
-        obo_headers = self._obo_headers(incoming_headers)
-        corr_headers = self._correlation_headers()
-
-        if self._app_name and self._long_task:
+        outcome = await self._dispatch(messages, incoming_headers)
+        if isinstance(outcome, str):
             # Long-task continuation remains a text API; no structured guarantee.
-            # Stream directly rather than through _run_with_incoming_headers,
-            # which would rebuild headers and post the task a second time.
-            text = "".join([chunk async for chunk in self._stream_via_sdk(messages, corr_headers)])
-            return _RemoteReply(text=text, control=None)
-
-        # The Apps SDK signs as the calling app's SP, so a request-user token
-        # goes straight to direct HTTP (same as a peer with no app name).
-        if self._app_name and self._durable_url is None and not self._sdk_drops_user_token(obo_headers):
-            try:
-                response = await self._post_via_sdk(messages, corr_headers)
-            except Exception as exc:
-                logger.warning("SDK call failed (%s); falling back to direct HTTP", exc)
-                data = await self._post_via_http(messages, {**obo_headers, **corr_headers})
-            else:
-                data = response.model_dump()
-        else:
-            data = await self._post_via_http(messages, {**obo_headers, **corr_headers})
+            return _RemoteReply(text=outcome, control=None)
+        data = outcome if isinstance(outcome, dict) else outcome.model_dump()
         parts = data_parts(data.get("custom_outputs"))
         return _RemoteReply(
             text=_reply_text(data, url=self._last_http_url, agent_name=self.name),
