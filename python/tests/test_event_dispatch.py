@@ -719,7 +719,8 @@ def test_skipped_event_type_renames_the_skip_event_per_subscriber() -> None:
     sink = _RecordingSink()
     invokers = {"watcher": _sync_invoker(calls, {}), "other": _sync_invoker(calls, {})}
     dispatcher = EventDispatcher(sink, registry_subscribers(spec, invokers))
-    dispatcher.emit(_event("source", {"n": 1}, request_id="r1"))
+    first = _event("source", {"n": 1}, request_id="r1")
+    dispatcher.emit(first)
     duplicate = _event("source", {"n": 1}, request_id="r1")
     dispatcher.emit(duplicate)
     dispatcher.drain()
@@ -729,7 +730,12 @@ def test_skipped_event_type_renames_the_skip_event_per_subscriber() -> None:
     assert "watcher.skipped" in types and "subscription.skipped" in types
     skipped = [e for e in sink.events if e["type"] == "watcher.skipped"][0]
     assert skipped["reason"] == "duplicate"
-    assert skipped["parent_event_id"] == sink.events[1]["event_id"]  # the duplicate event's id
+    # emit assigns event_id in place, so the duplicate is identified by id, not
+    # by sink position: the loop may forward the first event's subscriber
+    # outputs before the second emit's forward lands (#1748).
+    forwarded = [e for e in sink.events if e["agent"] == "source" and e["type"] == "step.output"]
+    assert [e["event_id"] for e in forwarded] == [first["event_id"], duplicate["event_id"]]
+    assert skipped["parent_event_id"] == duplicate["event_id"]  # the duplicate event's id
 
 
 def test_top_level_subscription_dispatches_like_a_leaf_one() -> None:
