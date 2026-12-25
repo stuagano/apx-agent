@@ -126,6 +126,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **GitHub Actions job bootstrap and staging profile step defined once across
+  the CI workflow templates (#1744).** Shared `_GH_JOB_BOOTSTRAP` and
+  `_GH_CI_PROFILE_STEP` step-block constants in `_ci_templates.py` now carry
+  the checkout / setup-uv / Python 3.11 / optional `FRAMEWORK_REPO_TOKEN`
+  private-pin rewrites / `uv sync --group dev` preamble that all five GitHub
+  jobs (`unit-tests`, `validate-and-deploy-staging`, `deploy-prod`, and the
+  preview `up` and `down`) repeated, and the `~/.databrickscfg` `[ci]`-profile
+  writer both preview jobs repeated. The workflow templates are composed from
+  the blocks by plain string concatenation, each job's remaining steps stay
+  explicit at the template, and the rendered files are byte-identical —
+  pinned by digest in `test_ci_and_pinning.py` (bead apx-tkcm). No behavior
+  or public API change.
+
 - **UC Delta agent-registry table setup and ownership gate defined once for
   the three registry writers (#1731).** A shared `_prepare_registry_write` in
   `_publish.py` now carries the preamble `publish_to_registry`,
