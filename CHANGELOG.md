@@ -136,6 +136,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Lakebase vector-store construction defined once for the memory and
+  example builders (#1755).** A shared `_build_lakebase_vector_store` in
+  `_memory_wiring.py` now carries the pipeline `_build_memory_store` and
+  `_build_example_store` each duplicated — `build_lakebase_engine`,
+  `make_embedding_fn` and the store constructor with `embedding_dim`,
+  `table_name or <default>`, `auto_create` and `ensure_extension`. Each
+  caller passes its own store class and default table (`apx_memories` /
+  `apx_examples`) and keeps its own validation, deprecation warning and
+  unset-`$ENV_VAR` fail-open behavior. No behavior or public API change.
+
 - **Per-table OKF markdown enrichment loop defined once for
   `apply_table_enrichment` and `apply_uc_comments` (#1734).** A shared
   `_apply_per_table` in `_okf.py` now carries the pipeline both functions

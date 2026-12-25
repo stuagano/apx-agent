@@ -42,6 +42,33 @@ def _warn_lakebase_deprecated(kind: str) -> None:
     logger.warning("%s type='lakebase': %s", kind, LAKEBASE_DEPRECATION)
 
 
+def _build_lakebase_vector_store(
+    ws: Any, cfg: Any, host: str, store_cls: Any, default_table: str
+) -> Any:
+    """Build a Lakebase vector store — shared by the memory and example builders.
+
+    Carries the pipeline both duplicated: ``build_lakebase_engine``,
+    ``make_embedding_fn`` and the store constructor (``engine``,
+    ``embedding_fn``, ``embedding_dim``, ``table_name or default_table``,
+    ``auto_create``, ``ensure_extension``). Callers keep their own validation,
+    deprecation warning and unset-``$ENV_VAR`` fail-open behavior, and pass
+    their own store class and default table.
+    """
+    from ._embeddings import make_embedding_fn  # noqa: PLC0415
+    from ._lakebase_engine import build_lakebase_engine  # noqa: PLC0415
+
+    engine = build_lakebase_engine(ws=ws, database=cfg.database, host=host)
+    embed_fn = make_embedding_fn(ws, cfg.embedding_model)
+    return store_cls(
+        engine=engine,
+        embedding_fn=embed_fn,
+        embedding_dim=cfg.embedding_dim,
+        table_name=cfg.table_name or default_table,
+        auto_create=cfg.auto_create,
+        ensure_extension=cfg.ensure_extension,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Store factories
 # ---------------------------------------------------------------------------
@@ -90,19 +117,10 @@ def _build_memory_store(cfg: Any, ws: Any | None) -> Any:
             raise ValueError(
                 "memory= type='lakebase' requires embedding_dim."
             )
-        from ._lakebase_engine import build_lakebase_engine  # noqa: PLC0415
-        from ._embeddings import make_embedding_fn  # noqa: PLC0415
         from ._memory_lakebase import LakebaseMemoryStore  # noqa: PLC0415
 
-        engine = build_lakebase_engine(ws=ws, database=cfg.database, host=host)
-        embed_fn = make_embedding_fn(ws, cfg.embedding_model)
-        return LakebaseMemoryStore(
-            engine=engine,
-            embedding_fn=embed_fn,
-            embedding_dim=cfg.embedding_dim,
-            table_name=cfg.table_name or "apx_memories",
-            auto_create=cfg.auto_create,
-            ensure_extension=cfg.ensure_extension,
+        return _build_lakebase_vector_store(
+            ws, cfg, host, LakebaseMemoryStore, "apx_memories"
         )
 
     if cfg.type == "managed":
@@ -161,21 +179,10 @@ def _build_example_store(cfg: Any, ws: Any | None) -> Any | None:
             raise ValueError(
                 "example= type='lakebase' requires embedding_model and embedding_dim."
             )
-        from ._lakebase_engine import build_lakebase_engine  # noqa: PLC0415
-        from ._embeddings import make_embedding_fn  # noqa: PLC0415
         from ._example_lakebase import LakebaseExampleStore  # noqa: PLC0415
 
-        engine = build_lakebase_engine(ws=ws, database=cfg.database, host=host)
-        embed_fn = make_embedding_fn(ws, cfg.embedding_model)
-        # LakebaseExampleStore.__init__(engine, embedding_fn, embedding_dim, table_name,
-        # auto_create, ensure_extension) — verified against _example_lakebase.py:154-177.
-        return LakebaseExampleStore(
-            engine=engine,
-            embedding_fn=embed_fn,
-            embedding_dim=cfg.embedding_dim,
-            table_name=cfg.table_name or "apx_examples",
-            auto_create=cfg.auto_create,
-            ensure_extension=cfg.ensure_extension,
+        return _build_lakebase_vector_store(
+            ws, cfg, host, LakebaseExampleStore, "apx_examples"
         )
 
     raise ValueError(
