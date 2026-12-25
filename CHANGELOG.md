@@ -136,6 +136,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **GitHub Actions job bootstrap and staging profile step defined once across
+  the CI workflow templates (#1744).** Shared `_GH_JOB_BOOTSTRAP` and
+  `_GH_CI_PROFILE_STEP` step-block constants in `_ci_templates.py` now carry
+  the checkout / setup-uv / Python 3.11 / optional `FRAMEWORK_REPO_TOKEN`
+  private-pin rewrites / `uv sync --group dev` preamble that all five GitHub
+  jobs (`unit-tests`, `validate-and-deploy-staging`, `deploy-prod`, and the
+  preview `up` and `down`) repeated, and the `~/.databrickscfg` `[ci]`-profile
+  writer both preview jobs repeated. The workflow templates are composed from
+  the blocks by plain string concatenation, each job's remaining steps stay
+  explicit at the template, and the rendered files are byte-identical —
+  pinned by digest in `test_ci_and_pinning.py` (bead apx-tkcm). No behavior
+  or public API change.
+
+
 - **ChatAgent per-turn setup defined once for `predict` and `predict_stream`
   (bead apx-mn5n).** A shared `_prepare_turn` + `_turn_graph` pair on the
   served ChatAgent now carries the setup both entry points repeated —
