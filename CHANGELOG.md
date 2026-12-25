@@ -136,6 +136,19 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **ResponsesAgent per-turn setup defined once for the invoke and stream
+  handlers (#1741).** A shared `_prepare_turn` context manager in
+  `_responses_agent.py` now carries the setup `non_streaming` and `streaming`
+  each repeated before their turn — dict-request coercion, the capture-
+  processor install, tenant resolution and principal-scoped session keys,
+  request-context validation, conversation load/create, AGENT span entry,
+  OBO workspace/headers resolution and `user_hash`, tenant opening, trace
+  session + response-id stamping, compaction, `graph_input` build, and the
+  openai-compat fallback decision (non-`LlmAgent` and governance-guard
+  refusals with their warnings). The handlers keep their own span identity —
+  name, `OPERATION`, `MODEL_STREAMING` — their execution path and their
+  response/event assembly, all unchanged.
+
 - **UC Delta tools-table setup defined once for the two tools writers (#1743).**
   A shared `_ensure_tools_table` in `_publish.py` now carries the preamble
   `publish_tools_to_registry` and `publish_standalone_tools_to_registry` each
