@@ -126,6 +126,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Fleet action orchestration defined once for tag, repoint and backfill
+  (#1736).** A shared `_run_fleet_action` in `cli.py` now carries the pipeline
+  `fleet tag` and `fleet repoint` (and the hidden `fleet redeploy` alias) each
+  duplicated — the `--schema`/`--catalog` validation, `_require_sdk` plus
+  `_fleet_resolve`, the empty-selection text/JSON handling, the per-agent
+  `try/except` `AgentOutcome` loop (repoint's `--fail-fast` stop included) and
+  the summary rendering with its non-zero `SystemExit`. Each command passes its
+  own per-agent action, and `fleet backfill` reuses the shared rendering tail
+  (with its dry-run note) instead of repeating it. Dry-run, `--fail-fast`,
+  text/JSON output and exit codes are unchanged. No public API change.
+
 - **Conversation load-or-create pipeline defined once for ChatAgent and
   ResponsesAgent (#1726).** A shared `_load_or_create_conv` in
   `_conversation.py` (next to `_save_conv_turn`) now carries the two-stage
