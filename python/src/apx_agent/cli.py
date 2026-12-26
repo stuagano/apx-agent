@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, cast
 import click
 
 if TYPE_CHECKING:
-    from . import _handoff, _handoff_compare
+    from . import _fleet, _handoff, _handoff_compare
     from ._apps_authorization import (
         AppDependency,
         AppFamilyPermissions,
@@ -7214,6 +7214,35 @@ def eval_dataset_add_cmd(name: str, evalsets: tuple[str, ...], from_traces: bool
     click.echo(f"Score it with: apx-agent eval run {name}")
 
 
+class _LoadedEvalDataset(NamedTuple):
+    """Rows behind a DATASET argument plus the managed UC dataset (None for a file)."""
+    data: "Any"
+    managed: "Any"
+
+
+def _load_eval_dataset(dataset: str) -> _LoadedEvalDataset:
+    """Resolve a DATASET argument: a local eval file or a UC eval dataset name.
+
+    Shared by `eval genie-space` and `handoff compare` so the file-or-dataset
+    decision, its errors and the managed dataset they record cannot drift.
+    """
+    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
+
+    path = Path(dataset)
+    if path.exists():
+        return _LoadedEvalDataset(data=eval_rows_from_file(path), managed=None)
+    if not is_dataset_name(dataset):
+        raise click.BadParameter(
+            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
+            param_hint="DATASET",
+        )
+    try:
+        managed = get_eval_dataset(dataset)
+    except EvalDatasetError as e:
+        raise click.ClickException(str(e)) from e
+    return _LoadedEvalDataset(data=managed, managed=managed)
+
+
 @eval_group.command("genie-space")
 @click.argument("space_id")
 @click.argument("dataset")
@@ -7237,25 +7266,9 @@ def eval_genie_space_cmd(space_id: str, dataset: str, experiment: str | None,
     are scored with the Genie scorer bundle. The run is tagged with the
     dataset it scored (apx.eval_dataset.*).
     """
-    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
     from ._genie_eval import GenieEvalError, evaluate_genie_space
 
-    path = Path(dataset)
-    data: Any
-    managed: Any = None
-    if path.exists():
-        data = eval_rows_from_file(path)
-    elif is_dataset_name(dataset):
-        try:
-            managed = get_eval_dataset(dataset)
-        except EvalDatasetError as e:
-            raise click.ClickException(str(e)) from e
-        data = managed
-    else:
-        raise click.BadParameter(
-            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
-            param_hint="DATASET",
-        )
+    data, managed = _load_eval_dataset(dataset)
     effective_experiment = experiment or _read_apx_agent_config().get("experiment")
     try:
         result = evaluate_genie_space(
@@ -13355,7 +13368,6 @@ def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: st
 
     from . import _handoff_compare
     from ._eval import _default_scorers
-    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
 
     if (current_url is None) == (current_callable is None):
         raise click.UsageError("Pass exactly one of --current-url or --current-callable.")
@@ -13367,22 +13379,7 @@ def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: st
             "Create one with `apx-agent handoff generate --create`."
         )
 
-    path = Path(dataset)
-    data: Any
-    managed: Any = None
-    if path.exists():
-        data = eval_rows_from_file(path)
-    elif is_dataset_name(dataset):
-        try:
-            managed = get_eval_dataset(dataset)
-        except EvalDatasetError as e:
-            raise click.ClickException(str(e)) from e
-        data = managed
-    else:
-        raise click.BadParameter(
-            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
-            param_hint="DATASET",
-        )
+    data, managed = _load_eval_dataset(dataset)
     if max_turns is not None:
         data = data[:max_turns] if isinstance(data, list) else data.to_df().head(max_turns)
     case_count = len(data) if isinstance(data, list) else 0
@@ -16755,6 +16752,71 @@ def fleet_list_cmd(
                    f"{(a.app_name or '-'):<22}  {labels}")
 
 
+def _render_fleet_summary(
+    outcomes: list[_fleet.AgentOutcome],
+    apply: bool,
+    fmt: str,
+    dry_run_note: str | None = None,
+) -> None:
+    """Shared fleet tail: render outcomes, print, exit non-zero on failure."""
+    from apx_agent import _fleet
+
+    render = _fleet.render_summary_json if fmt == "json" else _fleet.render_summary
+    rendered = render(outcomes, apply=apply)
+    click.echo(rendered.text)
+    if dry_run_note and not apply and fmt != "json":
+        click.echo(dry_run_note)
+    if rendered.exit_code:
+        raise SystemExit(rendered.exit_code)
+
+
+def _run_fleet_action(
+    profile: str | None,
+    *,
+    catalog: str | None,
+    schema: str | None,
+    name_glob: str | None,
+    where_exprs: tuple[str, ...],
+    uc_names: tuple[str, ...],
+    apply: bool,
+    fmt: str,
+    action: Callable[[Any], _fleet.AgentOutcome],
+    fail_fast: bool = False,
+) -> None:
+    """Shared fleet orchestration for the selection-based fleet commands.
+
+    Validates --schema/--catalog, connects and resolves the selection, handles
+    the empty selection, runs `action` per agent (any exception becomes a
+    `failed` outcome, optionally stopping at the first with `fail_fast`), and
+    renders the summary with its non-zero exit code.
+    """
+    from apx_agent import _fleet
+
+    if schema and not catalog:
+        raise click.UsageError("--schema requires --catalog.")
+    ws = _require_sdk(profile)
+    agents_ = _fleet_resolve(
+        ws, catalog=catalog, schema=schema, name_glob=name_glob,
+        where_exprs=where_exprs, uc_names=uc_names,
+    )
+    if not agents_:
+        if fmt == "json":
+            click.echo(_fleet.render_summary_json([], apply=apply).text)
+            return
+        click.echo("No agents matched the selection.")
+        return
+
+    outcomes: list[_fleet.AgentOutcome] = []
+    for a in agents_:
+        try:
+            outcomes.append(action(a))
+        except Exception as e:  # continue + report
+            outcomes.append(_fleet.AgentOutcome(a.uc_name, "failed", str(e)))
+            if fail_fast:
+                break
+    _render_fleet_summary(outcomes, apply=apply, fmt=fmt)
+
+
 @fleet.command("tag")
 @_fleet_select_options
 @click.option("--set", "set_pairs", multiple=True,
@@ -16795,41 +16857,26 @@ def fleet_tag_cmd(
                 "fleet tag only writes user labels (apx.label.*)."
             )
 
-    ws = _require_sdk(profile)
-    agents_ = _fleet_resolve(
-        ws, catalog=catalog, schema=schema, name_glob=name_glob,
-        where_exprs=where_exprs, uc_names=uc_names,
-    )
-    if not agents_:
-        if fmt == "json":
-            click.echo(_fleet.render_summary_json([], apply=apply).text)
-            return
-        click.echo("No agents matched the selection.")
-        return
-
     from mlflow.tracking import MlflowClient
     client = MlflowClient() if apply else None
 
-    outcomes: list[_fleet.AgentOutcome] = []
-    for a in agents_:
+    def _tag_one(a: Any) -> _fleet.AgentOutcome:
         changes = [f"+{_fleet.to_label_key(k)}={v}" for k, v in sets.items()]
         changes += [f"-{_fleet.to_label_key(k)}" for k in remove_keys]
-        try:
-            if apply:
-                assert client is not None
-                for k, v in sets.items():
-                    client.set_registered_model_tag(a.uc_name, _fleet.to_label_key(k), v)
-                for k in remove_keys:
-                    client.delete_registered_model_tag(a.uc_name, _fleet.to_label_key(k))
-            outcomes.append(_fleet.AgentOutcome(a.uc_name, "ok", " ".join(changes)))
-        except Exception as e:  # continue + report
-            outcomes.append(_fleet.AgentOutcome(a.uc_name, "failed", str(e)))
+        if apply:
+            assert client is not None
+            for k, v in sets.items():
+                client.set_registered_model_tag(a.uc_name, _fleet.to_label_key(k), v)
+            for k in remove_keys:
+                client.delete_registered_model_tag(a.uc_name, _fleet.to_label_key(k))
+        return _fleet.AgentOutcome(a.uc_name, "ok", " ".join(changes))
 
-    render = _fleet.render_summary_json if fmt == "json" else _fleet.render_summary
-    rendered = render(outcomes, apply=apply)
-    click.echo(rendered.text)
-    if rendered.exit_code:
-        raise SystemExit(rendered.exit_code)
+    _run_fleet_action(
+        profile,
+        catalog=catalog, schema=schema, name_glob=name_glob,
+        where_exprs=where_exprs, uc_names=uc_names,
+        apply=apply, fmt=fmt, action=_tag_one,
+    )
 
 
 @fleet.command("backfill")
@@ -16889,13 +16936,10 @@ def fleet_backfill_cmd(
         except Exception as e:
             outcomes.append(_fleet.AgentOutcome(uc, "failed", str(e)))
 
-    render = _fleet.render_summary_json if fmt == "json" else _fleet.render_summary
-    rendered = render(outcomes, apply=apply)
-    click.echo(rendered.text)
-    if not apply and fmt != "json":
-        click.echo("Note: backfill cannot reconstruct tools/resources/metadata.")
-    if rendered.exit_code:
-        raise SystemExit(rendered.exit_code)
+    _render_fleet_summary(
+        outcomes, apply=apply, fmt=fmt,
+        dry_run_note="Note: backfill cannot reconstruct tools/resources/metadata.",
+    )
 
 
 def _do_fleet_repoint(
@@ -16912,48 +16956,25 @@ def _do_fleet_repoint(
     """Shared by `fleet repoint` and the deprecated `fleet redeploy` alias."""
     from apx_agent import _apps_registry, _fleet
 
-    if schema and not catalog:
-        raise click.UsageError("--schema requires --catalog.")
-    ws = _require_sdk(profile)
-    agents_ = _fleet_resolve(
-        ws, catalog=catalog, schema=schema, name_glob=name_glob,
+    def _repoint_one(a: Any) -> _fleet.AgentOutcome:
+        latest = _apps_registry.get_latest_prod_version(a.uc_name)
+        current = _apps_registry.get_prod_alias_version(a.uc_name)
+        if latest is None:
+            return _fleet.AgentOutcome(
+                a.uc_name, "skipped",
+                "no prod-tagged versions (never prod-deployed)")
+        if latest == current:
+            return _fleet.AgentOutcome(a.uc_name, "skipped", f"already @{latest}")
+        if apply:
+            _apps_registry.set_prod_alias_version(a.uc_name, latest)
+        return _fleet.AgentOutcome(a.uc_name, "ok", f"{current or '-'} -> {latest}")
+
+    _run_fleet_action(
+        profile,
+        catalog=catalog, schema=schema, name_glob=name_glob,
         where_exprs=where_exprs, uc_names=uc_names,
+        apply=apply, fmt=fmt, action=_repoint_one, fail_fast=fail_fast,
     )
-    if not agents_:
-        if fmt == "json":
-            click.echo(_fleet.render_summary_json([], apply=apply).text)
-            return
-        click.echo("No agents matched the selection.")
-        return
-
-    outcomes: list[_fleet.AgentOutcome] = []
-    for a in agents_:
-        try:
-            latest = _apps_registry.get_latest_prod_version(a.uc_name)
-            current = _apps_registry.get_prod_alias_version(a.uc_name)
-            if latest is None:
-                outcomes.append(_fleet.AgentOutcome(
-                    a.uc_name, "skipped",
-                    "no prod-tagged versions (never prod-deployed)"))
-                continue
-            if latest == current:
-                outcomes.append(_fleet.AgentOutcome(
-                    a.uc_name, "skipped", f"already @{latest}"))
-                continue
-            if apply:
-                _apps_registry.set_prod_alias_version(a.uc_name, latest)
-            outcomes.append(_fleet.AgentOutcome(
-                a.uc_name, "ok", f"{current or '-'} -> {latest}"))
-        except Exception as e:
-            outcomes.append(_fleet.AgentOutcome(a.uc_name, "failed", str(e)))
-            if fail_fast:
-                break
-
-    render = _fleet.render_summary_json if fmt == "json" else _fleet.render_summary
-    rendered = render(outcomes, apply=apply)
-    click.echo(rendered.text)
-    if rendered.exit_code:
-        raise SystemExit(rendered.exit_code)
 
 
 @fleet.command("repoint")

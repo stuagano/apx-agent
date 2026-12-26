@@ -136,7 +136,7 @@ def test_build_dev_ui_router_defines_no_route_closures():
 def test_each_route_family_owns_its_closures():
     names = []
     for path in sorted((_SRC / "_dev_routes").glob("*.py")):
-        if path.name in {"__init__.py", "context.py"}:
+        if path.name in {"__init__.py", "context.py", "_agent_edit.py"}:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         register = next(

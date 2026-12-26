@@ -123,6 +123,21 @@ def test_add_batch_empty_returns_empty() -> None:
     assert store.add_batch([]) == []
 
 
+def test_add_batch_embeds_input_fields_in_one_batched_call() -> None:
+    calls: list[list[str]] = []
+
+    def fn(texts: Sequence[str]) -> list[list[float]]:
+        calls.append(list(texts))
+        return [[float(len(texts)), 0.0] for _ in texts]
+
+    store = InMemoryExampleStore(embedding_fn=fn)
+    exs = store.add_batch([make_input(input="q1"), make_input(input="q2")])
+    assert calls == [["q1", "q2"]]
+    assert [e.input for e in exs] == ["q1", "q2"]
+    assert exs[0].embedding == (2.0, 0.0)
+    assert exs[1].embedding == (2.0, 0.0)
+
+
 def test_update_applies_patch_and_bumps_updated_at() -> None:
     store = InMemoryExampleStore()
     ex = store.add(make_input(output="old"))

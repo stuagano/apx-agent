@@ -1435,6 +1435,43 @@ async def _close_mcp_lifecycle(app: FastAPI, state_key: str, mount: str) -> None
         logger.warning("%s: clean shutdown failed: %s", mount, exc)
 
 
+async def _start_mcp_lifecycle(
+    app: FastAPI,
+    agent: BaseAgent,
+    config: AgentConfig | None,
+    pyproject_path: str | None,
+    state_key: str,
+    mount: str,
+) -> None:
+    """Shared MCP-mount startup: set up the agent, mount /mcp, enter the lifecycle.
+
+    On any failure, records ``app.state.mcp_mount_error`` and leaves the routes
+    to 503. Mirrors :func:`_close_mcp_lifecycle`.
+    """
+    ctx = await setup_agent(app, agent, config, pyproject_path=pyproject_path)
+    if ctx is None:
+        logger.info("%s: no agent config — /mcp will 503", mount)
+        return
+    try:
+        mcp_lifecycle = await _setup_mcp(app, ctx)
+    except Exception as exc:  # pragma: no cover — defensive
+        # _setup_mcp swallows its own errors; this only fires on something
+        # truly unexpected. Record it as a real degradation.
+        app.state.mcp_mount_error = str(exc)
+        logger.warning("%s: MCP setup failed (%s) — /mcp will 503", mount, exc)
+        return
+    cm = mcp_lifecycle.__aenter__()
+    try:
+        await cm
+    except Exception as exc:  # pragma: no cover
+        app.state.mcp_mount_error = str(exc)
+        logger.warning("%s: failed to enter MCP lifecycle: %s", mount, exc)
+        setattr(app.state, state_key, None)
+        return
+    setattr(app.state, state_key, mcp_lifecycle)
+    logger.info("%s: /mcp ready (HTTP + SSE)", mount)
+
+
 def mount_mcp_endpoints(
     app: FastAPI,
     agent: BaseAgent,
@@ -1524,31 +1561,9 @@ def mount_mcp_endpoints(
         except Exception as exc:  # pragma: no cover — defensive
             logger.debug("Trace-capture processor install skipped: %s", exc)
 
-        ctx = await setup_agent(app, agent, config, pyproject_path=pyproject_path)
-        if ctx is None:
-            logger.info("mount_mcp_endpoints: no agent config — /mcp will 503")
-            return
-        try:
-            mcp_lifecycle = await _setup_mcp(app, ctx)
-        except Exception as exc:  # pragma: no cover — defensive
-            # _setup_mcp swallows its own errors; this only fires on something
-            # truly unexpected. Record it as a real degradation.
-            app.state.mcp_mount_error = str(exc)
-            logger.warning(
-                "mount_mcp_endpoints: MCP setup failed (%s) — /mcp will 503",
-                exc,
-            )
-            return
-        cm = mcp_lifecycle.__aenter__()
-        try:
-            await cm
-        except Exception as exc:  # pragma: no cover
-            app.state.mcp_mount_error = str(exc)
-            logger.warning("mount_mcp_endpoints: failed to enter MCP lifecycle: %s", exc)
-            setattr(app.state, _state_key, None)
-            return
-        setattr(app.state, _state_key, mcp_lifecycle)
-        logger.info("mount_mcp_endpoints: /mcp ready (HTTP + SSE)")
+        await _start_mcp_lifecycle(
+            app, agent, config, pyproject_path, _state_key, "mount_mcp_endpoints"
+        )
 
     async def _apx_mount_shutdown() -> None:
         await _close_mcp_lifecycle(app, _state_key, "mount_mcp_endpoints")
@@ -1571,29 +1586,9 @@ def mount_durable_protocol(
     _state_key = "_apx_durable_protocol_state"
 
     async def _startup() -> None:
-        ctx = await setup_agent(app, agent, config, pyproject_path=pyproject_path)
-        if ctx is None:
-            logger.info("mount_durable_protocol: no agent config \u2014 /mcp will 503")
-            return
-        try:
-            mcp_lifecycle = await _setup_mcp(app, ctx)
-        except Exception as exc:  # pragma: no cover \u2014 defensive
-            app.state.mcp_mount_error = str(exc)
-            logger.warning(
-                "mount_durable_protocol: MCP setup failed (%s) \u2014 /mcp will 503",
-                exc,
-            )
-            return
-        cm = mcp_lifecycle.__aenter__()
-        try:
-            await cm
-        except Exception as exc:  # pragma: no cover
-            app.state.mcp_mount_error = str(exc)
-            logger.warning("mount_durable_protocol: failed to enter MCP lifecycle: %s", exc)
-            setattr(app.state, _state_key, None)
-            return
-        setattr(app.state, _state_key, mcp_lifecycle)
-        logger.info("mount_durable_protocol: /mcp ready (HTTP + SSE)")
+        await _start_mcp_lifecycle(
+            app, agent, config, pyproject_path, _state_key, "mount_durable_protocol"
+        )
 
     async def _shutdown() -> None:
         await _close_mcp_lifecycle(app, _state_key, "mount_durable_protocol")
