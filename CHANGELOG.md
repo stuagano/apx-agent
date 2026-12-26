@@ -136,6 +136,17 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **MCP mount lifecycle startup defined once for the two mounts (bead
+  apx-9i9n).** A shared `_start_mcp_lifecycle` in `_wiring.py` (next to
+  `_close_mcp_lifecycle`) now carries the lifespan startup both
+  `mount_mcp_endpoints` and `mount_durable_protocol` duplicated —
+  `setup_agent`, the no-agent-config early return, `_setup_mcp` with
+  `app.state.mcp_mount_error` recording, entering the MCP lifecycle with the
+  same failure handling and state cleanup, and the ready log. Each mount keeps
+  its own log prefix and `app.state` key, and `mount_mcp_endpoints`'s MLflow
+  autolog and trace-capture preamble stays in its own startup handler before
+  the shared call. No behavior or public API change.
+
 - **GitHub Actions job bootstrap and staging profile step defined once across
   the CI workflow templates (#1744).** Shared `_GH_JOB_BOOTSTRAP` and
   `_GH_CI_PROFILE_STEP` step-block constants in `_ci_templates.py` now carry
