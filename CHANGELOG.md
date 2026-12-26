@@ -136,6 +136,21 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **agent.py edit pipeline defined once for the five dev-UI mutation routes
+  (#1747).** A shared `_edit_agent_source` in `_dev_routes/_agent_edit.py` now
+  carries the find, read, transform, compile, write and upload flow that
+  `setup_save_agents`, `setup_set_agent_pattern` and `setup_compose` in
+  `setup.py` and `create_new_tool` and `delete_tool` in `tools.py` each
+  repeated — with the `compile(..., "exec")` check always running before any
+  write. The helper reports outcomes (`_AgentEditResult`, plus the
+  `_AgentEditSkip` a route's transform raises to keep its own early returns)
+  instead of choosing responses: the setup routes keep their 404, their
+  syntax/transform replies and the skip-when-unchanged write condition, the
+  tools routes keep their default-status not-found and syntax replies and
+  always write, and `delete_tool` still compiles as `agent_router.py`. No
+  behavior or public API change.
+
+
 - **File-or-UC eval dataset resolution defined once for `eval genie-space` and
   `handoff compare` (#1746).** A shared `_load_eval_dataset` in `cli.py` now
   carries the DATASET resolution both commands repeated line for line — a
