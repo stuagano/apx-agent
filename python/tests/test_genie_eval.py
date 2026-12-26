@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from apx_agent._eval_datasets import EvalDatasetError
 from apx_agent._genie_access import SpaceBinding, SpaceReport
 from apx_agent._genie_eval import GenieEvalError, evaluate_genie_space
 from apx_agent.cli import main
@@ -188,6 +189,17 @@ def test_cli_genie_space_rejects_a_bad_dataset_reference():
     result = CliRunner().invoke(main, ["eval", "genie-space", "sp-1", "missing.jsonl"])
     assert result.exit_code == 2
     assert "neither an existing file nor a catalog.schema.table" in result.output
+
+
+def test_cli_genie_space_surfaces_dataset_errors(monkeypatch):
+    def raise_error(name: str) -> Any:
+        raise EvalDatasetError("main.evals.genie is not readable: no SELECT grant")
+
+    monkeypatch.setattr("apx_agent._eval_datasets.get_eval_dataset", raise_error)
+    result = CliRunner().invoke(main, ["eval", "genie-space", "sp-1", "main.evals.genie"])
+    assert result.exit_code == 1
+    assert "no SELECT grant" in result.output
+    assert "Traceback" not in result.output
 
 
 # ---------------------------------------------------------------------------

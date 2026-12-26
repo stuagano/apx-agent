@@ -146,6 +146,118 @@ All notable changes to apx-agent. Format loosely follows
   `apx_examples`) and keeps its own validation, deprecation warning and
   unset-`$ENV_VAR` fail-open behavior. No behavior or public API change.
 
+- **Eval MLflow bootstrap shared by `evaluate` and `eval_against_endpoint`
+  (#1753).** A private `_mlflow_eval_bootstrap` in `_eval.py` now carries the
+  pipeline both entry points duplicated — the lazy `import mlflow` with the
+  `apx-agent[eval]` install hint naming the caller, and the
+  `mlflow.set_experiment(experiment)` call wrapped in `RuntimeError` (only
+  `evaluate` appends the Databricks workspace-path hint) — and a shared
+  `_eval_with_recorded_versions` resolves default scorers and dispatches
+  through `_evaluate_versioned` so both runs record the same resolved +
+  pinned-judge versions. Each entry point keeps its own predict and
+  pinned-prompt setup, so behavior and the public API are unchanged
+  (bead apx-hp89).
+
+- **agent.py edit pipeline defined once for the five dev-UI mutation routes
+  (#1747).** A shared `_edit_agent_source` in `_dev_routes/_agent_edit.py` now
+  carries the find, read, transform, compile, write and upload flow that
+  `setup_save_agents`, `setup_set_agent_pattern` and `setup_compose` in
+  `setup.py` and `create_new_tool` and `delete_tool` in `tools.py` each
+  repeated — with the `compile(..., "exec")` check always running before any
+  write. The helper reports outcomes (`_AgentEditResult`, plus the
+  `_AgentEditSkip` a route's transform raises to keep its own early returns)
+  instead of choosing responses: the setup routes keep their 404, their
+  syntax/transform replies and the skip-when-unchanged write condition, the
+  tools routes keep their default-status not-found and syntax replies and
+  always write, and `delete_tool` still compiles as `agent_router.py`. No
+  behavior or public API change.
+
+
+- **File-or-UC eval dataset resolution defined once for `eval genie-space` and
+  `handoff compare` (#1746).** A shared `_load_eval_dataset` in `cli.py` now
+  carries the DATASET resolution both commands repeated line for line — a
+  local file read with `eval_rows_from_file`, a `catalog.schema.table` name
+  fetched with `get_eval_dataset` (`EvalDatasetError` surfaced as a
+  `click.ClickException`), and the `click.BadParameter` fallthrough with
+  `param_hint="DATASET"` — and hands back the managed dataset (`None` for a
+  file) each command records afterwards. The commands keep their names,
+  options, exit codes and messages, and `eval run` keeps its own EVALSET
+  resolution (bead apx-i5b1). No behavior or public API change.
+
+- **MCP mount lifecycle startup defined once for the two mounts (bead
+  apx-9i9n).** A shared `_start_mcp_lifecycle` in `_wiring.py` (next to
+  `_close_mcp_lifecycle`) now carries the lifespan startup both
+  `mount_mcp_endpoints` and `mount_durable_protocol` duplicated —
+  `setup_agent`, the no-agent-config early return, `_setup_mcp` with
+  `app.state.mcp_mount_error` recording, entering the MCP lifecycle with the
+  same failure handling and state cleanup, and the ready log. Each mount keeps
+  its own log prefix and `app.state` key, and `mount_mcp_endpoints`'s MLflow
+  autolog and trace-capture preamble stays in its own startup handler before
+  the shared call. No behavior or public API change.
+
+- **GitHub Actions job bootstrap and staging profile step defined once across
+  the CI workflow templates (#1744).** Shared `_GH_JOB_BOOTSTRAP` and
+  `_GH_CI_PROFILE_STEP` step-block constants in `_ci_templates.py` now carry
+  the checkout / setup-uv / Python 3.11 / optional `FRAMEWORK_REPO_TOKEN`
+  private-pin rewrites / `uv sync --group dev` preamble that all five GitHub
+  jobs (`unit-tests`, `validate-and-deploy-staging`, `deploy-prod`, and the
+  preview `up` and `down`) repeated, and the `~/.databrickscfg` `[ci]`-profile
+  writer both preview jobs repeated. The workflow templates are composed from
+  the blocks by plain string concatenation, each job's remaining steps stay
+  explicit at the template, and the rendered files are byte-identical —
+  pinned by digest in `test_ci_and_pinning.py` (bead apx-tkcm). No behavior
+  or public API change.
+
+
+- **ChatAgent per-turn setup defined once for `predict` and `predict_stream`
+  (bead apx-mn5n).** A shared `_prepare_turn` + `_turn_graph` pair on the
+  served ChatAgent now carries the setup both entry points repeated —
+  capture-processor install, principal/tenant session scoping, request-context
+  validation, conversation load-or-create, thread/checkpointer wiring and
+  effective-message selection, auth resolution and user-hash span stamping,
+  steering registration, the `compile_to_langgraph` call, the pre-turn session
+  budget check, and input conversion with the resume-or-messages graph input.
+  The per-entry-point differences stay explicit at each call site: `predict`
+  keeps its `compile_to_langgraph` CHAIN span (`compile_span=`), each method
+  keeps its own AGENT span name and `MODEL_STREAMING` attribute, and invoke
+  vs. stream stays the caller's. No behavior or public API change.
+
+- **ResponsesAgent per-turn setup defined once for the invoke and stream
+  handlers (#1741).** A shared `_prepare_turn` context manager in
+  `_responses_agent.py` now carries the setup `non_streaming` and `streaming`
+  each repeated before their turn — dict-request coercion, the capture-
+  processor install, tenant resolution and principal-scoped session keys,
+  request-context validation, conversation load/create, AGENT span entry,
+  OBO workspace/headers resolution and `user_hash`, tenant opening, trace
+  session + response-id stamping, compaction, `graph_input` build, and the
+  openai-compat fallback decision (non-`LlmAgent` and governance-guard
+  refusals with their warnings). The handlers keep their own span identity —
+  name, `OPERATION`, `MODEL_STREAMING` — their execution path and their
+  response/event assembly, all unchanged.
+
+- **UC Delta tools-table setup defined once for the two tools writers (#1743).**
+  A shared `_ensure_tools_table` in `_publish.py` now carries the preamble
+  `publish_tools_to_registry` and `publish_standalone_tools_to_registry` each
+  repeated before their row writes — table-name validation, workspace-client
+  resolution, the 3-part `CREATE SCHEMA IF NOT EXISTS`, `_TOOLS_DDL` with its
+  warn-and-reraise, and the default governance tags with `kind="tools"`. The
+  per-writer differences stay explicit at each call site: the standalone
+  writer's deprecation warning (#1430) before the bootstrap, and each writer's
+  own delete-then-insert logic after it. No behavior or public API change.
+
+- **In-memory store batch insert and similarity ranking defined once for the
+  memory and example stores (bead apx-ld9d).** Shared `_batch_embed_insert`
+  and `_rank_candidates` in `_memory.py` now carry the pipelines
+  `InMemoryMemoryStore.add_batch`/`recall` and
+  `InMemoryExampleStore.add_batch`/`find_similar` each duplicated — the
+  empty-input early return, the one batched embed of the discriminating
+  field (`content` / `input`) or `None` embeddings, materialize and
+  lock-guarded insert in input order, and the recency-normalized fallback
+  (`1 - idx / n`, `0.0` when empty), single query embed, missing/empty
+  embedding skip, cosine scoring, descending sort and top-k. Each store
+  keeps its own filtering, text field, materializer and result type. No
+  behavior or public API change.
+
 - **Per-table OKF markdown enrichment loop defined once for
   `apply_table_enrichment` and `apply_uc_comments` (#1734).** A shared
   `_apply_per_table` in `_okf.py` now carries the pipeline both functions

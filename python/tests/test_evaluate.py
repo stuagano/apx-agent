@@ -15,6 +15,7 @@ mlflow.genai.evaluate is mocked so tests run without a workspace.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -33,6 +34,7 @@ from apx_agent._eval import (  # noqa: E402
     _extract_messages,
     _extract_response_text,
     _normalize_evalset,
+    eval_against_endpoint,
 )
 
 
@@ -423,7 +425,7 @@ def test_evaluate_friendly_error_when_set_experiment_fails() -> None:
     agent = Agent(tools=[_trivial_tool])
 
     with patch("mlflow.set_experiment", side_effect=RuntimeError("bad path")):
-        with pytest.raises(RuntimeError, match="mlflow.set_experiment"):
+        with pytest.raises(RuntimeError, match="mlflow.set_experiment") as excinfo:
             evaluate(
                 agent,
                 model="m",
@@ -431,6 +433,62 @@ def test_evaluate_friendly_error_when_set_experiment_fails() -> None:
                 scorers=[],
                 experiment="/bad/path",
             )
+    # Only the local-compile entry point carries the Databricks workspace-path hint.
+    assert "workspace" in str(excinfo.value)
+
+
+def test_eval_against_endpoint_sets_experiment_when_provided(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    fake_eval = MagicMock(return_value="ok")
+
+    with patch("mlflow.set_experiment") as mock_set, \
+         patch("mlflow.genai.evaluate", fake_eval):
+        eval_against_endpoint(
+            "https://app.example",
+            [{"inputs": {"question": "hi"}}],
+            token="t",
+            scorers=[],
+            experiment="/Users/me/agents/triage",
+        )
+
+    mock_set.assert_called_once_with("/Users/me/agents/triage")
+
+
+def test_eval_against_endpoint_skips_set_experiment_when_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    fake_eval = MagicMock(return_value="ok")
+
+    with patch("mlflow.set_experiment") as mock_set, \
+         patch("mlflow.genai.evaluate", fake_eval):
+        eval_against_endpoint(
+            "https://app.example",
+            [{"inputs": {"question": "hi"}}],
+            token="t",
+            scorers=[],
+        )
+
+    mock_set.assert_not_called()
+
+
+def test_eval_against_endpoint_error_lacks_databricks_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    with patch("mlflow.set_experiment", side_effect=RuntimeError("bad path")):
+        with pytest.raises(RuntimeError, match="mlflow.set_experiment") as excinfo:
+            eval_against_endpoint(
+                "https://app.example",
+                [],
+                token="t",
+                scorers=[],
+                experiment="/bad/path",
+            )
+    assert "workspace" not in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
