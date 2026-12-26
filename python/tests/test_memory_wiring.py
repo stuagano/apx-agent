@@ -865,3 +865,187 @@ class TestBestEffortShutdownCleanup:
 
         close_checkpointer(SimpleNamespace(conn=object()))  # .conn without .close
         dispose_store_engine(SimpleNamespace(engine=object()))  # .engine without .dispose
+
+
+class TestLakebaseVectorStoreShared:
+    """#1755: the engine/embedding-fn/store pipeline is defined once.
+
+    The memory and example builders keep their own validation, warning and
+    fail-open behavior; both route through _build_lakebase_vector_store with
+    their own store class and default table.
+    """
+
+    def test_helper_builds_engine_embedding_and_store(self):
+        from apx_agent._memory_wiring import _build_lakebase_vector_store
+
+        cfg = MemoryBackendConfig(
+            type="lakebase",
+            host="h.example",
+            database="db",
+            embedding_model="bge",
+            embedding_dim=4,
+            table_name="custom",
+            auto_create=False,
+            ensure_extension=False,
+        )
+        ws, engine, embed_fn, sentinel = (
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+        )
+        fake_cls = MagicMock(return_value=sentinel)
+        with (
+            patch(
+                "apx_agent._lakebase_engine.build_lakebase_engine",
+                return_value=engine,
+            ) as m_engine,
+            patch(
+                "apx_agent._embeddings.make_embedding_fn",
+                return_value=embed_fn,
+            ) as m_embed,
+        ):
+            got = _build_lakebase_vector_store(
+                ws, cfg, "h.example", fake_cls, "apx_memories"
+            )
+
+        assert got is sentinel
+        m_engine.assert_called_once_with(ws=ws, database="db", host="h.example")
+        m_embed.assert_called_once_with(ws, "bge")
+        fake_cls.assert_called_once_with(
+            engine=engine,
+            embedding_fn=embed_fn,
+            embedding_dim=4,
+            table_name="custom",
+            auto_create=False,
+            ensure_extension=False,
+        )
+
+    def test_helper_defaults_table_name(self):
+        from apx_agent._memory_wiring import _build_lakebase_vector_store
+
+        cfg = MemoryBackendConfig(
+            type="lakebase",
+            host="h.example",
+            database="db",
+            embedding_model="bge",
+            embedding_dim=4,
+        )
+        fake_cls = MagicMock()
+        with (
+            patch("apx_agent._lakebase_engine.build_lakebase_engine"),
+            patch("apx_agent._embeddings.make_embedding_fn"),
+        ):
+            _build_lakebase_vector_store(
+                MagicMock(), cfg, "h.example", fake_cls, "apx_examples"
+            )
+        assert fake_cls.call_args.kwargs["table_name"] == "apx_examples"
+
+    def test_memory_and_example_both_route_through_helper(self):
+        from apx_agent import _memory_wiring as mw
+        from apx_agent._models import ExampleBackendConfig
+
+        sentinel = MagicMock()
+        with patch(
+            "apx_agent._memory_wiring._build_lakebase_vector_store",
+            return_value=sentinel,
+        ) as m_helper:
+            mem_cfg = MemoryBackendConfig(
+                type="lakebase",
+                host="h.example",
+                database="db",
+                embedding_model="bge",
+                embedding_dim=4,
+            )
+            ex_cfg = ExampleBackendConfig(
+                type="lakebase",
+                host="h.example",
+                database="db",
+                embedding_model="bge",
+                embedding_dim=4,
+            )
+            assert mw._build_memory_store(mem_cfg, MagicMock()) is sentinel
+            assert mw._build_example_store(ex_cfg, MagicMock()) is sentinel
+
+        assert m_helper.call_count == 2
+        from apx_agent._example_lakebase import LakebaseExampleStore
+        from apx_agent._memory_lakebase import LakebaseMemoryStore
+
+        mem_args, ex_args = m_helper.call_args_list
+        assert mem_args.args[3] is LakebaseMemoryStore
+        assert mem_args.args[4] == "apx_memories"
+        assert ex_args.args[3] is LakebaseExampleStore
+        assert ex_args.args[4] == "apx_examples"
+
+    def test_memory_fails_open_on_unset_env_var_host(self, monkeypatch):
+        from apx_agent import _memory_wiring as mw
+
+        monkeypatch.delenv("APX_TEST_UNSET_LAKEBASE_HOST", raising=False)
+        cfg = MemoryBackendConfig(
+            type="lakebase",
+            host="${APX_TEST_UNSET_LAKEBASE_HOST}",
+            database="db",
+            embedding_model="bge",
+            embedding_dim=4,
+        )
+        assert mw._build_memory_store(cfg, MagicMock()) is None
+
+    def test_example_raises_on_unset_env_var_host(self, monkeypatch):
+        from apx_agent import _memory_wiring as mw
+        from apx_agent._models import ExampleBackendConfig
+
+        monkeypatch.delenv("APX_TEST_UNSET_LAKEBASE_HOST", raising=False)
+        cfg = ExampleBackendConfig(
+            type="lakebase",
+            host="${APX_TEST_UNSET_LAKEBASE_HOST}",
+            database="db",
+            embedding_model="bge",
+            embedding_dim=4,
+        )
+        with pytest.raises(ValueError, match="requires host"):
+            mw._build_example_store(cfg, MagicMock())
+
+    def test_example_keeps_combined_validation_errors(self):
+        from apx_agent import _memory_wiring as mw
+        from apx_agent._models import ExampleBackendConfig
+
+        cfg = ExampleBackendConfig(
+            type="lakebase", embedding_model="bge"  # no host, no database, no dim
+        )
+        with pytest.raises(ValueError, match="host.*and database"):
+            mw._build_example_store(cfg, MagicMock())
+        cfg2 = ExampleBackendConfig(type="lakebase", host="h.example", database="db")
+        with pytest.raises(ValueError, match="embedding_model and embedding_dim"):
+            mw._build_example_store(cfg2, MagicMock())
+
+    def test_memory_keeps_separate_validation_errors(self):
+        from apx_agent import _memory_wiring as mw
+
+        with pytest.raises(ValueError, match="requires host"):
+            mw._build_memory_store(
+                MemoryBackendConfig(
+                    type="lakebase", database="db", embedding_model="bge", embedding_dim=4
+                ),
+                MagicMock(),
+            )
+        with pytest.raises(ValueError, match="requires database"):
+            mw._build_memory_store(
+                MemoryBackendConfig(
+                    type="lakebase", host="h.example", embedding_model="bge", embedding_dim=4
+                ),
+                MagicMock(),
+            )
+        with pytest.raises(ValueError, match="requires embedding_model"):
+            mw._build_memory_store(
+                MemoryBackendConfig(
+                    type="lakebase", host="h.example", database="db", embedding_dim=4
+                ),
+                MagicMock(),
+            )
+        with pytest.raises(ValueError, match="requires embedding_dim"):
+            mw._build_memory_store(
+                MemoryBackendConfig(
+                    type="lakebase", host="h.example", database="db", embedding_model="bge"
+                ),
+                MagicMock(),
+            )
