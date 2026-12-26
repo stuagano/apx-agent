@@ -119,3 +119,134 @@ def test_mount_shutdown_closes_its_own_state_key(
         assert lifecycle is not None
         assert lifecycle.calls == []
     assert lifecycle.calls == [(None, None, None)]
+
+
+_MOUNTS = [
+    (mount_mcp_endpoints, "_apx_mount_state"),
+    (mount_durable_protocol, "_apx_durable_protocol_state"),
+]
+
+
+class _EnterRaises:
+    """Lifecycle whose __aenter__ raises, mirroring a failed startup."""
+
+    async def __aenter__(self) -> None:
+        raise RuntimeError("boom")
+
+    async def __aexit__(self, *exc: BaseException | None) -> None:
+        return None
+
+
+@pytest.mark.parametrize(("mount_fn", "state_key"), _MOUNTS)
+def test_mount_startup_success_pins_ready_log(
+    mount_fn: Callable[..., None],
+    state_key: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mount = "mount_mcp_endpoints" if mount_fn is mount_mcp_endpoints else "mount_durable_protocol"
+    monkeypatch.setenv("APX_DEV_UI", "0")
+    monkeypatch.setattr("apx_agent._wiring.setup_agent", AsyncMock(return_value="ctx"))
+    monkeypatch.setattr("apx_agent._wiring._setup_mcp", AsyncMock(return_value=_Lifecycle()))
+    app = FastAPI()
+    mount_fn(app, LlmAgent(name="mounted"))
+    with caplog.at_level(logging.INFO, logger="apx_agent._wiring"), TestClient(app):
+        assert isinstance(getattr(app.state, state_key), _Lifecycle)
+        with pytest.raises(AttributeError):
+            app.state.mcp_mount_error
+    wiring_msgs = [r.getMessage() for r in caplog.records if r.name == "apx_agent._wiring"]
+    assert wiring_msgs == [f"{mount}: /mcp ready (HTTP + SSE)"]
+
+
+@pytest.mark.parametrize(("mount_fn", "state_key"), _MOUNTS)
+def test_mount_startup_without_agent_config_returns_before_mcp_setup(
+    mount_fn: Callable[..., None],
+    state_key: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mount = "mount_mcp_endpoints" if mount_fn is mount_mcp_endpoints else "mount_durable_protocol"
+    monkeypatch.setenv("APX_DEV_UI", "0")
+    setup_agent = AsyncMock(return_value=None)
+    monkeypatch.setattr("apx_agent._wiring.setup_agent", setup_agent)
+    setup_mcp = AsyncMock()
+    monkeypatch.setattr("apx_agent._wiring._setup_mcp", setup_mcp)
+    app = FastAPI()
+    mount_fn(app, LlmAgent(name="mounted"))
+    with caplog.at_level(logging.INFO, logger="apx_agent._wiring"), TestClient(app):
+        with pytest.raises(AttributeError):
+            getattr(app.state, state_key)
+        with pytest.raises(AttributeError):
+            app.state.mcp_mount_error
+    setup_mcp.assert_not_called()
+    wiring_msgs = [r.getMessage() for r in caplog.records if r.name == "apx_agent._wiring"]
+    assert wiring_msgs == [f"{mount}: no agent config — /mcp will 503"]
+
+
+@pytest.mark.parametrize(("mount_fn", "state_key"), _MOUNTS)
+def test_mount_startup_mcp_setup_failure_records_mount_error(
+    mount_fn: Callable[..., None],
+    state_key: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mount = "mount_mcp_endpoints" if mount_fn is mount_mcp_endpoints else "mount_durable_protocol"
+    monkeypatch.setenv("APX_DEV_UI", "0")
+    monkeypatch.setattr("apx_agent._wiring.setup_agent", AsyncMock(return_value="ctx"))
+    monkeypatch.setattr(
+        "apx_agent._wiring._setup_mcp", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    app = FastAPI()
+    mount_fn(app, LlmAgent(name="mounted"))
+    with caplog.at_level(logging.WARNING, logger="apx_agent._wiring"), TestClient(app):
+        with pytest.raises(AttributeError):
+            getattr(app.state, state_key)
+        assert app.state.mcp_mount_error == "boom"
+    wiring_msgs = [r.getMessage() for r in caplog.records if r.name == "apx_agent._wiring"]
+    assert wiring_msgs == [f"{mount}: MCP setup failed (boom) — /mcp will 503"]
+
+
+@pytest.mark.parametrize(("mount_fn", "state_key"), _MOUNTS)
+def test_mount_startup_lifecycle_enter_failure_clears_state_key(
+    mount_fn: Callable[..., None],
+    state_key: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mount = "mount_mcp_endpoints" if mount_fn is mount_mcp_endpoints else "mount_durable_protocol"
+    monkeypatch.setenv("APX_DEV_UI", "0")
+    monkeypatch.setattr("apx_agent._wiring.setup_agent", AsyncMock(return_value="ctx"))
+    monkeypatch.setattr("apx_agent._wiring._setup_mcp", AsyncMock(return_value=_EnterRaises()))
+    app = FastAPI()
+    mount_fn(app, LlmAgent(name="mounted"))
+    with caplog.at_level(logging.WARNING, logger="apx_agent._wiring"), TestClient(app):
+        assert getattr(app.state, state_key) is None
+        assert app.state.mcp_mount_error == "boom"
+    wiring_msgs = [r.getMessage() for r in caplog.records if r.name == "apx_agent._wiring"]
+    assert wiring_msgs == [f"{mount}: failed to enter MCP lifecycle: boom"]
+
+
+@pytest.mark.parametrize(("mount_fn", "state_key"), _MOUNTS)
+def test_mount_startup_preamble_scope(
+    mount_fn: Callable[..., None],
+    state_key: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+
+    def _record(name: str) -> Callable[[], None]:
+        return lambda: order.append(name)
+
+    monkeypatch.setenv("APX_DEV_UI", "0")
+    monkeypatch.setattr("apx_agent._mlflow_tracing.autolog_if_env", _record("autolog"))
+    monkeypatch.setattr("apx_agent._trace_store.install_capture_processor_at_startup", _record("capture"))
+    monkeypatch.setattr(
+        "apx_agent._wiring.setup_agent", AsyncMock(side_effect=lambda *a, **k: order.append("setup") or "ctx")
+    )
+    monkeypatch.setattr("apx_agent._wiring._setup_mcp", AsyncMock(return_value=_Lifecycle()))
+    app = FastAPI()
+    mount_fn(app, LlmAgent(name="mounted"))
+    with TestClient(app):
+        assert isinstance(getattr(app.state, state_key), _Lifecycle)
+    expected = ["autolog", "capture", "setup"] if mount_fn is mount_mcp_endpoints else ["setup"]
+    assert order == expected

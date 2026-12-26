@@ -124,6 +124,16 @@ All notable changes to apx-agent. Format loosely follows
   the dev probe route uses the separate `_run_probe_checks`, which stays
   unchanged along with its callers.
 
+### Fixed
+
+- **Flaky skip-event test identified the duplicate by sink position (#1748).**
+  `test_skipped_event_type_renames_the_skip_event_per_subscriber` compared the
+  skip's `parent_event_id` to `sink.events[1]`, but the dispatcher forwards
+  subscriber outputs from its background loop, so the duplicate source event's
+  position in the sink depends on scheduling under load. The test now matches
+  on the duplicate's event id, which `emit` assigns in place. Dispatcher
+  behavior is unchanged.
+
 ### Changed
 
 - **agent.py edit pipeline defined once for the five dev-UI mutation routes
@@ -139,6 +149,148 @@ All notable changes to apx-agent. Format loosely follows
   tools routes keep their default-status not-found and syntax replies and
   always write, and `delete_tool` still compiles as `agent_router.py`. No
   behavior or public API change.
+
+
+- **File-or-UC eval dataset resolution defined once for `eval genie-space` and
+  `handoff compare` (#1746).** A shared `_load_eval_dataset` in `cli.py` now
+  carries the DATASET resolution both commands repeated line for line — a
+  local file read with `eval_rows_from_file`, a `catalog.schema.table` name
+  fetched with `get_eval_dataset` (`EvalDatasetError` surfaced as a
+  `click.ClickException`), and the `click.BadParameter` fallthrough with
+  `param_hint="DATASET"` — and hands back the managed dataset (`None` for a
+  file) each command records afterwards. The commands keep their names,
+  options, exit codes and messages, and `eval run` keeps its own EVALSET
+  resolution (bead apx-i5b1). No behavior or public API change.
+
+- **MCP mount lifecycle startup defined once for the two mounts (bead
+  apx-9i9n).** A shared `_start_mcp_lifecycle` in `_wiring.py` (next to
+  `_close_mcp_lifecycle`) now carries the lifespan startup both
+  `mount_mcp_endpoints` and `mount_durable_protocol` duplicated —
+  `setup_agent`, the no-agent-config early return, `_setup_mcp` with
+  `app.state.mcp_mount_error` recording, entering the MCP lifecycle with the
+  same failure handling and state cleanup, and the ready log. Each mount keeps
+  its own log prefix and `app.state` key, and `mount_mcp_endpoints`'s MLflow
+  autolog and trace-capture preamble stays in its own startup handler before
+  the shared call. No behavior or public API change.
+
+- **GitHub Actions job bootstrap and staging profile step defined once across
+  the CI workflow templates (#1744).** Shared `_GH_JOB_BOOTSTRAP` and
+  `_GH_CI_PROFILE_STEP` step-block constants in `_ci_templates.py` now carry
+  the checkout / setup-uv / Python 3.11 / optional `FRAMEWORK_REPO_TOKEN`
+  private-pin rewrites / `uv sync --group dev` preamble that all five GitHub
+  jobs (`unit-tests`, `validate-and-deploy-staging`, `deploy-prod`, and the
+  preview `up` and `down`) repeated, and the `~/.databrickscfg` `[ci]`-profile
+  writer both preview jobs repeated. The workflow templates are composed from
+  the blocks by plain string concatenation, each job's remaining steps stay
+  explicit at the template, and the rendered files are byte-identical —
+  pinned by digest in `test_ci_and_pinning.py` (bead apx-tkcm). No behavior
+  or public API change.
+
+
+- **ChatAgent per-turn setup defined once for `predict` and `predict_stream`
+  (bead apx-mn5n).** A shared `_prepare_turn` + `_turn_graph` pair on the
+  served ChatAgent now carries the setup both entry points repeated —
+  capture-processor install, principal/tenant session scoping, request-context
+  validation, conversation load-or-create, thread/checkpointer wiring and
+  effective-message selection, auth resolution and user-hash span stamping,
+  steering registration, the `compile_to_langgraph` call, the pre-turn session
+  budget check, and input conversion with the resume-or-messages graph input.
+  The per-entry-point differences stay explicit at each call site: `predict`
+  keeps its `compile_to_langgraph` CHAIN span (`compile_span=`), each method
+  keeps its own AGENT span name and `MODEL_STREAMING` attribute, and invoke
+  vs. stream stays the caller's. No behavior or public API change.
+
+- **ResponsesAgent per-turn setup defined once for the invoke and stream
+  handlers (#1741).** A shared `_prepare_turn` context manager in
+  `_responses_agent.py` now carries the setup `non_streaming` and `streaming`
+  each repeated before their turn — dict-request coercion, the capture-
+  processor install, tenant resolution and principal-scoped session keys,
+  request-context validation, conversation load/create, AGENT span entry,
+  OBO workspace/headers resolution and `user_hash`, tenant opening, trace
+  session + response-id stamping, compaction, `graph_input` build, and the
+  openai-compat fallback decision (non-`LlmAgent` and governance-guard
+  refusals with their warnings). The handlers keep their own span identity —
+  name, `OPERATION`, `MODEL_STREAMING` — their execution path and their
+  response/event assembly, all unchanged.
+
+- **UC Delta tools-table setup defined once for the two tools writers (#1743).**
+  A shared `_ensure_tools_table` in `_publish.py` now carries the preamble
+  `publish_tools_to_registry` and `publish_standalone_tools_to_registry` each
+  repeated before their row writes — table-name validation, workspace-client
+  resolution, the 3-part `CREATE SCHEMA IF NOT EXISTS`, `_TOOLS_DDL` with its
+  warn-and-reraise, and the default governance tags with `kind="tools"`. The
+  per-writer differences stay explicit at each call site: the standalone
+  writer's deprecation warning (#1430) before the bootstrap, and each writer's
+  own delete-then-insert logic after it. No behavior or public API change.
+
+- **In-memory store batch insert and similarity ranking defined once for the
+  memory and example stores (bead apx-ld9d).** Shared `_batch_embed_insert`
+  and `_rank_candidates` in `_memory.py` now carry the pipelines
+  `InMemoryMemoryStore.add_batch`/`recall` and
+  `InMemoryExampleStore.add_batch`/`find_similar` each duplicated — the
+  empty-input early return, the one batched embed of the discriminating
+  field (`content` / `input`) or `None` embeddings, materialize and
+  lock-guarded insert in input order, and the recency-normalized fallback
+  (`1 - idx / n`, `0.0` when empty), single query embed, missing/empty
+  embedding skip, cosine scoring, descending sort and top-k. Each store
+  keeps its own filtering, text field, materializer and result type. No
+  behavior or public API change.
+
+- **Per-table OKF markdown enrichment loop defined once for
+  `apply_table_enrichment` and `apply_uc_comments` (#1734).** A shared
+  `_apply_per_table` in `_okf.py` now carries the pipeline both functions
+  duplicated — resolve `tables/<table>.md`, parse the `OKFDocument`, run the
+  function's own section updates through a callback, write back only on
+  change, and the per-table `skipped` counting with its warning logs. A
+  `_set_section_escaped` helper carries the escape-then-replace step for
+  Overview/Joins/table comments; Examples stays unescaped so `###` headings
+  and golden-query fences survive. No behavior or public API change.
+
+- **Fleet action orchestration defined once for tag, repoint and backfill
+  (#1736).** A shared `_run_fleet_action` in `cli.py` now carries the pipeline
+  `fleet tag` and `fleet repoint` (and the hidden `fleet redeploy` alias) each
+  duplicated — the `--schema`/`--catalog` validation, `_require_sdk` plus
+  `_fleet_resolve`, the empty-selection text/JSON handling, the per-agent
+  `try/except` `AgentOutcome` loop (repoint's `--fail-fast` stop included) and
+  the summary rendering with its non-zero `SystemExit`. Each command passes its
+  own per-agent action, and `fleet backfill` reuses the shared rendering tail
+  (with its dry-run note) instead of repeating it. Dry-run, `--fail-fast`,
+  text/JSON output and exit codes are unchanged. No public API change.
+
+- **UC registry scan shared across the Apps canary/release/prod readers
+  (#1735).** A private `_scan_full_versions` in `_apps_registry.py` now
+  carries the pipeline `find_latest_canary_version`, `list_apps_releases`
+  and `get_latest_prod_version` each duplicated — enter
+  `_uc_registry_context(profile)`, resolve the `MlflowClient` (or the
+  injected one), page every version summary with `_all_version_summaries`,
+  and hydrate each full `ModelVersion`. Each reader keeps its own tag
+  filtering, ordering and result shaping, so signatures, return types,
+  error propagation and paging are unchanged (bead apx-9b98). No behavior
+  or public API change.
+
+
+- **Remote transport selection and SDK-to-HTTP fallback defined once for the
+  text and control-aware run paths (#1732).** A shared `_dispatch` in
+  `_remote.py` now carries the pipeline both `_run_with_incoming_headers` and
+  `run_with_control` duplicated — header setup, the long-task `_stream_via_sdk`
+  branch with no HTTP fallback, the Apps SDK attempt gated on no durable peer
+  and no request-user token (`_sdk_drops_user_token`, #903), and the
+  direct-HTTP fallback — and returns the raw outcome (streamed text, SDK
+  response or HTTP reply) so each caller keeps its own parsing outside the
+  transport fallback: a malformed payload is never replayed over HTTP. Each
+  path keeps its result shape — text for the former, `_RemoteReply` for the
+  latter (bead apx-b3l9). No behavior or public API change.
+
+- **Timed chat-completion invocation shared by the dev-UI judge and replay
+  routes (#1730).** `_timed_completion` in `_model_call.py` now carries the
+  pipeline both `eval_judge` and `replay_llm` duplicated — the
+  `time.monotonic()` timer, the client construction and
+  `chat.completions.create` call, the defensive reply-text extraction (empty
+  when `choices` are empty or the message is missing), and the `200`
+  `ok: false` error response with `duration_ms`. Each route keeps its own
+  request validation, messages, text post-processing (the judge strips and
+  parses a verdict, replay returns the text as-is) and success response
+  shape (bead apx-eghu). No behavior or public API change.
 
 - **UC Delta agent-registry table setup and ownership gate defined once for
   the three registry writers (#1731).** A shared `_prepare_registry_write` in

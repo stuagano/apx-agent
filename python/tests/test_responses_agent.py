@@ -221,6 +221,58 @@ class TestCompileShape:
         assert s1 is not s2
 
 
+class TestSharedTurnSetup:
+    """#1741: invoke and stream share one per-turn setup implementation."""
+
+    def test_handlers_differ_only_in_span_identity(self) -> None:
+        """Both handlers open their AGENT span with the same inputs and
+        attributes — only the span name, OPERATION and MODEL_STREAMING differ.
+        The per-turn setup lives in _prepare_turn, so any drift between the
+        paths shows up here."""
+        from apx_agent._audit import AuditAttrs
+
+        agent = LlmAgent(tools=[_trivial_tool])
+        non_streaming, streaming = compile_to_responses_agent(agent, model="any")
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        class Cm:
+            def __enter__(self) -> Any:
+                return MagicMock(name="span")
+
+            def __exit__(self, *_args: Any) -> None:
+                return None
+
+        def fake_span(name: str, **kwargs: Any) -> Cm:
+            calls.append((name, kwargs))
+            return Cm()
+
+        with patch(
+            "apx_agent._defaults._make_workspace_client",
+            return_value=MagicMock(name="sp_ws"),
+        ), patch(
+            "apx_agent._responses_agent.compile_to_langgraph",
+            return_value=_make_fake_graph("answer"),
+        ), patch(
+            "apx_agent._responses_agent.safe_span", side_effect=fake_span
+        ):
+            non_streaming(_user_request("hi"))
+            list(streaming(_user_request("hi")))
+
+        by_name = dict(calls)
+        invoke = by_name["ApxResponsesAgent.invoke"]
+        stream = by_name["ApxResponsesAgent.stream"]
+        assert invoke["span_type"] == stream["span_type"] == "AGENT"
+        assert invoke["inputs"] == stream["inputs"]
+        invoke_attrs = dict(invoke["attributes"])
+        stream_attrs = dict(stream["attributes"])
+        # The only allowed differences are the three span-identity values.
+        assert invoke_attrs.pop(AuditAttrs.OPERATION) == "invoke"
+        assert stream_attrs.pop(AuditAttrs.OPERATION) == "stream"
+        assert invoke_attrs.pop(AuditAttrs.MODEL_STREAMING) is False
+        assert stream_attrs.pop(AuditAttrs.MODEL_STREAMING) is True
+        assert invoke_attrs == stream_attrs
+
+
 # ---------------------------------------------------------------------------
 # Non-streaming invoke
 # ---------------------------------------------------------------------------
