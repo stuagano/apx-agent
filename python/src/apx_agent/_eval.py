@@ -426,6 +426,54 @@ def _evaluate_versioned(mlflow: Any, versions: list[ResolvedVersion], **evaluate
             mlflow.end_run()
 
 
+def _mlflow_eval_bootstrap(caller: str, experiment: str | None, *, databricks_hint: bool = False) -> Any:
+    """Import mlflow and select ``experiment`` — the bootstrap both eval entry points share.
+
+    ``databricks_hint`` adds the workspace-path guidance to a failed
+    ``set_experiment``; only :func:`evaluate` carries it.
+    """
+    try:
+        import mlflow
+    except ImportError as e:  # pragma: no cover — exercised only without extra
+        raise ImportError(
+            f"{caller} requires mlflow. Install with: pip install 'apx-agent[eval]'"
+        ) from e
+
+    if experiment:
+        try:
+            mlflow.set_experiment(experiment)
+        except Exception as e:
+            message = f"mlflow.set_experiment({experiment!r}) failed: {e}."
+            if databricks_hint:
+                message += (
+                    " For Databricks-hosted MLflow, experiment names are workspace "
+                    "paths (e.g. '/Users/you@company.com/agents/my_agent')."
+                )
+            raise RuntimeError(message) from e
+    return mlflow
+
+
+def _eval_with_recorded_versions(
+    mlflow: Any,
+    *,
+    scorers: list[Any] | None,
+    judge_model: str | None,
+    data: Any,
+    predict_fn: Any,
+    **mlflow_kwargs: Any,
+) -> Any:
+    """Resolve default scorers and dispatch with resolved + pinned-judge versions recorded."""
+    eval_scorers = scorers if scorers is not None else _default_scorers(judge_model)
+    return _evaluate_versioned(
+        mlflow,
+        resolved_versions() + _judge_versions(eval_scorers),
+        data=data,
+        predict_fn=predict_fn,
+        scorers=eval_scorers,
+        **mlflow_kwargs,
+    )
+
+
 def evaluate(
     agent: "BaseAgent",
     *,
@@ -480,22 +528,7 @@ def evaluate(
 
         pip install 'apx-agent[eval]'
     """
-    try:
-        import mlflow
-    except ImportError as e:  # pragma: no cover — exercised only without extra
-        raise ImportError(
-            "evaluate requires mlflow. Install with: pip install 'apx-agent[eval]'"
-        ) from e
-
-    if experiment:
-        try:
-            mlflow.set_experiment(experiment)
-        except Exception as e:
-            raise RuntimeError(
-                f"mlflow.set_experiment({experiment!r}) failed: {e}. "
-                f"For Databricks-hosted MLflow, experiment names are workspace "
-                f"paths (e.g. '/Users/you@company.com/agents/my_agent')."
-            ) from e
+    mlflow = _mlflow_eval_bootstrap("evaluate", experiment, databricks_hint=True)
 
     if compile_to_chat_agent is None:
         raise ImportError(
@@ -533,13 +566,12 @@ def evaluate(
         response = chat_agent.predict(chat_messages, custom_inputs=custom_inputs)
         return _extract_response_text(response)
 
-    eval_scorers = scorers if scorers is not None else _default_scorers(judge_model)
-    return _evaluate_versioned(
+    return _eval_with_recorded_versions(
         mlflow,
-        resolved_versions() + _judge_versions(eval_scorers),
+        scorers=scorers,
+        judge_model=judge_model,
         data=_normalize_evalset(evalset),
         predict_fn=_predict,
-        scorers=eval_scorers,
         **mlflow_kwargs,
     )
 
@@ -749,21 +781,7 @@ def eval_against_endpoint(
     Requires ``mlflow`` (the ``eval`` extra). Does NOT require the
     ``langgraph`` extra — there's no in-process compile.
     """
-    try:
-        import mlflow
-    except ImportError as e:  # pragma: no cover — exercised only without extra
-        raise ImportError(
-            "eval_against_endpoint requires mlflow. Install with: "
-            "pip install 'apx-agent[eval]'"
-        ) from e
-
-    if experiment:
-        try:
-            mlflow.set_experiment(experiment)
-        except Exception as e:
-            raise RuntimeError(
-                f"mlflow.set_experiment({experiment!r}) failed: {e}."
-            ) from e
+    mlflow = _mlflow_eval_bootstrap("eval_against_endpoint", experiment)
 
     predict_fn = endpoint_predict_fn(
         endpoint_url,
@@ -780,12 +798,11 @@ def eval_against_endpoint(
     # The App loaded its pins at its own startup. These are the pins in the
     # local agent.toml, loaded with the same checks so the run records them.
     load_pinned_prompts(Path.cwd())
-    eval_scorers = scorers if scorers is not None else _default_scorers()
-    return _evaluate_versioned(
+    return _eval_with_recorded_versions(
         mlflow,
-        resolved_versions() + _judge_versions(eval_scorers),
+        scorers=scorers,
+        judge_model=None,
         data=evalset,
         predict_fn=predict_fn,
-        scorers=eval_scorers,
         **mlflow_kwargs,
     )

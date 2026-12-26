@@ -136,6 +136,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Eval MLflow bootstrap shared by `evaluate` and `eval_against_endpoint`
+  (#1753).** A private `_mlflow_eval_bootstrap` in `_eval.py` now carries the
+  pipeline both entry points duplicated — the lazy `import mlflow` with the
+  `apx-agent[eval]` install hint naming the caller, and the
+  `mlflow.set_experiment(experiment)` call wrapped in `RuntimeError` (only
+  `evaluate` appends the Databricks workspace-path hint) — and a shared
+  `_eval_with_recorded_versions` resolves default scorers and dispatches
+  through `_evaluate_versioned` so both runs record the same resolved +
+  pinned-judge versions. Each entry point keeps its own predict and
+  pinned-prompt setup, so behavior and the public API are unchanged
+  (bead apx-hp89).
+
 - **agent.py edit pipeline defined once for the five dev-UI mutation routes
   (#1747).** A shared `_edit_agent_source` in `_dev_routes/_agent_edit.py` now
   carries the find, read, transform, compile, write and upload flow that
