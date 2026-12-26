@@ -7214,6 +7214,35 @@ def eval_dataset_add_cmd(name: str, evalsets: tuple[str, ...], from_traces: bool
     click.echo(f"Score it with: apx-agent eval run {name}")
 
 
+class _LoadedEvalDataset(NamedTuple):
+    """Rows behind a DATASET argument plus the managed UC dataset (None for a file)."""
+    data: "Any"
+    managed: "Any"
+
+
+def _load_eval_dataset(dataset: str) -> _LoadedEvalDataset:
+    """Resolve a DATASET argument: a local eval file or a UC eval dataset name.
+
+    Shared by `eval genie-space` and `handoff compare` so the file-or-dataset
+    decision, its errors and the managed dataset they record cannot drift.
+    """
+    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
+
+    path = Path(dataset)
+    if path.exists():
+        return _LoadedEvalDataset(data=eval_rows_from_file(path), managed=None)
+    if not is_dataset_name(dataset):
+        raise click.BadParameter(
+            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
+            param_hint="DATASET",
+        )
+    try:
+        managed = get_eval_dataset(dataset)
+    except EvalDatasetError as e:
+        raise click.ClickException(str(e)) from e
+    return _LoadedEvalDataset(data=managed, managed=managed)
+
+
 @eval_group.command("genie-space")
 @click.argument("space_id")
 @click.argument("dataset")
@@ -7237,25 +7266,9 @@ def eval_genie_space_cmd(space_id: str, dataset: str, experiment: str | None,
     are scored with the Genie scorer bundle. The run is tagged with the
     dataset it scored (apx.eval_dataset.*).
     """
-    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
     from ._genie_eval import GenieEvalError, evaluate_genie_space
 
-    path = Path(dataset)
-    data: Any
-    managed: Any = None
-    if path.exists():
-        data = eval_rows_from_file(path)
-    elif is_dataset_name(dataset):
-        try:
-            managed = get_eval_dataset(dataset)
-        except EvalDatasetError as e:
-            raise click.ClickException(str(e)) from e
-        data = managed
-    else:
-        raise click.BadParameter(
-            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
-            param_hint="DATASET",
-        )
+    data, managed = _load_eval_dataset(dataset)
     effective_experiment = experiment or _read_apx_agent_config().get("experiment")
     try:
         result = evaluate_genie_space(
@@ -13355,7 +13368,6 @@ def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: st
 
     from . import _handoff_compare
     from ._eval import _default_scorers
-    from ._eval_datasets import EvalDatasetError, eval_rows_from_file, get_eval_dataset, is_dataset_name
 
     if (current_url is None) == (current_callable is None):
         raise click.UsageError("Pass exactly one of --current-url or --current-callable.")
@@ -13367,22 +13379,7 @@ def handoff_compare_cmd(dataset: str, supervisor_id: str | None, current_url: st
             "Create one with `apx-agent handoff generate --create`."
         )
 
-    path = Path(dataset)
-    data: Any
-    managed: Any = None
-    if path.exists():
-        data = eval_rows_from_file(path)
-    elif is_dataset_name(dataset):
-        try:
-            managed = get_eval_dataset(dataset)
-        except EvalDatasetError as e:
-            raise click.ClickException(str(e)) from e
-        data = managed
-    else:
-        raise click.BadParameter(
-            f"{dataset} is neither an existing file nor a catalog.schema.table eval dataset name.",
-            param_hint="DATASET",
-        )
+    data, managed = _load_eval_dataset(dataset)
     if max_turns is not None:
         data = data[:max_turns] if isinstance(data, list) else data.to_df().head(max_turns)
     case_count = len(data) if isinstance(data, list) else 0
