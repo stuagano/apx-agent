@@ -1068,6 +1068,45 @@ def _infer_tool_type(tool_fn: Any) -> str:
     return "python"
 
 
+def _ensure_tools_table(
+    *,
+    tools_table: str,
+    ws: "WorkspaceClient | None" = None,
+    warehouse_id: str | None = None,
+) -> "WorkspaceClient":
+    """Shared preamble of the tools writers, through the default tags.
+
+    Validates the table name, resolves the workspace client, creates the
+    3-part schema (failure ignored — the table DDL surfaces the real error),
+    runs ``_TOOLS_DDL`` with warn-and-reraise, and applies the default
+    governance tags with ``kind="tools"``. Returns the resolved workspace
+    client.
+    """
+    from ._data_governance import apply_default_agent_tags
+    from ._memory import validate_table_name as _validate_table_name
+    from ._sql import run_sql
+
+    _validate_table_name(tools_table)
+    ws = _ensure_ws(ws)
+
+    # Ensure schema exists.
+    parts = tools_table.split(".")
+    if len(parts) == 3:
+        schema_fqn = f"{parts[0]}.{parts[1]}"
+        try:
+            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
+        except Exception:
+            pass
+
+    try:
+        run_sql(ws, _TOOLS_DDL.format(table=tools_table), warehouse_id=warehouse_id)
+    except Exception as e:
+        logger.warning("Could not create tools table %s: %s", tools_table, e)
+        raise
+    apply_default_agent_tags(tools_table, kind="tools", ws=ws, warehouse_id=warehouse_id)
+    return ws
+
+
 def publish_tools_to_registry(
     *,
     agent_id: str,
@@ -1096,28 +1135,9 @@ def publish_tools_to_registry(
     import json
     import time
 
-    from ._data_governance import apply_default_agent_tags
     from ._sql import run_sql
-    from ._memory import validate_table_name as _validate_table_name
 
-    _validate_table_name(tools_table)
-    ws = _ensure_ws(ws)
-
-    # Ensure schema exists.
-    parts = tools_table.split(".")
-    if len(parts) == 3:
-        schema_fqn = f"{parts[0]}.{parts[1]}"
-        try:
-            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
-        except Exception:
-            pass
-
-    try:
-        run_sql(ws, _TOOLS_DDL.format(table=tools_table), warehouse_id=warehouse_id)
-    except Exception as e:
-        logger.warning("Could not create tools table %s: %s", tools_table, e)
-        raise
-    apply_default_agent_tags(tools_table, kind="tools", ws=ws, warehouse_id=warehouse_id)
+    ws = _ensure_tools_table(tools_table=tools_table, ws=ws, warehouse_id=warehouse_id)
 
     # Delete stale rows for this agent then re-insert.
     run_sql(
@@ -1287,27 +1307,9 @@ def publish_standalone_tools_to_registry(
     _warn_standalone_tools_registry()
     import time
 
-    from ._data_governance import apply_default_agent_tags
     from ._sql import run_sql
-    from ._memory import validate_table_name as _validate_table_name
 
-    _validate_table_name(tools_table)
-    ws = _ensure_ws(ws)
-
-    parts = tools_table.split(".")
-    if len(parts) == 3:
-        schema_fqn = f"{parts[0]}.{parts[1]}"
-        try:
-            run_sql(ws, f"CREATE SCHEMA IF NOT EXISTS {schema_fqn}", warehouse_id=warehouse_id)
-        except Exception:
-            pass
-
-    try:
-        run_sql(ws, _TOOLS_DDL.format(table=tools_table), warehouse_id=warehouse_id)
-    except Exception as e:
-        logger.warning("Could not create tools table %s: %s", tools_table, e)
-        raise
-    apply_default_agent_tags(tools_table, kind="tools", ws=ws, warehouse_id=warehouse_id)
+    ws = _ensure_tools_table(tools_table=tools_table, ws=ws, warehouse_id=warehouse_id)
 
     now = time.time()
     count = 0

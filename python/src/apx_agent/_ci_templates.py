@@ -33,25 +33,10 @@ CiProvider = Literal["github", "gitlab"]
 # GitHub Actions
 # ---------------------------------------------------------------------------
 
-_GH_PR_TO_MAIN = """\
-name: pr-to-main
-
-# Unit tests on every PR targeting ``main``.
-# No workspace credentials needed.
-
-on:
-  pull_request:
-    branches: [main]
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-jobs:
-  unit-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
+# Step-block constants shared by the GitHub jobs below, defined once so a
+# version bump or pin-rewrite change is one edit, not five. Each block ends
+# with the blank line that separates it from the next step block.
+_GH_JOB_BOOTSTRAP = """\
       - uses: actions/checkout@v4
 
       - name: Install uv
@@ -73,11 +58,57 @@ jobs:
       - name: Install project
         run: uv sync --group dev
 
+"""
+
+# The staging [ci]-profile writer both preview-env jobs share — each job
+# authenticates to the same staging target with the ``ci`` profile.
+_GH_CI_PROFILE_STEP = """\
+      - name: Write the CI Databricks profile
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID_STAGING }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET_STAGING }}
+        run: |
+          umask 077
+          {
+            echo "[ci]"
+            echo "host = ${DATABRICKS_HOST}"
+            echo "client_id = ${DATABRICKS_CLIENT_ID}"
+            echo "client_secret = ${DATABRICKS_CLIENT_SECRET}"
+          } > ~/.databrickscfg
+
+"""
+
+_GH_PR_TO_MAIN = (
+    """\
+name: pr-to-main
+
+# Unit tests on every PR targeting ``main``.
+# No workspace credentials needed.
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+"""
+    + _GH_JOB_BOOTSTRAP
+    + """\
       - name: Unit tests
         run: uv run pytest -q
 """
+)
 
-_GH_PR_TO_RELEASE = """\
+_GH_PR_TO_RELEASE = (
+    """\
 name: pr-to-release
 
 # Validate + deploy to the ``staging`` bundle target on every PR into ``release``.
@@ -100,35 +131,19 @@ jobs:
       DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID_STAGING }}
       DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET_STAGING }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Set up Python
-        run: uv python install 3.11
-
-      - name: Optional auth for private apx-agent pin
-        env:
-          FRAMEWORK_REPO_TOKEN: ${{ secrets.FRAMEWORK_REPO_TOKEN }}
-        run: |
-          if [ -n "$FRAMEWORK_REPO_TOKEN" ]; then
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "git@github.com:"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          fi
-
-      - name: Install project
-        run: uv sync --group dev
-
+"""
+    + _GH_JOB_BOOTSTRAP
+    + """\
       - name: Unit tests
         run: uv run pytest -q
 
       - name: Deploy to staging
         run: uv run apx-agent agents deploy --target apps --bundle-target staging --no-run
 """
+)
 
-_GH_RELEASE_DEPLOY_PROD = """\
+_GH_RELEASE_DEPLOY_PROD = (
+    """\
 name: release-deploy-prod
 
 # Deploy to prod on merge to ``release``, gated by the ``prod`` GitHub
@@ -153,32 +168,16 @@ jobs:
       DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID_PROD }}
       DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET_PROD }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Set up Python
-        run: uv python install 3.11
-
-      - name: Optional auth for private apx-agent pin
-        env:
-          FRAMEWORK_REPO_TOKEN: ${{ secrets.FRAMEWORK_REPO_TOKEN }}
-        run: |
-          if [ -n "$FRAMEWORK_REPO_TOKEN" ]; then
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "git@github.com:"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          fi
-
-      - name: Install project
-        run: uv sync --group dev
-
+"""
+    + _GH_JOB_BOOTSTRAP
+    + """\
       - name: Deploy to prod
         run: uv run apx-agent agents deploy --target apps --bundle-target prod
 """
+)
 
-_GH_PREVIEW_ENV = """\
+_GH_PREVIEW_ENV = (
+    """\
 name: preview-env
 
 # Per-PR preview app (#1317): `apx-agent preview up` on open/update/reopen,
@@ -212,41 +211,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Set up Python
-        run: uv python install 3.11
-
-      - name: Optional auth for private apx-agent pin
-        env:
-          FRAMEWORK_REPO_TOKEN: ${{ secrets.FRAMEWORK_REPO_TOKEN }}
-        run: |
-          if [ -n "$FRAMEWORK_REPO_TOKEN" ]; then
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "git@github.com:"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          fi
-
-      - name: Install project
-        run: uv sync --group dev
-
-      - name: Write the CI Databricks profile
-        env:
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
-          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID_STAGING }}
-          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET_STAGING }}
-        run: |
-          umask 077
-          {
-            echo "[ci]"
-            echo "host = ${DATABRICKS_HOST}"
-            echo "client_id = ${DATABRICKS_CLIENT_ID}"
-            echo "client_secret = ${DATABRICKS_CLIENT_SECRET}"
-          } > ~/.databrickscfg
-
+"""
+    + _GH_JOB_BOOTSTRAP
+    + _GH_CI_PROFILE_STEP
+    + """\
       - name: Deploy the preview app
         id: preview
         run: |
@@ -265,41 +233,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Set up Python
-        run: uv python install 3.11
-
-      - name: Optional auth for private apx-agent pin
-        env:
-          FRAMEWORK_REPO_TOKEN: ${{ secrets.FRAMEWORK_REPO_TOKEN }}
-        run: |
-          if [ -n "$FRAMEWORK_REPO_TOKEN" ]; then
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "git@github.com:"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
-            git config --global url."https://${FRAMEWORK_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          fi
-
-      - name: Install project
-        run: uv sync --group dev
-
-      - name: Write the CI Databricks profile
-        env:
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST_STAGING }}
-          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID_STAGING }}
-          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET_STAGING }}
-        run: |
-          umask 077
-          {
-            echo "[ci]"
-            echo "host = ${DATABRICKS_HOST}"
-            echo "client_id = ${DATABRICKS_CLIENT_ID}"
-            echo "client_secret = ${DATABRICKS_CLIENT_SECRET}"
-          } > ~/.databrickscfg
-
+"""
+    + _GH_JOB_BOOTSTRAP
+    + _GH_CI_PROFILE_STEP
+    + """\
       - name: Promote Genie spaces and prompt pins (merged PRs only)
         if: github.event.pull_request.merged == true
         env:
@@ -313,6 +250,7 @@ jobs:
         if: always()
         run: uv run apx-agent preview down --pr "${{ github.event.pull_request.number }}" --profile ci --yes
 """
+)
 
 # ---------------------------------------------------------------------------
 # GitLab CI

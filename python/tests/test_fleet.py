@@ -490,3 +490,112 @@ def test_fleet_redeploy_alias_hidden_from_help():
     assert result.exit_code == 0, result.output
     assert "repoint" in result.output
     assert "redeploy" not in result.output
+
+
+@pytest.mark.unit
+def test_fleet_tag_empty_selection_text_names_no_agents():
+    ws = _fake_ws([])
+    with patch("apx_agent.cli._require_sdk", return_value=ws):
+        result = CliRunner().invoke(
+            main, ["fleet", "tag", "--name", "missing", "--set", "team=x"],
+        )
+    assert result.exit_code == 0, result.output
+    assert "No agents matched the selection." in result.output
+
+
+@pytest.mark.unit
+def test_fleet_tag_continues_after_agent_failure():
+    """One failing agent must not abort the rest of the fleet: the failure is
+    reported and the remaining agents still run, with a non-zero exit."""
+    import json
+
+    ws = _fake_ws([
+        _model("a", catalog="cat", schema="sch", **{_fleet.NAME_TAG: "a"}),
+        _model("b", catalog="cat", schema="sch", **{_fleet.NAME_TAG: "b"}),
+    ])
+    client = MagicMock()
+
+    def _boom(uc_name, key, value):
+        if uc_name == "cat.sch.a":
+            raise RuntimeError("boom")
+
+    client.set_registered_model_tag.side_effect = _boom
+    with patch("apx_agent.cli._require_sdk", return_value=ws), \
+         patch("mlflow.tracking.MlflowClient", return_value=client):
+        result = CliRunner().invoke(
+            main, ["fleet", "tag", "--set", "team=x",
+                   "--apply", "--format", "json"],
+        )
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    statuses = {r["uc_name"]: r["status"] for r in payload["results"]}
+    assert statuses == {"cat.sch.a": "failed", "cat.sch.b": "ok"}
+    assert payload["summary"] == {"ok": 1, "skipped": 0, "failed": 1}
+
+
+@pytest.mark.unit
+def test_fleet_repoint_empty_selection_text_names_no_agents():
+    with patch("apx_agent.cli._require_sdk", return_value=MagicMock()), \
+         patch("apx_agent.cli._fleet_resolve", return_value=[]):
+        result = CliRunner().invoke(main, ["fleet", "repoint"])
+    assert result.exit_code == 0, result.output
+    assert "No agents matched the selection." in result.output
+
+
+@pytest.mark.unit
+def test_fleet_repoint_continues_after_failure_without_fail_fast():
+    ws = _fake_ws([
+        _model("a", catalog="cat", schema="sch", **{_fleet.NAME_TAG: "a"}),
+        _model("b", catalog="cat", schema="sch", **{_fleet.NAME_TAG: "b"}),
+    ])
+
+    def _boom(uc_name):
+        if uc_name == "cat.sch.a":
+            raise RuntimeError("boom")
+        return "5"
+
+    with patch("apx_agent.cli._require_sdk", return_value=ws), \
+         patch("apx_agent._apps_registry.get_latest_prod_version", side_effect=_boom), \
+         patch("apx_agent._apps_registry.get_prod_alias_version", return_value="3"), \
+         patch("apx_agent._apps_registry.set_prod_alias_version") as setp:
+        result = CliRunner().invoke(main, ["fleet", "repoint", "--apply"])
+    assert result.exit_code == 1
+    assert "boom" in result.output
+    setp.assert_called_once_with("cat.sch.b", "5")
+
+
+@pytest.mark.unit
+def test_fleet_redeploy_alias_fail_fast_stops_at_first_failure():
+    import json
+
+    ws = _fake_ws([
+        _model("a", catalog="cat", schema="sch", **{_fleet.NAME_TAG: "a"}),
+        _model("b", catalog="cat", schema="sch", **{_fleet.NAME_TAG: "b"}),
+    ])
+    with patch("apx_agent.cli._require_sdk", return_value=ws), \
+         patch("apx_agent._apps_registry.get_latest_prod_version",
+               side_effect=RuntimeError("boom")), \
+         patch("apx_agent._apps_registry.get_prod_alias_version", return_value="1"):
+        result = CliRunner().invoke(
+            main, ["fleet", "redeploy", "--apply", "--fail-fast", "--format", "json"],
+        )
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    assert [r["status"] for r in payload["results"]] == ["failed"]
+    assert payload["summary"] == {"ok": 0, "skipped": 0, "failed": 1}
+
+
+@pytest.mark.unit
+def test_fleet_backfill_agent_failure_exits_nonzero_with_note():
+    client = MagicMock()
+    client.get_registered_model.side_effect = RuntimeError("boom")
+    with patch("mlflow.tracking.MlflowClient", return_value=client):
+        result = CliRunner().invoke(
+            main, ["fleet", "backfill", "--uc-name", "cat.sch.payroll",
+                   "--name", "payroll"],
+        )
+    assert result.exit_code == 1
+    assert "failed" in result.output
+    assert "boom" in result.output
+    # The human-only note still follows the summary in a text dry-run.
+    assert "Note: backfill cannot reconstruct tools/resources/metadata." in result.output

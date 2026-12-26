@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Generator, NamedTuple
 
@@ -978,6 +979,36 @@ def _executor_events_to_items(events: list[Any]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
+class _TurnSetup(NamedTuple):
+    """Per-turn state prepared once and shared by both request handlers (#1741).
+
+    The invoke and stream handlers run an identical setup — request coercion,
+    capture-processor install, tenant + principal scoping, request-context
+    validation, conversation load/create, AGENT span entry, OBO resolution,
+    trace session + response-id stamping, compaction, graph-input build and
+    the openai-compat fallback decision. One implementation keeps the two
+    paths identical by construction; only the span identity differs.
+    """
+
+    request: Any
+    custom_inputs: dict[str, Any]
+    request_context: dict[str, Any] | None
+    span: Any
+    user_ws: Any | None
+    service_ws: Any
+    req_headers: Any
+    tenant: Any | None
+    conv: _ConvLoad | None
+    conv_id: str | None
+    thread_id: str | None
+    resp_id: str
+    cp: Any
+    lg_config: dict[str, Any] | None
+    effective_model: str
+    graph_input: list[Any]
+    use_sdk: bool
+
+
 def compile_to_responses_agent(
     agent: BaseAgent,
     *,
@@ -1066,11 +1097,24 @@ def compile_to_responses_agent(
             )
 
     # -----------------------------------------------------------------------
-    # Non-streaming
+    # Shared per-turn setup — one implementation for both handlers (#1741)
     # -----------------------------------------------------------------------
 
-    def non_streaming(request: Any) -> Any:
-        """``@invoke()`` handler — non-streaming ResponsesAgent endpoint."""
+    @contextmanager
+    def _prepare_turn(
+        request: Any, span_name: str, operation: str, model_streaming: bool
+    ) -> Generator[_TurnSetup, None, None]:
+        """Prepare one request turn for the invoke or stream handler.
+
+        The order below is load-bearing: capture processor → tenant resolution
+        → principal scoping → request-context validation → conversation
+        load/create → span entry → OBO resolution → tenant opening → trace
+        session + response-id stamping → compaction → graph input →
+        openai-compat fallback decision. Tenant refusal, trace parenting and
+        response ids depend on where each step sits relative to span entry.
+        Only the span identity (name, ``OPERATION``, ``MODEL_STREAMING``)
+        differs between the handlers.
+        """
         if not isinstance(request, ResponsesAgentRequest):
             # Accept dict for easier testing; coerce via pydantic.
             request = ResponsesAgentRequest(**dict(request))
@@ -1096,22 +1140,20 @@ def compile_to_responses_agent(
         conv_items = conv.items if conv is not None else []
 
         effective_model = _resolve_model(_model)
-        user_token_provided = bool(
-            _peek_user_token(custom_inputs)
-        )
+        user_token_provided = bool(_peek_user_token(custom_inputs))
 
         with continue_trace_from_headers(_request_headers()), safe_span(
-            "ApxResponsesAgent.invoke",
+            span_name,
             span_type="AGENT",
             inputs={"input": [str(i) for i in request.input]},
             attributes={
-                AuditAttrs.OPERATION: "invoke",
+                AuditAttrs.OPERATION: operation,
                 AuditAttrs.AGENT_NAME: _agent_id,
                 AuditAttrs.MODEL_ENDPOINT: effective_model,
                 AuditAttrs.MODEL_INPUT_MESSAGES: len(request.input),
                 AuditAttrs.USER_TOKEN_PROVIDED: user_token_provided,
                 AuditAttrs.SESSION_ID: conv_id,
-                AuditAttrs.MODEL_STREAMING: False,
+                AuditAttrs.MODEL_STREAMING: model_streaming,
             },
         ) as span:
             # Harness version + version-correlation are automatic via safe_span
@@ -1122,12 +1164,7 @@ def compile_to_responses_agent(
                 span,
                 user_hash=user_hash(auth.headers.user_id if auth.headers else None),
             )
-            user_ws, service_ws, req_headers = (
-                auth.user_ws,
-                auth.service_ws,
-                auth.headers,
-            )
-            tenant = _open_request_tenant(_agent, tenant_id, service_ws)
+            tenant = _open_request_tenant(_agent, tenant_id, auth.service_ws)
 
             # Short-term memory: when a checkpointer is active + a thread key is
             # present, it owns the transcript — send only the new turn (no
@@ -1154,10 +1191,9 @@ def compile_to_responses_agent(
             )
             graph_input = lc_input if cp else lc_history + lc_input
 
-            structured_output: dict[str, Any] = {}
             # The openai-compat executor binds no per-tenant client.
-            _use_sdk = _executor_name == "openai-compat" and tenant is None
-            if _use_sdk:
+            use_sdk = _executor_name == "openai-compat" and tenant is None
+            if use_sdk:
                 from ._agents import LlmAgent as _LlmAgent
                 if not isinstance(_agent, _LlmAgent):
                     logger.warning(
@@ -1165,8 +1201,8 @@ def compile_to_responses_agent(
                         "falling back to langgraph for %s",
                         type(_agent).__name__,
                     )
-                    _use_sdk = False
-            if _use_sdk:
+                    use_sdk = False
+            if use_sdk:
                 from ._executor_factory import governance_guards_present
                 if _gov := governance_guards_present(_agent):
                     logger.warning(
@@ -1176,47 +1212,76 @@ def compile_to_responses_agent(
                         "guardrails are not silently bypassed.",
                         _gov,
                     )
-                    _use_sdk = False
+                    use_sdk = False
 
-            if _use_sdk:
+            yield _TurnSetup(
+                request=request,
+                custom_inputs=custom_inputs,
+                request_context=request_context,
+                span=span,
+                user_ws=auth.user_ws,
+                service_ws=auth.service_ws,
+                req_headers=auth.headers,
+                tenant=tenant,
+                conv=conv,
+                conv_id=conv_id,
+                thread_id=thread_id,
+                resp_id=resp_id,
+                cp=cp,
+                lg_config=lg_config,
+                effective_model=effective_model,
+                graph_input=graph_input,
+                use_sdk=use_sdk,
+            )
+
+    # -----------------------------------------------------------------------
+    # Non-streaming
+    # -----------------------------------------------------------------------
+
+    def non_streaming(request: Any) -> Any:
+        """``@invoke()`` handler — non-streaming ResponsesAgent endpoint."""
+        with _prepare_turn(request, "ApxResponsesAgent.invoke", "invoke", False) as t:
+            structured_output: dict[str, Any] = {}
+
+            if t.use_sdk:
                 from ._agents import LlmAgent as _LlmAgent
                 from ._claude_sdk_executor import OpenAICompatExecutor as _CSE
-                # Guaranteed by the guard above (_use_sdk is set False unless
-                # _agent is an LlmAgent); narrows _agent for the type checker.
+                # Guaranteed by the guard in _prepare_turn (use_sdk is set False
+                # unless _agent is an LlmAgent); narrows _agent for the checker.
                 assert isinstance(_agent, _LlmAgent)
                 _sdk_exec = _CSE(
-                    model=effective_model,
+                    model=t.effective_model,
                     tools=list(_agent._tool_fns),
                     instructions=_agent._instructions,
-                    ws=user_ws,
+                    ws=t.user_ws,
                 )
-                events = _run_executor_sync(_sdk_exec, _lc_to_openai_messages(graph_input))
+                events = _run_executor_sync(_sdk_exec, _lc_to_openai_messages(t.graph_input))
                 output_items = _executor_events_to_items(events)
             else:
                 with safe_span(
                     "compile_to_langgraph",
                     span_type="CHAIN",
-                    attributes={AuditAttrs.MODEL_ENDPOINT: effective_model},
+                    attributes={AuditAttrs.MODEL_ENDPOINT: t.effective_model},
                 ):
                     graph = compile_to_langgraph(
                         _agent,
-                        ws=user_ws,
-                        service_ws=service_ws,
-                        model=effective_model,
-                        headers=req_headers,
-                        request=request,
-                        **({"request_context": request_context}
-                           if request_context is not None else {}),
-                        **({"tenant": tenant} if tenant is not None else {}),
-                        **({"checkpointer": cp} if cp else {}),
+                        ws=t.user_ws,
+                        service_ws=t.service_ws,
+                        model=t.effective_model,
+                        headers=t.req_headers,
+                        request=t.request,
+                        **({"request_context": t.request_context}
+                           if t.request_context is not None else {}),
+                        **({"tenant": t.tenant} if t.tenant is not None else {}),
+                        **({"checkpointer": t.cp} if t.cp else {}),
                     )
                 from ._graph_turn import run_graph_turn
 
-                resume = _resume_decision(custom_inputs) if lg_config else None
+                resume = _resume_decision(t.custom_inputs) if t.lg_config else None
                 if resume is not None:
-                    set_audit_attrs(span, approval_decision=str(resume))
+                    set_audit_attrs(t.span, approval_decision=str(resume))
                 turn = run_graph_turn(
-                    graph, _agent, graph_input, config=lg_config, resume=resume,
+                    graph, _agent, t.graph_input, config=t.lg_config, resume=resume,
                     read_interrupt=_pending_interrupt,
                 )
 
@@ -1225,23 +1290,23 @@ def compile_to_responses_agent(
                 paused = turn.approval_required
                 if paused is not None:
                     response = ResponsesAgentResponse(
-                        id=resp_id,
-                        output=[_approval_output_item(paused, thread_id)],
+                        id=t.resp_id,
+                        output=[_approval_output_item(paused, t.thread_id)],
                         custom_outputs={"approval_required": paused},
                     )
-                    set_span_outputs(span, response.model_dump())
+                    set_span_outputs(t.span, response.model_dump())
                     # Persist the user's input (+ title) on the approval turn;
                     # the tool result + answer are appended on resume. Without
                     # this the prompt is lost when the turn pauses.
-                    if conv_id is not None:
+                    if t.conv_id is not None:
                         _persist_conv_turn(
                             _conversation_store,
-                            conv_id,
-                            input_items=list(request.input),
+                            t.conv_id,
+                            input_items=list(t.request.input),
                             output_items=[],
-                            model=effective_model,
+                            model=t.effective_model,
                             response_id=str(uuid.uuid4()),
-                            is_new=conv.is_new if conv is not None else False,
+                            is_new=t.conv.is_new if t.conv is not None else False,
                         )
                     return response
 
@@ -1251,26 +1316,26 @@ def compile_to_responses_agent(
                 structured_output = output_data_parts(new_lc)
 
             response = ResponsesAgentResponse(
-                id=resp_id,
+                id=t.resp_id,
                 output=output_items,
                 custom_outputs=structured_output or None,
             )
-            set_span_outputs(span, response.model_dump())
+            set_span_outputs(t.span, response.model_dump())
 
-            if conv_id is not None:
+            if t.conv_id is not None:
                 response_id = str(uuid.uuid4())
                 _persist_conv_turn(
                     _conversation_store,
-                    conv_id,
+                    t.conv_id,
                     # On resume the client resends the original input, but it was
                     # already persisted on the pause turn (and Command(resume) is
                     # fed, not the messages). Persist empty input here to avoid
                     # double-writing the prompt (#375).
-                    input_items=[] if resume is not None else list(request.input),
+                    input_items=[] if resume is not None else list(t.request.input),
                     output_items=output_items,
-                    model=effective_model,
+                    model=t.effective_model,
                     response_id=response_id,
-                    is_new=conv.is_new if conv is not None else False,
+                    is_new=t.conv.is_new if t.conv is not None else False,
                 )
 
             return response
@@ -1292,119 +1357,24 @@ def compile_to_responses_agent(
         event carrying the full response. This is the contract documented in
         the MLflow Responses streaming guide.
         """
-        if not isinstance(request, ResponsesAgentRequest):
-            request = ResponsesAgentRequest(**dict(request))
-
-        # See non_streaming — idempotent capture-processor install (never raises).
-        from ._trace_store import ensure_capture_processor
-        ensure_capture_processor()
-
-        custom_inputs: dict[str, Any] = dict(request.custom_inputs or {})
-        # #491: scope the session/thread key by the OBO principal before it keys
-        # the conversation and checkpoint thread (covers both derivations below).
-        # Tenant mode: resolve the tenant from trusted request context (or
-        # refuse) before it scopes the session key.
-        tenant_id = _request_tenant_id(_agent, custom_inputs)
-        custom_inputs = _scope_session_by_principal(custom_inputs, tenant_id)
-        # #1454: see invoke — validated once, rides the per-turn compile.
-        request_context = extract_request_context(custom_inputs, agent=_agent)
-        conv = _load_or_create_conversation(_conversation_store, custom_inputs, agent_id=_agent_id)
-        conv_id = conv.conversation_id if conv is not None else None
-        conv_items = conv.items if conv is not None else []
-        effective_model = _resolve_model(_model)
-        user_token_provided = bool(_peek_user_token(custom_inputs))
-
-        with continue_trace_from_headers(_request_headers()), safe_span(
-            "ApxResponsesAgent.stream",
-            span_type="AGENT",
-            inputs={"input": [str(i) for i in request.input]},
-            attributes={
-                AuditAttrs.OPERATION: "stream",
-                AuditAttrs.AGENT_NAME: _agent_id,
-                AuditAttrs.MODEL_ENDPOINT: effective_model,
-                AuditAttrs.MODEL_INPUT_MESSAGES: len(request.input),
-                AuditAttrs.USER_TOKEN_PROVIDED: user_token_provided,
-                AuditAttrs.SESSION_ID: conv_id,
-                AuditAttrs.MODEL_STREAMING: True,
-            },
-        ) as span:
-            # Harness version + version-correlation are automatic via safe_span
-            # defaults on AGENT spans. set_trace_session below stays explicit —
-            # it prefers thread_id, resolved after span entry.
-            auth = _resolve_ws_and_headers_for_request(custom_inputs)
-            set_audit_attrs(
-                span,
-                user_hash=user_hash(auth.headers.user_id if auth.headers else None),
-            )
-            user_ws, service_ws, req_headers = (
-                auth.user_ws,
-                auth.service_ws,
-                auth.headers,
-            )
-            tenant = _open_request_tenant(_agent, tenant_id, service_ws)
-
-            # Short-term memory (see non-streaming): checkpointer active + thread
-            # key → send only the new turn, key state by thread_id. The stream's
-            # "updates" mode yields only new messages, so no slice fix is needed.
-            thread_id = custom_inputs.get("thread_id") or custom_inputs.get("session_id")
-            set_trace_session(span, thread_id or conv_id)
-            # #1406: response id carries the turn's trace id (see non-streaming).
-            resp_id = response_id_for_current_trace() or f"resp-{uuid.uuid4().hex[:12]}"
-            set_span_attribute(span, AuditAttrs.RESPONSE_ID, resp_id)
-            set_trace_tags({AuditAttrs.RESPONSE_ID: resp_id})
-            cp: Any = _checkpointer if thread_id else None
-            lg_config = {"configurable": {"thread_id": thread_id}} if cp else None
-
-            conv_items = _maybe_compact_conv_items(
-                _agent, _conversation_store, conv_id, conv_items, effective_model,
-                replay_active=cp is None,
-            )
-            lc_history = _conv_items_to_lc_messages(conv_items)
-            lc_input = with_input_data_parts(
-                _responses_input_to_langchain(list(request.input)), custom_inputs,
-            )
-            graph_input = lc_input if cp else lc_history + lc_input
-
-            # The openai-compat executor binds no per-tenant client.
-            _use_sdk = _executor_name == "openai-compat" and tenant is None
-            if _use_sdk:
-                from ._agents import LlmAgent as _LlmAgent
-                if not isinstance(_agent, _LlmAgent):
-                    logger.warning(
-                        "executor='openai-compat' is only supported for LlmAgent; "
-                        "falling back to langgraph for %s",
-                        type(_agent).__name__,
-                    )
-                    _use_sdk = False
-            if _use_sdk:
-                from ._executor_factory import governance_guards_present
-                if _gov := governance_guards_present(_agent):
-                    logger.warning(
-                        "executor='openai-compat' cannot enforce configured "
-                        "governance (%s); using the governed langgraph path so "
-                        "before_tool/before_model guards and input/output "
-                        "guardrails are not silently bypassed.",
-                        _gov,
-                    )
-                    _use_sdk = False
-
+        with _prepare_turn(request, "ApxResponsesAgent.stream", "stream", True) as t:
             output_items: list[dict[str, Any]] = []
             output_index = 0
             structured_output: dict[str, Any] = {}
 
-            if _use_sdk:
+            if t.use_sdk:
                 from ._agents import LlmAgent as _LlmAgent
                 from ._claude_sdk_executor import OpenAICompatExecutor as _CSE
-                # Guaranteed by the guard above (_use_sdk is set False unless
-                # _agent is an LlmAgent); narrows _agent for the type checker.
+                # Guaranteed by the guard in _prepare_turn (use_sdk is set False
+                # unless _agent is an LlmAgent); narrows _agent for the checker.
                 assert isinstance(_agent, _LlmAgent)
                 _sdk_exec = _CSE(
-                    model=effective_model,
+                    model=t.effective_model,
                     tools=list(_agent._tool_fns),
                     instructions=_agent._instructions,
-                    ws=user_ws,
+                    ws=t.user_ws,
                 )
-                events = _run_executor_sync(_sdk_exec, _lc_to_openai_messages(graph_input))
+                events = _run_executor_sync(_sdk_exec, _lc_to_openai_messages(t.graph_input))
                 output_items = _executor_events_to_items(events)
                 for item in output_items:
                     yield ResponsesAgentStreamEvent(
@@ -1416,21 +1386,21 @@ def compile_to_responses_agent(
             else:
                 graph = compile_to_langgraph(
                     _agent,
-                    ws=user_ws,
-                    service_ws=service_ws,
-                    model=effective_model,
-                    headers=req_headers,
-                    request=request,
-                    **({"request_context": request_context}
-                       if request_context is not None else {}),
-                    **({"tenant": tenant} if tenant is not None else {}),
-                    **({"checkpointer": cp} if cp else {}),
+                    ws=t.user_ws,
+                    service_ws=t.service_ws,
+                    model=t.effective_model,
+                    headers=t.req_headers,
+                    request=t.request,
+                    **({"request_context": t.request_context}
+                       if t.request_context is not None else {}),
+                    **({"tenant": t.tenant} if t.tenant is not None else {}),
+                    **({"checkpointer": t.cp} if t.cp else {}),
                 )
                 # Session budget (#768): refuse before running if already over.
                 # Key cross-turn persistence on `cp` (checkpointer), not lg_config.
                 budget_cap = cap_for(_agent)
                 usd_cap = usd_cap_for(_agent)
-                budget_config = lg_config if cp is not None else None
+                budget_config = t.lg_config if t.cp is not None else None
                 budget_prior = (
                     enforce_before_turn(graph, budget_config, budget_cap, usd_cap=usd_cap)
                     if budget_cap is not None or usd_cap is not None
@@ -1439,13 +1409,13 @@ def compile_to_responses_agent(
                 turn_lc_messages: list[Any] = []
                 # Approval resume: a checkpointed thread resends
                 # {"resume": <decision>} to continue from the paused tool call.
-                resume = _resume_decision(custom_inputs) if lg_config else None
+                resume = _resume_decision(t.custom_inputs) if t.lg_config else None
                 if resume is not None:
-                    set_audit_attrs(span, approval_decision=str(resume))
+                    set_audit_attrs(t.span, approval_decision=str(resume))
                     from langgraph.types import Command  # noqa: PLC0415
                     stream_input: Any = Command(resume=resume)
                 else:
-                    stream_input = {"messages": graph_input}
+                    stream_input = {"messages": t.graph_input}
                 from ._app_state import graph_input_with_app_state  # noqa: PLC0415
 
                 stream_input = graph_input_with_app_state(_agent, stream_input)
@@ -1466,7 +1436,7 @@ def compile_to_responses_agent(
                     stream_input,
                     stream_mode=["updates", "messages", "custom"],
                     subgraphs=subgraphs,
-                    **({"config": lg_config} if lg_config else {}),
+                    **({"config": t.lg_config} if t.lg_config else {}),
                 ):
                     namespace, mode, data = turn_event(item, subgraphs)
                     note_namespace(echoes, namespace)
@@ -1525,16 +1495,16 @@ def compile_to_responses_agent(
                 # ask (done item + completed event carrying the payload). The tool
                 # has NOT run; only the user's input is persisted here (the tool
                 # result + answer are appended on resume).
-                paused = _pending_interrupt(graph, lg_config)
+                paused = _pending_interrupt(graph, t.lg_config)
                 if paused is not None:
                     # Count the model tokens spent up to the pause (#768) so a
                     # repeatedly-pausing session can't bypass the cumulative cap.
                     if budget_cap is not None or usd_cap is not None:
                         accrue_turn(
                             graph, budget_config, budget_prior, turn_lc_messages,
-                            usd_cap=usd_cap, model=effective_model,
+                            usd_cap=usd_cap, model=t.effective_model,
                         )
-                    appr_item = _approval_output_item(paused, thread_id)
+                    appr_item = _approval_output_item(paused, t.thread_id)
                     yield ResponsesAgentStreamEvent(
                         type="response.output_item.done",
                         item=appr_item,
@@ -1543,21 +1513,21 @@ def compile_to_responses_agent(
                     yield ResponsesAgentStreamEvent(
                         type="response.completed",
                         response={
-                            "id": resp_id,
+                            "id": t.resp_id,
                             "object": "response",
                             "output": [appr_item],
                         },
                         custom_outputs={"approval_required": paused},
                     )
-                    if conv_id is not None:
+                    if t.conv_id is not None:
                         _persist_conv_turn(
                             _conversation_store,
-                            conv_id,
-                            input_items=list(request.input),
+                            t.conv_id,
+                            input_items=list(t.request.input),
                             output_items=[],
-                            model=effective_model,
+                            model=t.effective_model,
                             response_id=str(uuid.uuid4()),
-                            is_new=conv.is_new if conv is not None else False,
+                            is_new=t.conv.is_new if t.conv is not None else False,
                         )
                     return
 
@@ -1565,15 +1535,15 @@ def compile_to_responses_agent(
                 if budget_cap is not None or usd_cap is not None:
                     enforce_after_turn(
                         graph, budget_config, budget_prior, turn_lc_messages, budget_cap,
-                        usd_cap=usd_cap, model=effective_model,
+                        usd_cap=usd_cap, model=t.effective_model,
                     )
 
-            if not _use_sdk:
+            if not t.use_sdk:
                 structured_output = output_data_parts(turn_lc_messages)
 
             # Terminal event with the assembled response
             final_response = {
-                "id": resp_id,
+                "id": t.resp_id,
                 "object": "response",
                 "output": output_items,
             }
@@ -1583,20 +1553,20 @@ def compile_to_responses_agent(
                 custom_outputs=structured_output or None,
             )
 
-            if conv_id is not None:
+            if t.conv_id is not None:
                 response_id = str(uuid.uuid4())
                 _persist_conv_turn(
                     _conversation_store,
-                    conv_id,
+                    t.conv_id,
                     # On resume the client resends the original input, but it was
                     # already persisted on the pause turn (and Command(resume) is
                     # fed, not the messages). Persist empty input here to avoid
                     # double-writing the prompt (#375).
-                    input_items=[] if resume is not None else list(request.input),
+                    input_items=[] if resume is not None else list(t.request.input),
                     output_items=output_items,
-                    model=effective_model,
+                    model=t.effective_model,
                     response_id=response_id,
-                    is_new=conv.is_new if conv is not None else False,
+                    is_new=t.conv.is_new if t.conv is not None else False,
                 )
 
     streaming.__doc__ = (
