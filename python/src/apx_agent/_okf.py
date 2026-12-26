@@ -12,7 +12,7 @@ be called on the read path (spec §3, F5).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -626,6 +626,53 @@ def _schema_block_md(cols: list[str], descriptions: "dict | None" = None) -> str
     return "# Schema\n| Column | Type | Description |\n| --- | --- | --- |\n" + rows
 
 
+def _apply_per_table(
+    func: str,
+    okf_root: "Path | str",
+    updates: dict,
+    apply_one: Callable,
+) -> int:
+    """Shared per-table OKF update pipeline behind ``apply_table_enrichment``
+    and ``apply_uc_comments``. For each entry in ``updates``: resolve
+    ``tables/<table>.md`` (missing file → silently skipped), parse it, run
+    ``apply_one(doc, value)`` (mutates ``doc.body``, returns ``changed``),
+    write ``doc.serialize()`` back only on change. A per-table exception is
+    counted in ``skipped``, logged as ``"<func>: skipped table …"`` and does
+    not abort the loop; a final ``"<func>: skipped N malformed table(s)"``
+    warning fires when anything was skipped. Returns ``modified``."""
+    tdir = Path(okf_root) / "tables"
+    modified = 0
+    skipped = 0
+    for table, value in updates.items():
+        path = tdir / f"{table}.md"
+        if not path.is_file():
+            continue
+        try:
+            doc = OKFDocument.parse(path.read_text())
+            if apply_one(doc, value):
+                path.write_text(doc.serialize())
+                modified += 1
+        except Exception as e:
+            skipped += 1
+            logger.warning("%s: skipped table %r: %s", func, table, e)
+            continue
+    if skipped:
+        logger.warning(
+            "%s: skipped %d malformed table%s",
+            func, skipped, "" if skipped == 1 else "s",
+        )
+    return modified
+
+
+def _set_section_escaped(doc: OKFDocument, heading: str, text: str) -> None:
+    """Replace the ``# <heading>`` section with ``text``, escaping its leading
+    ``#`` heading lines so they stay literal prose — an unescaped ``#`` line in
+    a replacement is parsed as a real heading and truncates the next section
+    on the next read (``okf_manifest`` depends on ``# Schema`` surviving)."""
+    safe = re.sub(r"^(#+)", r"\\\1", text, flags=re.M)
+    doc.body = _replace_section(doc.body, heading, f"# {heading}\n{safe}")
+
+
 def apply_table_enrichment(
     okf_root: "Path | str",
     tables: dict[str, dict[str, str]],
@@ -641,57 +688,33 @@ def apply_table_enrichment(
     Returns the number of table concepts modified. Totalised per-table — a
     missing/malformed table is skipped, never raises out.
     """
-    root = Path(okf_root)
-    tdir = root / "tables"
-    modified = 0
-    skipped = 0
-    for table, sections in tables.items():
-        path = tdir / f"{table}.md"
-        if not path.is_file():
-            continue
-        try:
-            doc = OKFDocument.parse(path.read_text())
-            changed = False
-            overview = (sections.get("overview") or "").strip()
-            joins = (sections.get("joins") or "").strip()
-            examples = (sections.get("examples") or "").strip()
-            if overview:
-                existing = _extract_section(doc.body, "Overview").strip()
-                if overwrite or not existing:
-                    safe = re.sub(r"^(#+)", r"\\\1", overview, flags=re.M)
-                    doc.body = _replace_section(
-                        doc.body, "Overview", f"# Overview\n{safe}",
-                    )
-                    changed = True
-            if joins:
-                existing = _extract_section(doc.body, "Joins").strip()
-                if overwrite or not existing:
-                    safe = re.sub(r"^(#+)", r"\\\1", joins, flags=re.M)
-                    doc.body = _replace_section(
-                        doc.body, "Joins", f"# Joins\n{safe}",
-                    )
-                    changed = True
-            if examples:
-                existing = _extract_section(doc.body, "Examples").strip()
-                if overwrite or not existing:
-                    # Keep ### / fences intact — golden-query structure.
-                    doc.body = _replace_section(
-                        doc.body, "Examples", f"# Examples\n{examples}",
-                    )
-                    changed = True
-            if changed:
-                path.write_text(doc.serialize())
-                modified += 1
-        except Exception as e:
-            skipped += 1
-            logger.warning("apply_table_enrichment: skipped table %r: %s", table, e)
-            continue
-    if skipped:
-        logger.warning(
-            "apply_table_enrichment: skipped %d malformed table%s",
-            skipped, "" if skipped == 1 else "s",
-        )
-    return modified
+
+    def fill(doc: OKFDocument, sections: dict[str, str]) -> bool:
+        changed = False
+        overview = (sections.get("overview") or "").strip()
+        joins = (sections.get("joins") or "").strip()
+        examples = (sections.get("examples") or "").strip()
+        if overview:
+            existing = _extract_section(doc.body, "Overview").strip()
+            if overwrite or not existing:
+                _set_section_escaped(doc, "Overview", overview)
+                changed = True
+        if joins:
+            existing = _extract_section(doc.body, "Joins").strip()
+            if overwrite or not existing:
+                _set_section_escaped(doc, "Joins", joins)
+                changed = True
+        if examples:
+            existing = _extract_section(doc.body, "Examples").strip()
+            if overwrite or not existing:
+                # Keep ### / fences intact — golden-query structure.
+                doc.body = _replace_section(
+                    doc.body, "Examples", f"# Examples\n{examples}",
+                )
+                changed = True
+        return changed
+
+    return _apply_per_table("apply_table_enrichment", okf_root, tables, fill)
 
 
 def apply_uc_comments(
@@ -708,49 +731,31 @@ def apply_uc_comments(
     changes column names/types (``okf_manifest`` is unaffected). Returns the
     number of table concepts modified. Totalised per-table: a bad/unknown table
     is skipped, never raises out."""
-    root = Path(okf_root)
-    tdir = root / "tables"
-    modified = 0
-    skipped = 0
-    for table, cmap in comments.items():
-        path = tdir / f"{table}.md"
-        if not path.is_file():
-            continue
-        try:
-            doc = OKFDocument.parse(path.read_text())
-            rows = _schema_rows_with_desc(doc.body)
-            new_desc: dict[str, str] = {}
-            changed = False
-            for r in rows:
-                cur = r["description"]
-                uc = cmap.get(r["name"], "")
-                if uc and (overwrite or not cur):
-                    new_desc[r["name"]] = uc
-                    changed = changed or uc != cur
-                else:
-                    new_desc[r["name"]] = cur
-            if changed:
-                cols = [f"{r['name']}({r['type']})" for r in rows]
-                doc.body = _replace_section(doc.body, "Schema", _schema_block_md(cols, new_desc))
-            tcomment = cmap.get("_table", "")
-            existing_overview = _extract_section(doc.body, "Overview").strip()
-            if tcomment and (overwrite or not existing_overview):
-                safe = re.sub(r"^(#+)", r"\\\1", tcomment, flags=re.M)
-                doc.body = _replace_section(doc.body, "Overview", f"# Overview\n{safe}")
-                changed = True
-            if changed:
-                path.write_text(doc.serialize())
-                modified += 1
-        except Exception as e:
-            skipped += 1
-            logger.warning("apply_uc_comments: skipped table %r: %s", table, e)
-            continue
-    if skipped:
-        logger.warning(
-            "apply_uc_comments: skipped %d malformed table%s",
-            skipped, "" if skipped == 1 else "s",
-        )
-    return modified
+
+    def fill(doc: OKFDocument, cmap: dict) -> bool:
+        rows = _schema_rows_with_desc(doc.body)
+        new_desc: dict[str, str] = {}
+        changed = False
+        for r in rows:
+            cur = r["description"]
+            uc = cmap.get(r["name"], "")
+            if uc and (overwrite or not cur):
+                new_desc[r["name"]] = uc
+                changed = changed or uc != cur
+            else:
+                new_desc[r["name"]] = cur
+        if changed:
+            cols = [f"{r['name']}({r['type']})" for r in rows]
+            doc.body = _replace_section(doc.body, "Schema", _schema_block_md(cols, new_desc))
+        tcomment = cmap.get("_table", "")
+        existing_overview = _extract_section(doc.body, "Overview").strip()
+        if tcomment and (overwrite or not existing_overview):
+            # Counted as a change even when identical to the current text.
+            _set_section_escaped(doc, "Overview", tcomment)
+            changed = True
+        return changed
+
+    return _apply_per_table("apply_uc_comments", okf_root, comments, fill)
 
 
 def okf_comments_for_uc(okf_root: "Path | str") -> dict[str, dict[str, str]]:

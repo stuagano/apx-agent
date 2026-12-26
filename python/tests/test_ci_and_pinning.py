@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,34 @@ def test_render_gitlab_ci_substitutes_app_name() -> None:
     assert "__APP_NAME__" not in body
     assert "bundle-target staging" in body
     assert "when: manual" in body
+
+
+# sha256 digests of the rendered CI files as captured before the shared
+# step-block dedupe — pins the rendered bytes (whitespace included) so the
+# shared bootstrap and profile blocks stay byte-identical.
+_RENDERED_DIGESTS = {
+    "pr-to-main.yml": "c31542a718f331a99a51f1781f35b9f09a61e8898b8f29dc74c3d2598ea7f40c",
+    "pr-to-release.yml": "ec4add8a5f73722d4d8aa2426df275897f7ae8e7b48a6c9d6907e7d581f7d048",
+    "release-deploy-prod.yml": "a1621770f23f8a5fdaa83b7a5311aad62400d1f90a9222dcda1999272b95077c",
+    "preview-env.yml": "dd53aa61d479194ce9fee163321eca6e05eac3a27da0877abd51407d2718901f",
+    ".gitlab-ci.yml": "c7da895f6b9acbae65adeee8b9f20da732554821cf5c33f9c60ae222b23d0440",
+}
+
+
+def test_rendered_ci_files_match_pre_refactor_output() -> None:
+    digests = {
+        name: hashlib.sha256(body.encode()).hexdigest()
+        for name, body in render_github_workflows("demo_agent").items()
+    }
+    gitlab = render_gitlab_ci("demo_agent")
+    digests[".gitlab-ci.yml"] = hashlib.sha256(gitlab.encode()).hexdigest()
+    assert digests == _RENDERED_DIGESTS
+    # render_ci_files returns the same bodies under repo-relative paths.
+    assert render_ci_files("demo_agent", "github") == {
+        f".github/workflows/{name}": body
+        for name, body in render_github_workflows("demo_agent").items()
+    }
+    assert render_ci_files("demo_agent", "gitlab") == {".gitlab-ci.yml": gitlab}
 
 
 def test_read_pinned_framework_ref_git_url(tmp_path: Path) -> None:

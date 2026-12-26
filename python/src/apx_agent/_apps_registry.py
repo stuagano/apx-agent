@@ -99,6 +99,26 @@ def _all_version_summaries(client: Any, uc_name: str) -> list[Any]:
             return summaries
 
 
+def _scan_full_versions(
+    uc_name: str, *, mlflow_client: Any | None = None,
+    profile: str | None = None,
+) -> list[Any]:
+    """Resolve the registry client under ``profile`` and hydrate every version.
+
+    Pages through all version summaries (a single ``search_model_versions``
+    page silently drops older releases) and fetches each full ``ModelVersion``
+    so tags and aliases are populated. Registry errors propagate to the caller.
+    """
+    from mlflow.tracking import MlflowClient
+
+    with _uc_registry_context(profile):
+        client = mlflow_client or MlflowClient()
+        return [
+            client.get_model_version(uc_name, str(v.version))
+            for v in _all_version_summaries(client, uc_name)
+        ]
+
+
 def _looks_like_uc_visibility_delay(error: Exception) -> bool:
     message = str(error).lower()
     return (
@@ -291,34 +311,28 @@ def find_latest_canary_version(
     ``apx.serving=apps`` tag. Without it, retain historical role-only lookup.
     ``profile`` selects MLflow tracking/registry credentials for the query.
     """
-    from mlflow.tracking import MlflowClient
-
-    with _uc_registry_context(profile):
-        client = mlflow_client or MlflowClient()
-        version_summaries = _all_version_summaries(client, uc_name)
-        versions = [
-            client.get_model_version(uc_name, str(v.version))
-            for v in version_summaries
-        ]
-        canaries = [
-            v for v in versions
-            if tag_value(getattr(v, "tags", None) or {}, ROLE_TAG) == "canary"
-            and (
-                app_name is None
-                or (
-                    tag_value(getattr(v, "tags", None) or {}, APP_NAME_TAG) == app_name
-                    and tag_value(getattr(v, "tags", None) or {}, SERVING_TAG) == "apps"
-                )
+    versions = _scan_full_versions(
+        uc_name, mlflow_client=mlflow_client, profile=profile,
+    )
+    canaries = [
+        v for v in versions
+        if tag_value(getattr(v, "tags", None) or {}, ROLE_TAG) == "canary"
+        and (
+            app_name is None
+            or (
+                tag_value(getattr(v, "tags", None) or {}, APP_NAME_TAG) == app_name
+                and tag_value(getattr(v, "tags", None) or {}, SERVING_TAG) == "apps"
             )
-        ]
-        if not canaries:
-            return None
-        latest = max(canaries, key=lambda v: int(v.version))
-        tags = getattr(latest, "tags", None) or {}
-        return CanaryManifest(
-            version=str(latest.version),
-            git_sha=tag_value(tags, GIT_SHA_TAG),
         )
+    ]
+    if not canaries:
+        return None
+    latest = max(canaries, key=lambda v: int(v.version))
+    tags = getattr(latest, "tags", None) or {}
+    return CanaryManifest(
+        version=str(latest.version),
+        git_sha=tag_value(tags, GIT_SHA_TAG),
+    )
 
 
 def list_apps_releases(
@@ -333,27 +347,24 @@ def list_apps_releases(
     propagate to the caller; an empty list means no Apps releases were found.
     ``profile`` selects MLflow tracking/registry credentials for the query.
     """
-    from mlflow.tracking import MlflowClient
-
-    with _uc_registry_context(profile):
-        client = mlflow_client or MlflowClient()
-        releases = []
-        for summary in _all_version_summaries(client, uc_name):
-            version = client.get_model_version(uc_name, str(summary.version))
-            tags = getattr(version, "tags", None) or {}
-            if tag_value(tags, SERVING_TAG) != "apps":
-                continue
-            releases.append({
-                "version": str(version.version),
-                "app_name": tag_value(tags, APP_NAME_TAG),
-                "role": tag_value(tags, ROLE_TAG),
-                "git_sha": tag_value(tags, GIT_SHA_TAG),
-                "bundle_target": tag_value(tags, BUNDLE_TARGET_TAG),
-                "git_dirty": tag_value(tags, GIT_DIRTY_TAG),
-                "lock_sha256": tag_value(tags, LOCK_SHA256_TAG),
-                "aliases": list(getattr(version, "aliases", None) or []),
-            })
-        return sorted(releases, key=lambda release: int(release["version"]), reverse=True)
+    releases = []
+    for version in _scan_full_versions(
+        uc_name, mlflow_client=mlflow_client, profile=profile,
+    ):
+        tags = getattr(version, "tags", None) or {}
+        if tag_value(tags, SERVING_TAG) != "apps":
+            continue
+        releases.append({
+            "version": str(version.version),
+            "app_name": tag_value(tags, APP_NAME_TAG),
+            "role": tag_value(tags, ROLE_TAG),
+            "git_sha": tag_value(tags, GIT_SHA_TAG),
+            "bundle_target": tag_value(tags, BUNDLE_TARGET_TAG),
+            "git_dirty": tag_value(tags, GIT_DIRTY_TAG),
+            "lock_sha256": tag_value(tags, LOCK_SHA256_TAG),
+            "aliases": list(getattr(version, "aliases", None) or []),
+        })
+    return sorted(releases, key=lambda release: int(release["version"]), reverse=True)
 
 
 def get_prod_alias_version(
@@ -404,22 +415,16 @@ def get_latest_prod_version(
 
     ``profile`` selects MLflow tracking/registry credentials for the query.
     """
-    from mlflow.tracking import MlflowClient
-
-    with _uc_registry_context(profile):
-        client = mlflow_client or MlflowClient()
-        version_summaries = _all_version_summaries(client, uc_name)
-        versions = [
-            client.get_model_version(uc_name, str(v.version))
-            for v in version_summaries
-        ]
-        prods = [
-            v for v in versions
-            if tag_value(getattr(v, "tags", None) or {}, ROLE_TAG) == "prod"
-        ]
-        if not prods:
-            return None
-        return str(max(prods, key=lambda v: int(v.version)).version)
+    versions = _scan_full_versions(
+        uc_name, mlflow_client=mlflow_client, profile=profile,
+    )
+    prods = [
+        v for v in versions
+        if tag_value(getattr(v, "tags", None) or {}, ROLE_TAG) == "prod"
+    ]
+    if not prods:
+        return None
+    return str(max(prods, key=lambda v: int(v.version)).version)
 
 
 def get_latest_apps_version(
