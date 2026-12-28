@@ -52,16 +52,19 @@ from ._compile import _build_chat_databricks, compile_to_langgraph
 from ._request_context import extract_request_context
 from ._tool_args import _coerce_tool_args
 from ._conversation import (
-    CompactionData,
     ConversationItem,
     ConversationStore,
     FunctionCallData,
     FunctionCallOutputData,
     MessageData,
     NewConversationItem,
+    _HistoryReplayCompaction,
+    _HistoryReplayFunctionCalls,
+    _HistoryReplayMessage,
+    _HistoryReplayToolOutput,
+    _history_replay_steps,
     _load_or_create_conv,
     _save_conv_turn,
-    drop_orphaned_tool_outputs,
 )
 from ._mlflow_tracing import safe_span, set_span_outputs
 from ._model_override import _resolve_model
@@ -182,70 +185,45 @@ def _conv_items_to_chat_msgs(items: list[ConversationItem]) -> list["ChatAgentMe
     """
     from mlflow.types.agent import ChatAgentMessage
 
-    # Drop any tool result whose function_call was never stored (e.g. an approval
-    # turn's tool-call lived only in a since-gone checkpointer) — replaying an
-    # orphaned tool message makes the LLM reject the whole request.
-    items = drop_orphaned_tool_outputs(items)
-
     result: list[ChatAgentMessage] = []
-    i = 0
-    while i < len(items):
-        item = items[i]
-        if item.type == "message":
-            data: MessageData = item.data  # type: ignore[assignment]
-            text = "".join(
-                b.get("text", "") for b in data.content
-                if isinstance(b, dict) and "text" in b
-            )
-            result.append(ChatAgentMessage(role=data.role, content=text, id=item.id))
-            i += 1
-        elif item.type == "function_call":
-            # Coalesce consecutive function_call items with the same response_id
-            # into one assistant message so the LLM sees paired tool_call/tool_result.
-            current_rid = item.response_id
-            tool_calls: list[dict[str, Any]] = []
-            while (
-                i < len(items)
-                and items[i].type == "function_call"
-                and items[i].response_id == current_rid
-            ):
-                fc: FunctionCallData = items[i].data  # type: ignore[assignment]
-                tool_calls.append({
+    for step in _history_replay_steps(items):
+        if isinstance(step, _HistoryReplayMessage):
+            result.append(ChatAgentMessage(
+                role=step.role, content=step.text, id=step.item_id,
+            ))
+        elif isinstance(step, _HistoryReplayFunctionCalls):
+            tool_calls: list[dict[str, Any]] = [
+                {
                     "id": fc.call_id,
                     "type": "function",
                     "function": {"name": fc.name, "arguments": fc.arguments},
-                })
-                i += 1
+                }
+                for fc in step.calls
+            ]
             result.append(ChatAgentMessage(
                 role="assistant",
                 content="",
-                id=items[i - 1].id,
+                id=step.last_item_id,
                 tool_calls=cast("Any", tool_calls) if tool_calls else None,
             ))
-        elif item.type == "function_call_output":
-            fco: FunctionCallOutputData = item.data  # type: ignore[assignment]
+        elif isinstance(step, _HistoryReplayToolOutput):
             result.append(ChatAgentMessage(
                 role="tool",
-                content=fco.output,
-                id=item.id,
+                content=step.output,
+                id=step.item_id,
                 # mlflow requires a name on tool messages; the item doesn't
                 # carry one — same fallback as _from_langchain_message.
                 name="tool",
-                tool_call_id=fco.call_id,
+                tool_call_id=step.call_id,
             ))
-            i += 1
-        elif item.type == "compaction":
+        elif isinstance(step, _HistoryReplayCompaction):
             # Replay the summary in place of the items it covers (the covered
             # items were already dropped by collapse_compaction upstream).
-            compaction: CompactionData = item.data  # type: ignore[assignment]
             result.append(ChatAgentMessage(
                 role="system",
-                content=f"{SUMMARY_PREFIX}\n{compaction.summary}",
-                id=item.id,
+                content=f"{SUMMARY_PREFIX}\n{step.summary}",
+                id=step.item_id,
             ))
-            i += 1
-        else:
-            i += 1  # skip reasoning, native_tool
     return result
 
 

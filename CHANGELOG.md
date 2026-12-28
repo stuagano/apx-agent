@@ -136,6 +136,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **History-replay walk shared by ChatAgent and ResponsesAgent (#1762).**
+  `_history_replay_steps` in `_conversation.py` now owns the ConversationItem
+  walk both `_conv_items_to_chat_msgs` and `_conv_items_to_lc_messages`
+  duplicated: drop orphaned tool outputs, join message text blocks, coalesce
+  consecutive `function_call` items that share a `response_id`, emit
+  `function_call_output` and compaction steps, and skip `reasoning` and
+  `native_tool`. Each agent still builds its own message types — chat keeps
+  `ChatAgentMessage` ids, stored `arguments` and `name="tool"`; responses
+  keeps the `HumanMessage`/`AIMessage` role mapping, `_coerce_args`,
+  `ToolMessage` and `SystemMessage`. No behavior or public API change
+  (bead apx-z8aa).
+
 - **Lakebase vector-store construction defined once for the memory and
   example builders (#1755).** A shared `_build_lakebase_vector_store` in
   `_memory_wiring.py` now carries the pipeline `_build_memory_store` and

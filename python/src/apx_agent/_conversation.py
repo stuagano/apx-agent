@@ -443,11 +443,11 @@ def drop_orphaned_tool_outputs(
     call whose output was never persisted — e.g. a crash or a race during
     parallel tool execution left one of two parallel calls' output unwritten;
     replayed alone (or coalesced with a sibling call sharing the same
-    response_id — see ``_conv_items_to_lc_messages``), it permanently
+    response_id — see ``_history_replay_steps``), it permanently
     corrupts every later turn in that conversation until the orphan is
     dropped. Well-formed history is unchanged: every stored call has its
-    result and vice versa, so nothing is dropped. Called at the head of the
-    two history-replay conversions (ChatAgent + ResponsesAgent).
+    result and vice versa, so nothing is dropped. Called at the head of
+    ``_history_replay_steps``, which both history-replay conversions use.
     """
     call_ids = {
         it.data.call_id
@@ -473,6 +473,147 @@ def drop_orphaned_tool_outputs(
             and it.data.call_id not in output_call_ids
         )
     ]
+
+
+def _join_message_text(content: list[dict[str, Any]]) -> str:
+    """Join the text blocks of a stored message item.
+
+    Blocks that are not dicts, or that have no ``text`` key, contribute
+    nothing — the same filter both history-replay converters used.
+    """
+    return "".join(
+        block.get("text", "")
+        for block in content
+        if isinstance(block, dict) and "text" in block
+    )
+
+
+@dataclass(frozen=True)
+class _HistoryReplayMessage:
+    """A stored ``message`` item with its text blocks already joined.
+
+    :param item_id: Conversation item id, e.g. ``"item_abc"``.
+    :param role: Stored message role, ``"user"`` or ``"assistant"``.
+    :param text: Concatenated text of the content blocks.
+    """
+
+    item_id: str
+    role: Literal["user", "assistant"]
+    text: str
+
+
+@dataclass(frozen=True)
+class _HistoryReplayFunctionCalls:
+    """Consecutive ``function_call`` items that share a ``response_id``.
+
+    :param last_item_id: Id of the last coalesced ``function_call`` item.
+        ChatAgentMessage replay uses this as the assistant-turn id.
+    :param calls: The coalesced call payloads, in stored order. ``arguments``
+        is left as stored; each converter decides whether to coerce it.
+    """
+
+    last_item_id: str
+    calls: list[FunctionCallData]
+
+
+@dataclass(frozen=True)
+class _HistoryReplayToolOutput:
+    """A stored ``function_call_output`` item.
+
+    :param item_id: Conversation item id, e.g. ``"item_abc"``.
+    :param call_id: The ``call_id`` this output corresponds to.
+    :param output: The tool's string result.
+    """
+
+    item_id: str
+    call_id: str
+    output: str
+
+
+@dataclass(frozen=True)
+class _HistoryReplayCompaction:
+    """A stored ``compaction`` item.
+
+    :param item_id: Conversation item id, e.g. ``"item_abc"``.
+    :param summary: The compaction summary text. Converters prefix it with
+        ``SUMMARY_PREFIX`` when they build the system message.
+    """
+
+    item_id: str
+    summary: str
+
+
+_HistoryReplayStep = (
+    _HistoryReplayMessage
+    | _HistoryReplayFunctionCalls
+    | _HistoryReplayToolOutput
+    | _HistoryReplayCompaction
+)
+
+
+def _history_replay_steps(
+    items: list[ConversationItem],
+) -> list[_HistoryReplayStep]:
+    """Walk stored conversation items into history-replay steps.
+
+    Drops orphaned tool outputs, joins message text blocks, coalesces
+    consecutive ``function_call`` items that share a ``response_id``, and
+    emits tool-output and compaction steps. ``reasoning``, ``native_tool``
+    and every other non-replay type are skipped. ChatAgent and
+    ResponsesAgent each turn these steps into their own message types.
+
+    :param items: Ascending-ordered ConversationItems from the store.
+    :returns: Replay steps in conversation order.
+    """
+    items = drop_orphaned_tool_outputs(items)
+
+    steps: list[_HistoryReplayStep] = []
+    i = 0
+    while i < len(items):
+        item = items[i]
+        if item.type == "message" and isinstance(item.data, MessageData):
+            steps.append(_HistoryReplayMessage(
+                item_id=item.id,
+                role=item.data.role,
+                text=_join_message_text(item.data.content),
+            ))
+            i += 1
+        elif item.type == "function_call":
+            # Coalesce consecutive function_call items with the same response_id
+            # into one assistant turn so the LLM sees paired tool_call/tool_result.
+            current_rid = item.response_id
+            calls: list[FunctionCallData] = []
+            while (
+                i < len(items)
+                and items[i].type == "function_call"
+                and items[i].response_id == current_rid
+            ):
+                fc = items[i].data
+                if isinstance(fc, FunctionCallData):
+                    calls.append(fc)
+                i += 1
+            steps.append(_HistoryReplayFunctionCalls(
+                last_item_id=items[i - 1].id,
+                calls=calls,
+            ))
+        elif item.type == "function_call_output" and isinstance(
+            item.data, FunctionCallOutputData
+        ):
+            steps.append(_HistoryReplayToolOutput(
+                item_id=item.id,
+                call_id=item.data.call_id,
+                output=item.data.output,
+            ))
+            i += 1
+        elif item.type == "compaction" and isinstance(item.data, CompactionData):
+            steps.append(_HistoryReplayCompaction(
+                item_id=item.id,
+                summary=item.data.summary,
+            ))
+            i += 1
+        else:
+            i += 1  # skip reasoning, native_tool
+    return steps
 
 
 def synthesize_conversation_title(

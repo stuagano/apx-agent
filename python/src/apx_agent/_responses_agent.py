@@ -74,7 +74,6 @@ from ._compaction import SUMMARY_PREFIX, maybe_compact_history
 from ._compile import _build_chat_databricks, compile_to_langgraph
 from ._request_context import extract_request_context
 from ._conversation import (
-    CompactionData,
     ConversationItem,
     ConversationStore,
     FunctionCallData,
@@ -82,9 +81,13 @@ from ._conversation import (
     MessageData,
     NewConversationItem,
     _ConvLoad,
+    _HistoryReplayCompaction,
+    _HistoryReplayFunctionCalls,
+    _HistoryReplayMessage,
+    _HistoryReplayToolOutput,
+    _history_replay_steps,
     _load_or_create_conv,
     _save_conv_turn,
-    drop_orphaned_tool_outputs,
 )
 from ._executor import content_to_text as _content_to_text
 from ._tool_args import _coerce_tool_args as _coerce_args
@@ -571,56 +574,29 @@ def _conv_items_to_lc_messages(items: list[ConversationItem]) -> list[Any]:
     """
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-    # Drop any tool result whose function_call was never stored (e.g. an approval
-    # turn's tool-call lived only in a since-gone checkpointer) — an orphaned tool
-    # message replays as a tool_result with no matching call and the LLM rejects it.
-    items = drop_orphaned_tool_outputs(items)
-
     result: list[Any] = []
-    i = 0
-    while i < len(items):
-        item = items[i]
-        if item.type == "message":
-            data: MessageData = item.data  # type: ignore[assignment]
-            text = "".join(
-                b.get("text", "") for b in data.content
-                if isinstance(b, dict) and "text" in b
-            )
-            if data.role == "user":
-                result.append(HumanMessage(content=text))
+    for step in _history_replay_steps(items):
+        if isinstance(step, _HistoryReplayMessage):
+            if step.role == "user":
+                result.append(HumanMessage(content=step.text))
             else:
-                result.append(AIMessage(content=text))
-            i += 1
-        elif item.type == "function_call":
-            # Coalesce consecutive function_call items with the same response_id
-            # into one AIMessage with tool_calls, to avoid orphaned ToolMessages.
-            current_rid = item.response_id
-            tool_calls: list[dict[str, Any]] = []
-            while (
-                i < len(items)
-                and items[i].type == "function_call"
-                and items[i].response_id == current_rid
-            ):
-                fc: FunctionCallData = items[i].data  # type: ignore[assignment]
-                tool_calls.append({
+                result.append(AIMessage(content=step.text))
+        elif isinstance(step, _HistoryReplayFunctionCalls):
+            tool_calls: list[dict[str, Any]] = [
+                {
                     "name": fc.name,
                     "args": _coerce_args(fc.arguments),
                     "id": fc.call_id,
-                })
-                i += 1
+                }
+                for fc in step.calls
+            ]
             result.append(AIMessage(content="", tool_calls=tool_calls))
-        elif item.type == "function_call_output":
-            fco: FunctionCallOutputData = item.data  # type: ignore[assignment]
-            result.append(ToolMessage(content=fco.output, tool_call_id=fco.call_id))
-            i += 1
-        elif item.type == "compaction":
+        elif isinstance(step, _HistoryReplayToolOutput):
+            result.append(ToolMessage(content=step.output, tool_call_id=step.call_id))
+        elif isinstance(step, _HistoryReplayCompaction):
             # Replay the summary in place of the items it covers (the covered
             # items were already dropped by collapse_compaction upstream).
-            compaction: CompactionData = item.data  # type: ignore[assignment]
-            result.append(SystemMessage(content=f"{SUMMARY_PREFIX}\n{compaction.summary}"))
-            i += 1
-        else:
-            i += 1  # skip reasoning, native_tool
+            result.append(SystemMessage(content=f"{SUMMARY_PREFIX}\n{step.summary}"))
     return result
 
 
