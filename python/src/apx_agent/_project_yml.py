@@ -12,6 +12,58 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ._models import AgentConfig
 
+# ---------------------------------------------------------------------------
+# Shared Databricks Apps bundle pieces.
+#
+# ``_build_databricks_yml`` below (project generator) and the ``agents
+# scaffold --target apps`` template in cli.py both emit these verbatim. Keep
+# the copied files, app resource fields and runtime env entries canonical
+# here so a change lands in both emitters; each emitter keeps its own
+# comments and extra fields around them.
+# ---------------------------------------------------------------------------
+
+# ``artifacts.default.build`` copy commands (6-space indented): user-authored
+# project files first, then framework boilerplate. The scaffold labels the
+# two groups with comments.
+_APP_BUILD_USER_FILES = (
+    "      cp agent.py .build/ 2>/dev/null || true\n"
+    "      cp tools.py .build/ 2>/dev/null || true\n"
+    "      cp -r sub_agents .build/ 2>/dev/null || true\n"
+)
+_APP_BUILD_FRAMEWORK_FILES = (
+    "      cp -r agent_server scripts README.md .build/ 2>/dev/null || true\n"
+    "      cp -r .apx-agent .build/ 2>/dev/null || true\n"
+    "      cp -r .apx .build/ 2>/dev/null || true\n"
+    "      cp apx_agent-*.whl .build/ 2>/dev/null || true\n"
+)
+
+# ``apps.<name>`` resource fields (6-space indent).
+_APP_SOURCE_CODE_PATH = "      source_code_path: ./.build\n"
+_APP_USER_API_SCOPES = (
+    "      user_api_scopes:\n"
+    "        - ai-gateway\n"
+    "        - sql\n"
+)
+
+# ``apps.<name>.config`` command plus the env entries both emitters share
+# (8-space indent for the command, 10 for env entries).
+_APP_CONFIG_COMMAND = (
+    "        command:\n"
+    "          - python\n"
+    "          - -m\n"
+    "          - agent_server.start_host\n"
+)
+_APP_BASE_ENV = (
+    "          - name: APX_MODEL\n"
+    "            value: ${var.llm_endpoint_name}\n"
+    "          - name: MLFLOW_TRACKING_URI\n"
+    "            value: databricks\n"
+    "          - name: MLFLOW_EXPERIMENT_ID\n"
+    "            value: ${var.mlflow_experiment_id}\n"
+    "          - name: APX_AGENT_MLFLOW_AUTOLOG\n"
+    '            value: "1"\n'
+)
+
 
 def _build_databricks_yml(config: "AgentConfig") -> str:
     """Build databricks.yml bundle definition for *config*.
@@ -86,14 +138,7 @@ artifacts:
   default:
     build: |
       mkdir -p .build
-      cp agent.py .build/ 2>/dev/null || true
-      cp tools.py .build/ 2>/dev/null || true
-      cp -r sub_agents .build/ 2>/dev/null || true
-      cp -r agent_server scripts README.md .build/ 2>/dev/null || true
-      cp -r .apx-agent .build/ 2>/dev/null || true
-      cp -r .apx .build/ 2>/dev/null || true
-      cp apx_agent-*.whl .build/ 2>/dev/null || true
-{skills_copy}
+{_APP_BUILD_USER_FILES}{_APP_BUILD_FRAMEWORK_FILES}{skills_copy}
 resources:
   experiments:
     {name}_experiment:
@@ -103,30 +148,14 @@ resources:
     {name}:
       name: {name}
       description: {name} apx-agent
-      source_code_path: ./.build
-{scaling_fields}      user_api_scopes:
-        - ai-gateway
-        - sql
-      resources:
+{_APP_SOURCE_CODE_PATH}{scaling_fields}{_APP_USER_API_SCOPES}      resources:
         - name: experiment
           experiment:
             experiment_id: ${{resources.experiments.{name}_experiment.id}}
             permission: CAN_MANAGE
       config:
-        command:
-          - python
-          - -m
-          - agent_server.start_host
-        env:
-          - name: APX_MODEL
-            value: ${{var.llm_endpoint_name}}
-          - name: MLFLOW_TRACKING_URI
-            value: databricks
-          - name: MLFLOW_EXPERIMENT_ID
-            value: ${{var.mlflow_experiment_id}}
-          - name: APX_AGENT_MLFLOW_AUTOLOG
-            value: "1"
-          - name: APX_RUNTIME
+{_APP_CONFIG_COMMAND}        env:
+{_APP_BASE_ENV}          - name: APX_RUNTIME
             value: apps{declared_instances_env}
 
   jobs:

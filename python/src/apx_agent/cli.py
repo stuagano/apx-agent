@@ -84,6 +84,14 @@ from ._deploy_state import (
     utc_now_iso,
 )
 from ._meta import compare_pinned_sha, discover_framework_sha
+from ._project_yml import (
+    _APP_BASE_ENV,
+    _APP_BUILD_FRAMEWORK_FILES,
+    _APP_BUILD_USER_FILES,
+    _APP_CONFIG_COMMAND,
+    _APP_SOURCE_CODE_PATH,
+    _APP_USER_API_SCOPES,
+)
 from ._schema import introspect_function_signatures, introspect_schema_columns, APX_DIR
 
 logger = logging.getLogger(__name__)
@@ -1858,7 +1866,25 @@ UNION ALL
 SELECT * FROM event_rows;
 '''
 
-_SCAFFOLD_APPS_DATABRICKS_YML = '''\
+# ``artifacts.default.build`` body for the scaffold template: the shared copy
+# commands from _project_yml with the scaffold's own explanatory comments.
+_SCAFFOLD_APPS_BUILD_SCRIPT = (
+    "      mkdir -p .build\n"
+    "      # User-authored: top-level agent.py (+ optional tools.py, sub_agents/).\n"
+    + _APP_BUILD_USER_FILES
+    + "      # Framework boilerplate + project files (don't edit agent_server/).\n"
+    + _APP_BUILD_FRAMEWORK_FILES
+    + "      # pyproject.toml and uv.lock are written by apx-agent agents deploy (wheel-pinned).\n"
+    "      # Do NOT copy them here — bundle deploy re-runs this script and would\n"
+    "      # overwrite the rewritten versions.\n"
+)
+
+# The shared Databricks Apps bundle pieces (copied files, app resource fields,
+# config command/env) come from _project_yml — one canonical copy. They are
+# spliced in at import; the remaining <...> placeholders are resolved per
+# scaffold run by _sub.
+_SCAFFOLD_APPS_DATABRICKS_YML = (
+    '''\
 bundle:
   name: <APP_NAME>
 
@@ -1916,34 +1942,20 @@ variables:
 artifacts:
   default:
     build: |
-      mkdir -p .build
-      # User-authored: top-level agent.py (+ optional tools.py, sub_agents/).
-      cp agent.py .build/ 2>/dev/null || true
-      cp tools.py .build/ 2>/dev/null || true
-      cp -r sub_agents .build/ 2>/dev/null || true
-      # Framework boilerplate + project files (don't edit agent_server/).
-      cp -r agent_server scripts README.md .build/ 2>/dev/null || true
-      cp -r .apx-agent .build/ 2>/dev/null || true
-      cp -r .apx .build/ 2>/dev/null || true
-      cp apx_agent-*.whl .build/ 2>/dev/null || true
-      # pyproject.toml and uv.lock are written by apx-agent agents deploy (wheel-pinned).
-      # Do NOT copy them here — bundle deploy re-runs this script and would
-      # overwrite the rewritten versions.
+<APPS_BUILD_SCRIPT>
 
 resources:
   apps:
     <APP_NAME>:
       name: <WORKSPACE_APP_NAME>
       description: <APP_NAME> apx-agent
-      source_code_path: ./.build
+<APP_SOURCE_CODE_PATH>
       # OAuth scopes the forwarded user (OBO) token carries, so governed tools
       # run AS the calling user. The iam.* defaults are always granted and must
       # NOT be listed here. `sql` is what DataAgent / sql_tool / uc_function_tool
       # need; add `genie` for genie_tool and `vector-search`
       # for vector_search_tool. (Changing scopes requires users to re-authorize.)
-      user_api_scopes:
-        - ai-gateway
-        - sql
+<APP_USER_API_SCOPES>
       # Deploy adds ResourceSpec entries here. The chat model is not one of
       # them: get_llm calls it through Unity Catalog AI Gateway (the
       # ai-gateway scope above), not a serving_endpoint CAN_QUERY grant.
@@ -1954,19 +1966,9 @@ resources:
       # of {name, value} dicts) — NOT ``env_variables``. ``bundle validate``
       # warns about unknown keys, so keep this aligned.
       config:
-        command:
-          - python
-          - -m
-          - agent_server.start_host
+<APP_CONFIG_COMMAND>
         env:
-          - name: APX_MODEL
-            value: ${var.llm_endpoint_name}
-          - name: MLFLOW_TRACKING_URI
-            value: databricks
-          - name: MLFLOW_EXPERIMENT_ID
-            value: ${var.mlflow_experiment_id}
-          - name: APX_AGENT_MLFLOW_AUTOLOG
-            value: "1"
+<APP_BASE_ENV>
           - name: APX_AGENT_NAME
             value: <APP_NAME>
           - name: APX_RUNTIME
@@ -1997,6 +1999,12 @@ targets:
         <APP_NAME>:
           name: <WORKSPACE_APP_NAME>
 '''
+    .replace("<APPS_BUILD_SCRIPT>\n", _SCAFFOLD_APPS_BUILD_SCRIPT)
+    .replace("<APP_SOURCE_CODE_PATH>\n", _APP_SOURCE_CODE_PATH)
+    .replace("<APP_USER_API_SCOPES>\n", _APP_USER_API_SCOPES)
+    .replace("<APP_CONFIG_COMMAND>\n", _APP_CONFIG_COMMAND)
+    .replace("<APP_BASE_ENV>\n", _APP_BASE_ENV)
+)
 
 
 _SCAFFOLD_APPS_ENV_EXAMPLE = '''\

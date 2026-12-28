@@ -77,11 +77,11 @@ def test_scaffold_coworker_creates_project_directory(tmp_path):
 def test_build_heredoc_copies_apx_dir():
     # The OKF bundle (and the derived schema.json cache) live under .apx/ and
     # MUST ship to the App container, else the deployed agent is ungrounded (F8).
+    # Asserted on the materialized scaffold template — the shared copy commands
+    # live in _project_yml.py and are spliced in at import (#1768).
     from apx_agent import cli
-    import inspect
 
-    src = inspect.getsource(cli)
-    assert "cp -r .apx .build/" in src
+    assert "cp -r .apx .build/" in cli._SCAFFOLD_APPS_DATABRICKS_YML
 
 
 class TestScaffoldEmitsOKF:

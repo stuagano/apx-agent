@@ -136,6 +136,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Databricks Apps bundle pieces shared by the project generator and
+  `agents scaffold` (#1768).** `_project_yml.py` now defines the
+  `artifacts.default.build` copy commands, the `apps.<name>` resource fields
+  (`source_code_path: ./.build`, `user_api_scopes`) and the shared
+  `config.command` / env prefix (`APX_MODEL`, MLflow variables) once, and
+  both `_build_databricks_yml` and the `_SCAFFOLD_APPS_DATABRICKS_YML`
+  scaffold template splice them in. Each emitter keeps its own comments and
+  extra fields, so rendered output is byte-identical (bead apx-9yye).
+
 - **History-replay walk shared by ChatAgent and ResponsesAgent (#1762).**
   `_history_replay_steps` in `_conversation.py` now owns the ConversationItem
   walk both `_conv_items_to_chat_msgs` and `_conv_items_to_lc_messages`
