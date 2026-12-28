@@ -136,6 +136,20 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **ResponsesAgent per-turn steps shared by the invoke and stream handlers
+  (#1770).** Three nested helpers in `compile_to_responses_agent` now own what
+  `non_streaming` and `streaming` each duplicated: `_run_sdk_turn` (the
+  `use_sdk` branch — the `LlmAgent` assertion, the `OpenAICompatExecutor`
+  build, `_run_executor_sync` and `_executor_events_to_items`),
+  `_compile_turn_graph` (the `compile_to_langgraph` call with its conditional
+  `request_context`, `tenant` and `checkpointer` arguments) and
+  `_persist_turn` (the conversation append on the approval-pause and final
+  paths, with the fresh response id, model and `is_new`). Each handler keeps
+  its own differences — only `non_streaming` still wraps the compile in the
+  `compile_to_langgraph` tracing span, and streaming events, session-budget
+  checks and persistence keep their current order. No behavior change
+  (bead apx-p8g1).
+
 - **Databricks Apps bundle pieces shared by the project generator and
   `agents scaffold` (#1768).** `_project_yml.py` now defines the
   `artifacts.default.build` copy commands, the `apps.<name>` resource fields

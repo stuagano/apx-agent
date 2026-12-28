@@ -1211,6 +1211,55 @@ def compile_to_responses_agent(
             )
 
     # -----------------------------------------------------------------------
+    # Shared per-turn steps — SDK execution, graph compile, persistence (#1770)
+    # -----------------------------------------------------------------------
+
+    def _run_sdk_turn(t: _TurnSetup) -> list[dict[str, Any]]:
+        """Run one turn on the openai-compat executor and return output items."""
+        from ._agents import LlmAgent as _LlmAgent
+        from ._claude_sdk_executor import OpenAICompatExecutor as _CSE
+        # Guaranteed by the guard in _prepare_turn (use_sdk is set False
+        # unless _agent is an LlmAgent); narrows _agent for the checker.
+        assert isinstance(_agent, _LlmAgent)
+        _sdk_exec = _CSE(
+            model=t.effective_model,
+            tools=list(_agent._tool_fns),
+            instructions=_agent._instructions,
+            ws=t.user_ws,
+        )
+        events = _run_executor_sync(_sdk_exec, _lc_to_openai_messages(t.graph_input))
+        return _executor_events_to_items(events)
+
+    def _compile_turn_graph(t: _TurnSetup) -> Any:
+        """Compile the per-request LangGraph for one turn (shared call shape)."""
+        return compile_to_langgraph(
+            _agent,
+            ws=t.user_ws,
+            service_ws=t.service_ws,
+            model=t.effective_model,
+            headers=t.req_headers,
+            request=t.request,
+            **({"request_context": t.request_context}
+               if t.request_context is not None else {}),
+            **({"tenant": t.tenant} if t.tenant is not None else {}),
+            **({"checkpointer": t.cp} if t.cp else {}),
+        )
+
+    def _persist_turn(
+        t: _TurnSetup, *, input_items: list[Any], output_items: list[Any]
+    ) -> None:
+        """Persist one turn's items under a fresh response id (no-op without a store)."""
+        _persist_conv_turn(
+            _conversation_store,
+            t.conv_id,
+            input_items=input_items,
+            output_items=output_items,
+            model=t.effective_model,
+            response_id=str(uuid.uuid4()),
+            is_new=t.conv.is_new if t.conv is not None else False,
+        )
+
+    # -----------------------------------------------------------------------
     # Non-streaming
     # -----------------------------------------------------------------------
 
@@ -1220,37 +1269,14 @@ def compile_to_responses_agent(
             structured_output: dict[str, Any] = {}
 
             if t.use_sdk:
-                from ._agents import LlmAgent as _LlmAgent
-                from ._claude_sdk_executor import OpenAICompatExecutor as _CSE
-                # Guaranteed by the guard in _prepare_turn (use_sdk is set False
-                # unless _agent is an LlmAgent); narrows _agent for the checker.
-                assert isinstance(_agent, _LlmAgent)
-                _sdk_exec = _CSE(
-                    model=t.effective_model,
-                    tools=list(_agent._tool_fns),
-                    instructions=_agent._instructions,
-                    ws=t.user_ws,
-                )
-                events = _run_executor_sync(_sdk_exec, _lc_to_openai_messages(t.graph_input))
-                output_items = _executor_events_to_items(events)
+                output_items = _run_sdk_turn(t)
             else:
                 with safe_span(
                     "compile_to_langgraph",
                     span_type="CHAIN",
                     attributes={AuditAttrs.MODEL_ENDPOINT: t.effective_model},
                 ):
-                    graph = compile_to_langgraph(
-                        _agent,
-                        ws=t.user_ws,
-                        service_ws=t.service_ws,
-                        model=t.effective_model,
-                        headers=t.req_headers,
-                        request=t.request,
-                        **({"request_context": t.request_context}
-                           if t.request_context is not None else {}),
-                        **({"tenant": t.tenant} if t.tenant is not None else {}),
-                        **({"checkpointer": t.cp} if t.cp else {}),
-                    )
+                    graph = _compile_turn_graph(t)
                 from ._graph_turn import run_graph_turn
 
                 resume = _resume_decision(t.custom_inputs) if t.lg_config else None
@@ -1274,16 +1300,7 @@ def compile_to_responses_agent(
                     # Persist the user's input (+ title) on the approval turn;
                     # the tool result + answer are appended on resume. Without
                     # this the prompt is lost when the turn pauses.
-                    if t.conv_id is not None:
-                        _persist_conv_turn(
-                            _conversation_store,
-                            t.conv_id,
-                            input_items=list(t.request.input),
-                            output_items=[],
-                            model=t.effective_model,
-                            response_id=str(uuid.uuid4()),
-                            is_new=t.conv.is_new if t.conv is not None else False,
-                        )
+                    _persist_turn(t, input_items=list(t.request.input), output_items=[])
                     return response
 
                 new_lc = turn.messages
@@ -1299,19 +1316,14 @@ def compile_to_responses_agent(
             set_span_outputs(t.span, response.model_dump())
 
             if t.conv_id is not None:
-                response_id = str(uuid.uuid4())
-                _persist_conv_turn(
-                    _conversation_store,
-                    t.conv_id,
-                    # On resume the client resends the original input, but it was
-                    # already persisted on the pause turn (and Command(resume) is
-                    # fed, not the messages). Persist empty input here to avoid
-                    # double-writing the prompt (#375).
+                # On resume the client resends the original input, but it was
+                # already persisted on the pause turn (and Command(resume) is
+                # fed, not the messages). Persist empty input here to avoid
+                # double-writing the prompt (#375).
+                _persist_turn(
+                    t,
                     input_items=[] if resume is not None else list(t.request.input),
                     output_items=output_items,
-                    model=t.effective_model,
-                    response_id=response_id,
-                    is_new=t.conv.is_new if t.conv is not None else False,
                 )
 
             return response
@@ -1339,19 +1351,7 @@ def compile_to_responses_agent(
             structured_output: dict[str, Any] = {}
 
             if t.use_sdk:
-                from ._agents import LlmAgent as _LlmAgent
-                from ._claude_sdk_executor import OpenAICompatExecutor as _CSE
-                # Guaranteed by the guard in _prepare_turn (use_sdk is set False
-                # unless _agent is an LlmAgent); narrows _agent for the checker.
-                assert isinstance(_agent, _LlmAgent)
-                _sdk_exec = _CSE(
-                    model=t.effective_model,
-                    tools=list(_agent._tool_fns),
-                    instructions=_agent._instructions,
-                    ws=t.user_ws,
-                )
-                events = _run_executor_sync(_sdk_exec, _lc_to_openai_messages(t.graph_input))
-                output_items = _executor_events_to_items(events)
+                output_items = _run_sdk_turn(t)
                 for item in output_items:
                     yield ResponsesAgentStreamEvent(
                         type="response.output_item.done",
@@ -1360,18 +1360,7 @@ def compile_to_responses_agent(
                     )
                     output_index += 1
             else:
-                graph = compile_to_langgraph(
-                    _agent,
-                    ws=t.user_ws,
-                    service_ws=t.service_ws,
-                    model=t.effective_model,
-                    headers=t.req_headers,
-                    request=t.request,
-                    **({"request_context": t.request_context}
-                       if t.request_context is not None else {}),
-                    **({"tenant": t.tenant} if t.tenant is not None else {}),
-                    **({"checkpointer": t.cp} if t.cp else {}),
-                )
+                graph = _compile_turn_graph(t)
                 # Session budget (#768): refuse before running if already over.
                 # Key cross-turn persistence on `cp` (checkpointer), not lg_config.
                 budget_cap = cap_for(_agent)
@@ -1495,16 +1484,7 @@ def compile_to_responses_agent(
                         },
                         custom_outputs={"approval_required": paused},
                     )
-                    if t.conv_id is not None:
-                        _persist_conv_turn(
-                            _conversation_store,
-                            t.conv_id,
-                            input_items=list(t.request.input),
-                            output_items=[],
-                            model=t.effective_model,
-                            response_id=str(uuid.uuid4()),
-                            is_new=t.conv.is_new if t.conv is not None else False,
-                        )
+                    _persist_turn(t, input_items=list(t.request.input), output_items=[])
                     return
 
                 # Session budget: add this turn's usage, persist, raise if crossed.
@@ -1530,19 +1510,14 @@ def compile_to_responses_agent(
             )
 
             if t.conv_id is not None:
-                response_id = str(uuid.uuid4())
-                _persist_conv_turn(
-                    _conversation_store,
-                    t.conv_id,
-                    # On resume the client resends the original input, but it was
-                    # already persisted on the pause turn (and Command(resume) is
-                    # fed, not the messages). Persist empty input here to avoid
-                    # double-writing the prompt (#375).
+                # On resume the client resends the original input, but it was
+                # already persisted on the pause turn (and Command(resume) is
+                # fed, not the messages). Persist empty input here to avoid
+                # double-writing the prompt (#375).
+                _persist_turn(
+                    t,
                     input_items=[] if resume is not None else list(t.request.input),
                     output_items=output_items,
-                    model=t.effective_model,
-                    response_id=response_id,
-                    is_new=t.conv.is_new if t.conv is not None else False,
                 )
 
     streaming.__doc__ = (
