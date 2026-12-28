@@ -99,6 +99,40 @@ def _vector_literal(embedding: Sequence[float] | None) -> str | None:
     return "[" + ",".join(repr(float(v)) for v in embedding) + "]"
 
 
+def _init_pgvector_store(
+    store: Any,
+    *,
+    engine: "Engine",
+    embedding_fn: EmbeddingFn,
+    embedding_dim: int,
+    table_name: str,
+    auto_create: bool,
+    ensure_extension: bool,
+) -> None:
+    """Shared constructor body for LakebaseMemoryStore / LakebaseExampleStore.
+
+    Validates the embedding args, the ``table_name`` (safe-identifier
+    allowlist — the name is interpolated into DDL, so an unchecked one risks
+    SQL injection) and the SQLAlchemy import, then sets the common instance
+    fields. Validation errors name ``type(store).__name__`` so each store
+    keeps its own wording.
+    """
+    cls_name = type(store).__name__
+    if embedding_fn is None:
+        raise ValueError(f"{cls_name} requires an `embedding_fn`.")
+    if embedding_dim is None or int(embedding_dim) <= 0:
+        raise ValueError(f"{cls_name} requires a positive `embedding_dim`.")
+    _validate_table_name(table_name)
+    _require_sqlalchemy()
+    store.engine = engine
+    store._embedding_fn = embedding_fn
+    store.embedding_dim = int(embedding_dim)
+    store.table_name = table_name
+    store._auto_create = auto_create
+    store._ensure_extension = ensure_extension
+    store._created = False
+
+
 def _run_schema_ddl(store: Any, table_statements: list[str]) -> None:
     """Run a store's lazy pgvector DDL once per instance.
 
@@ -336,6 +370,14 @@ class LakebaseMemoryStore:
         )
     """
 
+    engine: "Engine"
+    _embedding_fn: EmbeddingFn
+    embedding_dim: int
+    table_name: str
+    _auto_create: bool
+    _ensure_extension: bool
+    _created: bool
+
     def __init__(
         self,
         *,
@@ -347,21 +389,15 @@ class LakebaseMemoryStore:
         ensure_extension: bool = True,
     ) -> None:
         """Construct the store. Raises ``ValueError`` on missing required args."""
-        if embedding_fn is None:
-            raise ValueError("LakebaseMemoryStore requires an `embedding_fn`.")
-        if embedding_dim is None or int(embedding_dim) <= 0:
-            raise ValueError(
-                "LakebaseMemoryStore requires a positive `embedding_dim`."
-            )
-        _validate_table_name(table_name)
-        _require_sqlalchemy()
-        self.engine = engine
-        self._embedding_fn = embedding_fn
-        self.embedding_dim = int(embedding_dim)
-        self.table_name = table_name
-        self._auto_create = auto_create
-        self._ensure_extension = ensure_extension
-        self._created = False
+        _init_pgvector_store(
+            self,
+            engine=engine,
+            embedding_fn=embedding_fn,
+            embedding_dim=embedding_dim,
+            table_name=table_name,
+            auto_create=auto_create,
+            ensure_extension=ensure_extension,
+        )
 
     # -- DDL ----------------------------------------------------------------
 

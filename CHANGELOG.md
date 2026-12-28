@@ -136,6 +136,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **pgvector-store constructor shared by the Lakebase memory and example
+  stores (#1772).** `_init_pgvector_store` in `_memory_lakebase.py` now owns
+  the `embedding_fn` / `embedding_dim` checks, the SQLAlchemy import and the
+  common field assignments both `LakebaseMemoryStore` and
+  `LakebaseExampleStore` constructors duplicated, and it validates
+  `table_name` with the existing `validate_table_name` allowlist — closing
+  the drift where `LakebaseExampleStore` interpolated an unchecked name into
+  its DDL. Error messages keep each store's own wording (bead apx-3psw).
+
 - **ResponsesAgent per-turn steps shared by the invoke and stream handlers
   (#1770).** Three nested helpers in `compile_to_responses_agent` now own what
   `non_streaming` and `streaming` each duplicated: `_run_sdk_turn` (the

@@ -49,6 +49,7 @@ from ._memory_lakebase import (
     _SQLALCHEMY_MISSING,
     _add_batch_rows,
     _epoch_to_iso,
+    _init_pgvector_store,
     _iso_to_epoch,
     _query_list_rows,
     _query_similar_rows,
@@ -116,11 +117,21 @@ class LakebaseExampleStore:
             :meth:`find_similar` (per query). Constructor raises
             ``ValueError`` if omitted.
         embedding_dim: Required dimensionality of ``embedding_fn``'s output.
-        table_name: Defaults to ``"apx_examples"``.
+        table_name: Defaults to ``"apx_examples"``. Validated against an
+            allowlist of safe identifier characters (alnum, underscore,
+            dot), so it can include a schema prefix.
         auto_create: When ``True`` (default), runs the DDL block on first use.
         ensure_extension: When ``True`` (default), the DDL block also runs
             ``CREATE EXTENSION IF NOT EXISTS vector``.
     """
+
+    engine: "Engine"
+    _embedding_fn: EmbeddingFn
+    embedding_dim: int
+    table_name: str
+    _auto_create: bool
+    _ensure_extension: bool
+    _created: bool
 
     def __init__(
         self,
@@ -133,20 +144,15 @@ class LakebaseExampleStore:
         ensure_extension: bool = True,
     ) -> None:
         """Construct the store. Raises ``ValueError`` on missing required args."""
-        if embedding_fn is None:
-            raise ValueError("LakebaseExampleStore requires an `embedding_fn`.")
-        if embedding_dim is None or int(embedding_dim) <= 0:
-            raise ValueError(
-                "LakebaseExampleStore requires a positive `embedding_dim`."
-            )
-        _require_sqlalchemy()
-        self.engine = engine
-        self._embedding_fn = embedding_fn
-        self.embedding_dim = int(embedding_dim)
-        self.table_name = table_name
-        self._auto_create = auto_create
-        self._ensure_extension = ensure_extension
-        self._created = False
+        _init_pgvector_store(
+            self,
+            engine=engine,
+            embedding_fn=embedding_fn,
+            embedding_dim=embedding_dim,
+            table_name=table_name,
+            auto_create=auto_create,
+            ensure_extension=ensure_extension,
+        )
 
     # -- DDL ----------------------------------------------------------------
 
