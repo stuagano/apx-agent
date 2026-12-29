@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import inspect
 from typing import Any
 
@@ -19,6 +20,8 @@ from apx_agent._inspection import (
     _make_route_handler,
     _schema_for_model,
     _schema_for_return,
+    iter_named_calls,
+    parse_python_source,
 )
 
 from .conftest import (
@@ -399,3 +402,29 @@ def test_load_agent_config_deploy_only_section_returns_none(tmp_path):
         'registered_model = "main.agents.from_cfg"\n'
     )
     assert _load_agent_config(pyproject_path=str(pyproject)) is None
+
+
+# ---------------------------------------------------------------------------
+# shared static call scan (parse_python_source / iter_named_calls)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_python_source_none_when_missing(tmp_path):
+    assert parse_python_source(tmp_path / "agent.py") is None
+
+
+def test_parse_python_source_none_when_unparseable(tmp_path):
+    agent_py = tmp_path / "agent.py"
+    agent_py.write_text("def broken(:\n")
+    assert parse_python_source(agent_py) is None
+
+
+def test_iter_named_calls_resolves_name_and_attribute_callees():
+    tree = ast.parse("DataAgent('c', 's')\nmod.CoworkerAgent('c2', 's2')\nother()\n")
+    found = [name for name, _call in iter_named_calls(tree, {"DataAgent", "CoworkerAgent"})]
+    assert found == ["DataAgent", "CoworkerAgent"]
+
+
+def test_iter_named_calls_skips_other_callee_shapes():
+    tree = ast.parse("factory()('x')\n(lambda: DataAgent)('y')\n")
+    assert list(iter_named_calls(tree, {"DataAgent"})) == []

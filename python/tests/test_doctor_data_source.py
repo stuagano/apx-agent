@@ -27,3 +27,8 @@ def test_data_source_from_agent_py_reads_kwargs(tmp_path: Path) -> None:
 
 def test_data_source_from_agent_py_none_when_absent(tmp_path: Path) -> None:
     assert doctor._data_source_from_agent_py(tmp_path) is None
+
+
+def test_data_source_from_agent_py_none_when_unparseable(tmp_path: Path) -> None:
+    (tmp_path / "agent.py").write_text("def broken(:\n")
+    assert doctor._data_source_from_agent_py(tmp_path) is None

@@ -136,6 +136,18 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One named-call AST scan for agent.py (#1776).** `iter_named_calls` in
+  `_inspection.py` — next to `static_agent_setting` — walks `Call` nodes,
+  resolves the callee from a `Name` or an `Attribute` and yields the calls
+  whose name is in the set; `parse_python_source` is the shared parse that
+  tolerates a missing, unreadable or unparseable file. The doctor data-source,
+  UI knowledge-grounding, preview resource-spec and durable entrypoint-surface
+  scans all use them. Each caller keeps its current outcome for a bad or
+  missing file (grounding still catches only `SyntaxError`; the durable scan
+  still lets parse errors propagate), and the durable Re-mount detail now
+  lists surface calls before route decorators — same entries, different order
+  (bead apx-2vky).
+
 - **One vendored claude-test-kit (#1774).** The duplicate `python/.ctk/ctk`
   copy is gone: the repo-root `ctk/` package — the source `caps init` vendors
   into other projects — is the single kit and now carries `pytest_plugin.py`.

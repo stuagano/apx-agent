@@ -141,6 +141,8 @@ def ensure_knowledge_in_agent_py(project_root: Path) -> bool:
     """
     import ast
 
+    from ._inspection import iter_named_calls
+
     path = project_root / "agent.py"
     if not path.is_file():
         return False
@@ -151,19 +153,7 @@ def ensure_knowledge_in_agent_py(project_root: Path) -> bool:
         tree = ast.parse(src)
     except SyntaxError:
         return False
-    targets = {"DataAgent", "CoworkerAgent"}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        fn = node.func
-        if isinstance(fn, ast.Name):
-            fname = fn.id
-        elif isinstance(fn, ast.Attribute):
-            fname = fn.attr
-        else:
-            continue
-        if fname not in targets:
-            continue
+    for _name, node in iter_named_calls(tree, {"DataAgent", "CoworkerAgent"}):
         if any(k.arg == "knowledge" for k in node.keywords if k.arg):
             return False
         # Prefer splicing after an existing ``name=`` kwarg; else before the

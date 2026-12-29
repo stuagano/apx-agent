@@ -6,6 +6,8 @@ import ast
 from pathlib import Path
 from typing import Any
 
+from ._inspection import iter_named_calls, parse_python_source
+
 
 def _resource_spec_identifiers(agent_py: Path, kind: str) -> list[str]:
     """Statically read ``ResourceSpec(kind, "<identifier>")`` literals from agent.py.
@@ -19,20 +21,11 @@ def _resource_spec_identifiers(agent_py: Path, kind: str) -> list[str]:
     deduplicated in first-seen order. Specs attached dynamically (DataAgent
     grounding) are not visible — declare those in ``[tool.apx.preview]``.
     """
-    if not agent_py.is_file():
-        return []
-    try:
-        tree = ast.parse(agent_py.read_text())
-    except (OSError, SyntaxError, ValueError):
+    tree = parse_python_source(agent_py)
+    if tree is None:
         return []
     found: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-        if name != "ResourceSpec":
-            continue
+    for _name, node in iter_named_calls(tree, {"ResourceSpec"}):
         args: dict[str, Any] = {}
         for position, key in enumerate(("kind", "identifier")):
             if position >= len(node.args):

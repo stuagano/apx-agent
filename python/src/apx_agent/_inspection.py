@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import inspect
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Callable, get_args, get_origin, get_type_hints
@@ -262,6 +264,40 @@ def static_agent_setting(agent_py: Path, key: str) -> Any:
         if any(isinstance(t, ast.Name) and t.id == "agent" for t in targets):
             found = _literal(value) if isinstance(value, ast.Call) else None
     return found
+
+
+def parse_python_source(path: Path) -> ast.Module | None:
+    """Statically parse *path* without importing it.
+
+    Returns None when the file is missing, unreadable or unparseable (the same
+    tolerance ``static_agent_setting`` applies). Parse errors the caller must
+    see are raised only when the caller parses the file itself."""
+    try:
+        return ast.parse(path.read_text())
+    except (OSError, SyntaxError, ValueError):
+        return None
+
+
+def iter_named_calls(tree: ast.Module, names: set[str]) -> Iterator[tuple[str, ast.Call]]:
+    """Yield ``(callee_name, call)`` for each call whose resolved callee is in *names*.
+
+    The callee name comes from a bare ``Name`` (``DataAgent(...)``) or an
+    ``Attribute`` (``mod.DataAgent(...)``); other callee shapes are skipped.
+    Shared static scan behind the agent.py constructor checks (doctor data
+    source, UI knowledge grounding, preview resource specs, durable entrypoint
+    surface)."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Name):
+            name = fn.id
+        elif isinstance(fn, ast.Attribute):
+            name = fn.attr
+        else:
+            continue
+        if name in names:
+            yield name, node
 
 
 def _fold_deploy_table(data: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
