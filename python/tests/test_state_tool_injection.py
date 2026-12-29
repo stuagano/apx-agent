@@ -83,6 +83,24 @@ def test_state_param_excluded_from_tool_schema():
     assert set(tool.args.keys()) == {"name"}  # state + injected params hidden
 
 
+def test_zero_arg_stateful_tool_through_shared_builder():
+    """Zero-argument stateful tool through the shared wrapper-to-StructuredTool
+    builder (#1780): the hidden tool_call_id schema stays (#439), the no-docstring
+    description falls back to the fn name, and the Command finish path persists."""
+    def stamp(state: Dependencies.State) -> str:
+        state["stamped"] = True
+        return "stamped"
+
+    tool = _make_langchain_tool(stamp, _ctx())
+    assert tool.name == "stamp"
+    assert tool.description == "stamp"
+    graph = _make_graph(tool)
+    out = graph.invoke({"messages": [_tool_call("stamp", {})], "state": {}})
+    assert out["state"] == {"stamped": True}
+    tms = [m for m in out["messages"] if isinstance(m, ToolMessage)]
+    assert tms and tms[0].content == "stamped"
+
+
 def test_async_stateful_tool_via_sync_graph_invoke():
     """Async stateful tools must work on the sync graph.invoke() path.
 

@@ -525,6 +525,9 @@ class TestZeroArgToolFmapiSchema:
         lc_tool = _make_langchain_tool(
             secret_word, CompileContext(service_ws=None, user_ws=None, model="any")
         )
+        # Shared builder metadata (#1780): name and docstring description.
+        assert lc_tool.name == "secret_word"
+        assert lc_tool.description == "Return the secret word."
         payload = convert_to_openai_tool(lc_tool)
 
         parameters = payload["function"]["parameters"]

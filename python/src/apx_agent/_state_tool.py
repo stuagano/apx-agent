@@ -28,6 +28,31 @@ from ._coro_runner import run_or_offload
 from ._state_proxy import StateProxy
 
 
+def _make_structured_tool(
+    fn: Any,
+    input_model: Any,
+    sync_fn: Any,
+    async_fn: Any = None,
+) -> Any:
+    """Shared tail of the plain (`_compile._make_langchain_tool`) and stateful
+    tool builders: copy the author fn's identity onto the wrappers and build
+    the StructuredTool with the common name, description-fallback and schema
+    rules. ``async_fn`` registers the coroutine alongside the sync bridge so
+    the tool also works on langgraph's sync invoke path."""
+    sync_fn.__name__ = fn.__name__
+    sync_fn.__doc__ = fn.__doc__
+    if async_fn is not None:
+        async_fn.__name__ = fn.__name__
+        async_fn.__doc__ = fn.__doc__
+    return StructuredTool.from_function(
+        func=sync_fn,
+        coroutine=async_fn,
+        name=fn.__name__,
+        description=(fn.__doc__ or fn.__name__).strip(),
+        args_schema=input_model,
+    )
+
+
 def _tool_message_text(value: Any) -> str:
     """Render a tool return for a ToolMessage body, matching ToolNode's default
     coercion: strings verbatim, everything else as JSON."""
@@ -101,15 +126,7 @@ def _make_stateful_langchain_tool(
 
             return run_or_offload(_call)
 
-        _async_wrapper.__name__ = _sync_bridge.__name__ = fn.__name__
-        _async_wrapper.__doc__ = _sync_bridge.__doc__ = fn.__doc__
-        return StructuredTool.from_function(
-            func=_sync_bridge,
-            coroutine=_async_wrapper,
-            name=fn.__name__,
-            description=(fn.__doc__ or fn.__name__).strip(),
-            args_schema=input_model,
-        )
+        return _make_structured_tool(fn, input_model, _sync_bridge, _async_wrapper)
 
     def _sync_wrapper(
         __apx_state: Annotated[dict, InjectedState("state")],
@@ -122,11 +139,4 @@ def _make_stateful_langchain_tool(
         ret = run_sync_tool(fn, **kwargs, **resolved_deps, **{state_param: proxy})
         return _finish(proxy, tool_call_id, ret)
 
-    _sync_wrapper.__name__ = fn.__name__
-    _sync_wrapper.__doc__ = fn.__doc__
-    return StructuredTool.from_function(
-        func=_sync_wrapper,
-        name=fn.__name__,
-        description=(fn.__doc__ or fn.__name__).strip(),
-        args_schema=input_model,
-    )
+    return _make_structured_tool(fn, input_model, _sync_wrapper)
