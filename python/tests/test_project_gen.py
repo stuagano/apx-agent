@@ -32,7 +32,12 @@ from apx_agent._models import (
     SessionBackendConfig,
     SkillConfig,
 )
-from apx_agent._project_gen import generate_project, render_agent_py
+from apx_agent._project_gen import (
+    _TOMLSectionMissing,
+    _set_toml_key_text,
+    generate_project,
+    render_agent_py,
+)
 
 
 @pytest.mark.parametrize("target", ["durable_agent_server"])
@@ -1287,3 +1292,35 @@ def test_is_native_durable_project_excludes_non_durable_targets() -> None:
     from apx_agent._models import is_native_durable_project
 
     assert not is_native_durable_project(AgentConfig(name="proof", target="responses_agent"))
+
+
+# --- _set_toml_key_text: the shared line-preserving TOML key upsert ---------------------
+
+
+def test_set_toml_key_text_replaces_in_place_and_keeps_comments() -> None:
+    text = '# top\n[tool.apx]\n# inner\nprofile = "old"\n# tail\n[tool.other]\nprofile = "keep"\n'
+    out = _set_toml_key_text(text, "tool.apx", "profile", '"new"')
+    assert out == '# top\n[tool.apx]\n# inner\nprofile = "new"\n# tail\n[tool.other]\nprofile = "keep"\n'
+    assert tomllib.loads(out)["tool"]["other"]["profile"] == "keep"
+
+
+def test_set_toml_key_text_inserts_after_header_and_accepts_lists() -> None:
+    out = _set_toml_key_text('[tool.apx]\nexperiment = "/e"\n', "tool.apx", "tags", '["a", "b"]')
+    assert out == '[tool.apx]\ntags = ["a", "b"]\nexperiment = "/e"\n'
+    assert tomllib.loads(out)["tool"]["apx"]["tags"] == ["a", "b"]
+
+
+def test_set_toml_key_text_adds_a_missing_section() -> None:
+    assert _set_toml_key_text("", "tool.apx", "profile", '"dev"') == '[tool.apx]\nprofile = "dev"\n'
+    assert _set_toml_key_text("a = 1", "tool.apx", "profile", '"dev"') == 'a = 1\n\n[tool.apx]\nprofile = "dev"\n'
+
+
+def test_set_toml_key_text_can_refuse_a_missing_section() -> None:
+    with pytest.raises(_TOMLSectionMissing, match=r"no \[tool\.apx\] section"):
+        _set_toml_key_text("a = 1\n", "tool.apx", "profile", '"dev"', add_section=False)
+
+
+def test_set_toml_key_text_refuses_an_invalid_result() -> None:
+    text = '[tool.apx]\nnote = """\n[not a header]\n"""\nprofile = "x"\n'
+    with pytest.raises(ValueError, match="would not be valid TOML"):
+        _set_toml_key_text(text, "tool.apx", "profile", '"y"')

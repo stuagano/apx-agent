@@ -136,6 +136,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One line-preserving TOML key upsert (#1782).** `_set_toml_key_text` in
+  `_project_gen.py` — next to `_toml_value` — owns the find-the-section,
+  replace-or-insert-the-key, validate-as-TOML edit that `union_agent_toml_scopes`
+  in `_agent_toml.py` and the CLI's `_set_toml_key` in `cli.py` both duplicated.
+  It takes an already-formatted TOML value (so lists work) and a
+  `add_section=` flag for the two missing-section behaviors. Each caller keeps
+  its behavior and wording: the scope fix-up still raises its "no [auth.user]
+  section" `ClickException` and the CLI still creates the section, and the
+  CLI's string escaping now goes through `_toml_value` (bead apx-powh).
+
 - **Re-embedded records rebuilt with `dataclasses.replace` (#1783).** The four
   update paths that swap the embedding after a patch —
   `InMemoryExampleStore.update`, `LakebaseExampleStore.update`,

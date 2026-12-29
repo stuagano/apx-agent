@@ -128,3 +128,13 @@ def test_writer_refuses_to_write_invalid_toml(tmp_path: Path) -> None:
     with pytest.raises(click.ClickException, match="would not be valid TOML"):
         _set_toml_key(path, "tool.apx", "profile", "y")
     assert path.read_text() == original
+
+
+def test_writer_creates_a_missing_section_and_file(tmp_path: Path) -> None:
+    from apx_agent.cli import _set_toml_key
+
+    path = tmp_path / "pyproject.toml"
+    _set_toml_key(path, "tool.apx", "profile", "dev")
+    assert tomllib.loads(path.read_text())["tool"]["apx"] == {"profile": "dev"}
+    _set_toml_key(path, "tool.apx.deploy", "supervisor_id", "s")
+    assert tomllib.loads(path.read_text())["tool"]["apx"]["deploy"] == {"supervisor_id": "s"}

@@ -648,45 +648,13 @@ def _databrickscfg_profiles() -> list[str]:
     return names
 
 
-_TOML_HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
-
-
-def _set_key_text(text: str, section: str, key: str, value: str) -> str:
-    """Set ``key = "<value>"`` inside ``[section]`` of *text* only; add the section if missing.
-
-    Raises ValueError if the result isn't valid TOML (the caller writes nothing)."""
-    import tomllib
-
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    line = f'{key} = "{escaped}"\n'
-    lines = text.splitlines(keepends=True)
-    headers = [(i, m.group(1)) for i, raw in enumerate(lines) if (m := _TOML_HEADER.match(raw))]
-    start = next((i for i, name in headers if name == section), None)
-    if start is None:
-        body = "".join(lines)
-        if body and not body.endswith("\n"):
-            body += "\n"
-        out = body + ("\n" if body else "") + f"[{section}]\n" + line
-    else:
-        end = next((i for i, _ in headers if i > start), len(lines))
-        pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
-        hit = next((i for i in range(start + 1, end) if pattern.match(lines[i])), None)
-        if hit is None:
-            lines.insert(start + 1, line)
-        else:
-            lines[hit] = line
-        out = "".join(lines)
-    try:
-        tomllib.loads(out)
-    except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"setting {key} in [{section}] would not be valid TOML: {exc}") from exc
-    return out
-
-
 def _set_toml_key(path: Path, section: str, key: str, value: str) -> None:
     """Set ``key = "<value>"`` inside ``[section]`` only, creating the section/file if missing."""
+    from ._project_gen import _set_toml_key_text, _toml_value
+
     try:
-        text = _set_key_text(path.read_text() if path.exists() else "", section, key, value)
+        text = _set_toml_key_text(
+            path.read_text() if path.exists() else "", section, key, _toml_value(value))
     except ValueError as exc:
         raise click.ClickException(f"{path.name}: {exc}; edit it by hand.") from exc
     path.write_text(text)
