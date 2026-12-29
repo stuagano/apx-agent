@@ -136,6 +136,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One vendored claude-test-kit (#1774).** The duplicate `python/.ctk/ctk`
+  copy is gone: the repo-root `ctk/` package — the source `caps init` vendors
+  into other projects — is the single kit and now carries `pytest_plugin.py`.
+  Python tests and pyright resolve `ctk` via `pythonpath` / `extraPaths`
+  `[".."]` in `python/pyproject.toml`; behavior is unchanged.
+
 - **ResponsesAgent per-turn steps shared by the invoke and stream handlers
   (#1770).** Three nested helpers in `compile_to_responses_agent` now own what
   `non_streaming` and `streaming` each duplicated: `_run_sdk_turn` (the

@@ -30,9 +30,9 @@ it is real before you say it works:
   — not just `.exists()`;
 - never report a green exit code as success without the read-back.
 
-The `ctk` kit (`python/.ctk`, on the path via `pythonpath = [".ctk"]`) provides
-`run`, `expect`, `Artifact`, `verify`, and `find_swallowed_exceptions`. It is
-test-only and never ships in the wheel.
+The `ctk` kit (the root `ctk/` package, on the python tests' path via
+`pythonpath = [".."]`) provides `run`, `expect`, `Artifact`, `verify`, and
+`find_swallowed_exceptions`. It is test-only and never ships in the wheel.
 
 ## The development loop
 

@@ -15,7 +15,7 @@ condition. The gates are this repo's actual ones:
 - `pre-commit run --all-files` — the lint suite in `.pre-commit-config.yaml`
   (no swallowed exceptions, no `.get(k, "")`, no invented env defaults, no
   skipped tests, …).
-- `ctk` (`python/.ctk`) — `ctk.verify(Artifact(...))`, `find_swallowed_exceptions`.
+- `ctk` (root `ctk/`) — `ctk.verify(Artifact(...))`, `find_swallowed_exceptions`.
 
 ## Two disciplines run through every loop
 
