@@ -30,7 +30,7 @@ import math
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
@@ -496,18 +496,7 @@ class InMemoryMemoryStore:
             updated = apply_patch(existing, patch)
             if "content" in patch and self._embedding_fn is not None:
                 emb = self._embedding_fn([str(patch["content"])])[0]
-                updated = Memory(
-                    id=updated.id,
-                    principal_id=updated.principal_id,
-                    namespace=updated.namespace,
-                    content=updated.content,
-                    tags=updated.tags,
-                    importance=updated.importance,
-                    embedding=tuple(float(v) for v in emb),
-                    metadata=updated.metadata,
-                    created_at=updated.created_at,
-                    updated_at=updated.updated_at,
-                )
+                updated = replace(updated, embedding=tuple(float(v) for v in emb))
             self._rows[memory_id] = updated
             return updated
 

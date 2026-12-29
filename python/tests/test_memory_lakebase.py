@@ -410,6 +410,22 @@ def test_update_re_embeds_when_content_changes() -> None:
     assert not any("INSERT INTO" in c[0] for c in engine.calls)
 
 
+def test_update_reembed_keeps_non_embedding_fields() -> None:
+    # The re-embed path must carry every field over, not just the ones a
+    # hand-written copy happens to list (#1783).
+    engine = RecordingEngine(
+        rows_to_return=[[_canned_row(metadata='{"k": "v"}')], ([], 1)]
+    )
+    calls, fn = make_recording_embedder()
+    store = _store(engine, embedding_fn=fn, auto_create=False)
+    updated = store.update("mem_1", {"content": "new"})
+    assert updated is not None
+    assert updated.metadata == {"k": "v"}
+    updates = [c for c in engine.calls if c[0].strip().startswith("UPDATE")]
+    assert len(updates) == 1
+    assert updates[0][1]["metadata"] == '{"k": "v"}'
+
+
 def test_update_no_reembed_when_content_unchanged() -> None:
     engine = RecordingEngine(rows_to_return=[[_canned_row()], ([], 1)])
     calls, fn = make_recording_embedder()

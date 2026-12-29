@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ._example import (
@@ -270,19 +271,7 @@ class LakebaseExampleStore:
         updated = apply_example_patch(existing, patch)
         if "input" in patch:
             new_emb = self._embedding_fn([str(patch["input"])])[0]
-            updated = Example(
-                id=updated.id,
-                agent_id=updated.agent_id,
-                intent=updated.intent,
-                input=updated.input,
-                output=updated.output,
-                score=updated.score,
-                tags=updated.tags,
-                embedding=tuple(float(v) for v in new_emb),
-                metadata=updated.metadata,
-                created_at=updated.created_at,
-                updated_at=updated.updated_at,
-            )
+            updated = replace(updated, embedding=tuple(float(v) for v in new_emb))
         self._insert_rows([updated])
         return updated
 
