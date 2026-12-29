@@ -551,6 +551,38 @@ def test_entrypoint_surface_lets_parse_errors_propagate(tmp_path: Path) -> None:
         _entrypoint_surface(root)
 
 
+def test_entrypoint_surface_keeps_single_walk_order(tmp_path: Path) -> None:
+    """Surface calls and route decorators stay in the pre-#1777 single-walk order.
+
+    ``ast.walk`` is breadth-first: module-level ``FunctionDef`` nodes come
+    before the ``Call`` children of expression statements, so this order is
+    neither the source order nor the surface-calls-first order #1777
+    briefly produced."""
+    from apx_agent._doctor_durable import _entrypoint_surface
+
+    entry = (
+        "from fastapi import APIRouter, FastAPI\n"
+        "from fastapi.middleware.cors import CORSMiddleware\n"
+        "app = FastAPI()\n"
+        "router = APIRouter()\n"
+        "@app.get('/health')\n"
+        "def health():\n"
+        "    return {'ok': True}\n"
+        "app.include_router(router)\n"
+        "@app.post('/items')\n"
+        "def create_item():\n"
+        "    return {}\n"
+        "app.add_middleware(CORSMiddleware, allow_origins=['*'])\n"
+    )
+    root = _project(tmp_path, "ordered", LLM_AGENT.format(name="ordered"), extra_files={"app.py": entry})
+    assert _entrypoint_surface(root) == [
+        "@app.get health",
+        "@app.post create_item",
+        "include_router(router)",
+        "add_middleware(CORSMiddleware)",
+    ]
+
+
 def test_non_managed_session_warns_history(tmp_path: Path) -> None:
     from apx_agent._doctor_durable import check_durable_readiness
 

@@ -410,17 +410,20 @@ def _entrypoint_surface(project: Path) -> list[str]:
     """Hand-added FastAPI surface in the current entrypoint (static scan)."""
     import ast
 
-    from ._inspection import iter_named_calls
+    from ._inspection import named_callee
 
     path = _entrypoint_file(project)
     if path is None:
         return []
     tree = ast.parse(path.read_text())
     found: list[str] = []
-    for name, call in iter_named_calls(tree, _SURFACE_CALLS):
-        arg = ast.unparse(call.args[0]) if call.args else ""
-        found.append(f"{name}({arg})")
+    # One walk so surface calls and route decorators keep their entry order.
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = named_callee(node)
+            if name is not None and name in _SURFACE_CALLS:
+                arg = ast.unparse(node.args[0]) if node.args else ""
+                found.append(f"{name}({arg})")
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             for deco in node.decorator_list:
                 target = deco.func if isinstance(deco, ast.Call) else deco

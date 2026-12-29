@@ -136,6 +136,13 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Durable Re-mount detail order restored (#1778).** The entrypoint surface
+  scan walks the AST once again, listing hand-added surface calls and route
+  decorators in the entry order the single walk produces, as before #1777.
+  The callee resolution is shared as `named_callee` in `_inspection.py`
+  (used by `iter_named_calls` and the surface scan, which cannot reuse the
+  full named-call walk without splitting it in two) (bead apx-i0ey).
+
 - **One named-call AST scan for agent.py (#1776).** `iter_named_calls` in
   `_inspection.py` — next to `static_agent_setting` — walks `Call` nodes,
   resolves the callee from a `Name` or an `Attribute` and yields the calls
@@ -144,9 +151,7 @@ All notable changes to apx-agent. Format loosely follows
   UI knowledge-grounding, preview resource-spec and durable entrypoint-surface
   scans all use them. Each caller keeps its current outcome for a bad or
   missing file (grounding still catches only `SyntaxError`; the durable scan
-  still lets parse errors propagate), and the durable Re-mount detail now
-  lists surface calls before route decorators — same entries, different order
-  (bead apx-2vky).
+  still lets parse errors propagate) — behavior is unchanged (bead apx-2vky).
 
 - **One vendored claude-test-kit (#1774).** The duplicate `python/.ctk/ctk`
   copy is gone: the repo-root `ctk/` package — the source `caps init` vendors
