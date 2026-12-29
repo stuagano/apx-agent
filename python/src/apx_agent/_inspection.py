@@ -278,25 +278,30 @@ def parse_python_source(path: Path) -> ast.Module | None:
         return None
 
 
+def named_callee(call: ast.Call) -> str | None:
+    """The resolved callee name of *call*: bare ``Name`` (``DataAgent(...)``)
+    or ``Attribute`` attr (``mod.DataAgent(...)``); other shapes are None.
+    Shared by ``iter_named_calls`` and the durable entrypoint surface scan,
+    which must walk once so surface calls and route decorators keep their
+    entry order."""
+    fn = call.func
+    if isinstance(fn, ast.Name):
+        return fn.id
+    if isinstance(fn, ast.Attribute):
+        return fn.attr
+    return None
+
+
 def iter_named_calls(tree: ast.Module, names: set[str]) -> Iterator[tuple[str, ast.Call]]:
     """Yield ``(callee_name, call)`` for each call whose resolved callee is in *names*.
 
-    The callee name comes from a bare ``Name`` (``DataAgent(...)``) or an
-    ``Attribute`` (``mod.DataAgent(...)``); other callee shapes are skipped.
     Shared static scan behind the agent.py constructor checks (doctor data
-    source, UI knowledge grounding, preview resource specs, durable entrypoint
-    surface)."""
+    source, UI knowledge grounding, preview resource specs)."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        fn = node.func
-        if isinstance(fn, ast.Name):
-            name = fn.id
-        elif isinstance(fn, ast.Attribute):
-            name = fn.attr
-        else:
-            continue
-        if name in names:
+        name = named_callee(node)
+        if name is not None and name in names:
             yield name, node
 
 
