@@ -22,7 +22,7 @@ from __future__ import annotations
 import threading
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from ._memory import (
@@ -284,19 +284,7 @@ class InMemoryExampleStore:
             updated = apply_example_patch(existing, patch)
             if "input" in patch and self._embedding_fn is not None:
                 emb = self._embedding_fn([str(patch["input"])])[0]
-                updated = Example(
-                    id=updated.id,
-                    agent_id=updated.agent_id,
-                    intent=updated.intent,
-                    input=updated.input,
-                    output=updated.output,
-                    score=updated.score,
-                    tags=updated.tags,
-                    embedding=tuple(float(v) for v in emb),
-                    metadata=updated.metadata,
-                    created_at=updated.created_at,
-                    updated_at=updated.updated_at,
-                )
+                updated = replace(updated, embedding=tuple(float(v) for v in emb))
             self._rows[example_id] = updated
             return updated
 

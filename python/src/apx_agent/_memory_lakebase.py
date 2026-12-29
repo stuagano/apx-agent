@@ -41,6 +41,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -512,18 +513,7 @@ class LakebaseMemoryStore:
         updated = apply_patch(existing, patch)
         if "content" in patch:
             new_emb = self._embedding_fn([str(patch["content"])])[0]
-            updated = Memory(
-                id=updated.id,
-                principal_id=updated.principal_id,
-                namespace=updated.namespace,
-                content=updated.content,
-                tags=updated.tags,
-                importance=updated.importance,
-                embedding=tuple(float(v) for v in new_emb),
-                metadata=updated.metadata,
-                created_at=updated.created_at,
-                updated_at=updated.updated_at,
-            )
+            updated = replace(updated, embedding=tuple(float(v) for v in new_emb))
         if not self._update_row(updated):
             # The row was deleted between the get() above and this UPDATE — a
             # conditional UPDATE affects 0 rows rather than re-inserting it, so

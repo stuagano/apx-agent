@@ -146,6 +146,15 @@ All notable changes to apx-agent. Format loosely follows
   section" `ClickException` and the CLI still creates the section, and the
   CLI's string escaping now goes through `_toml_value` (bead apx-powh).
 
+- **Re-embedded records rebuilt with `dataclasses.replace` (#1783).** The four
+  update paths that swap the embedding after a patch —
+  `InMemoryExampleStore.update`, `LakebaseExampleStore.update`,
+  `InMemoryMemoryStore.update`, `LakebaseMemoryStore.update` — rebuild the
+  frozen `Example`/`Memory` via `replace(updated, embedding=...)` instead of a
+  field-by-field copy, so a field added to the dataclass later survives the
+  update. Behavior is unchanged; tests pin that a non-embedding field survives
+  a re-embedding update in all four stores.
+
 - **One wrapper-to-StructuredTool builder for plain and stateful tools
   (#1780).** `_make_structured_tool` in `_state_tool.py` owns the tail both
   `_compile._make_langchain_tool` and `_make_stateful_langchain_tool`
