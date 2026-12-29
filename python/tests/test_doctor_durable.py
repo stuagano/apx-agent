@@ -534,6 +534,23 @@ def test_custom_surface_warns_remount(tmp_path: Path) -> None:
     assert "add_middleware(CORSMiddleware)" in checks["Re-mount"].detail
 
 
+def test_entrypoint_surface_empty_without_entrypoint(tmp_path: Path) -> None:
+    from apx_agent._doctor_durable import _entrypoint_surface
+
+    root = _project(tmp_path, "noapp", LLM_AGENT.format(name="noapp"))
+    assert _entrypoint_surface(root) == []
+
+
+def test_entrypoint_surface_lets_parse_errors_propagate(tmp_path: Path) -> None:
+    from apx_agent._doctor_durable import _entrypoint_surface
+
+    root = _project(
+        tmp_path, "broken", LLM_AGENT.format(name="broken"), extra_files={"app.py": "def (:\n"}
+    )
+    with pytest.raises(SyntaxError):
+        _entrypoint_surface(root)
+
+
 def test_non_managed_session_warns_history(tmp_path: Path) -> None:
     from apx_agent._doctor_durable import check_durable_readiness
 

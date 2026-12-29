@@ -941,26 +941,16 @@ def _data_source_from_agent_py(cwd: Path) -> "tuple[str, str] | None":
     """
     import ast
 
-    agent_py = cwd / "agent.py"
-    if not agent_py.exists():
-        return None
+    from ._inspection import iter_named_calls, parse_python_source
+
     try:
-        tree = ast.parse(agent_py.read_text())
+        tree = parse_python_source(cwd / "agent.py")
     except Exception:
         return None
+    if tree is None:
+        return None
     targets = {"DataAgent", "CoworkerAgent"}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        fn = node.func
-        if isinstance(fn, ast.Name):
-            fname = fn.id
-        elif isinstance(fn, ast.Attribute):
-            fname = fn.attr
-        else:
-            continue
-        if fname not in targets:
-            continue
+    for _name, node in iter_named_calls(tree, targets):
         kw = {k.arg: k.value for k in node.keywords if k.arg}
 
         def _str(v: "ast.expr | None") -> str:

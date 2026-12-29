@@ -15,6 +15,7 @@ from apx_agent._okf import okf_columns, write_okf_bundle
 from apx_agent._ui_grounding import (
     apply_column_descriptions,
     build_column_curation,
+    ensure_knowledge_in_agent_py,
     generate_column_descriptions,
     generate_okf_pack,
     grounding_columns_payload,
@@ -330,3 +331,30 @@ def test_render_ui_ships_the_suggest_control():
     assert "/_apx/grounding/suggest" in html
     assert "async function suggestTable" in html
     assert "✨ Suggest" in html
+
+
+# ── ensure_knowledge_in_agent_py ──────────────────────────────────────────────
+
+
+def test_knowledge_splice_adds_kwarg_to_first_data_agent_call(tmp_path):
+    (tmp_path / "agent.py").write_text(
+        'from apx_agent import DataAgent\n\nagent = DataAgent("c", "s", name="t")\n'
+    )
+    assert ensure_knowledge_in_agent_py(tmp_path) is True
+    assert 'knowledge="./.apx/okf"' in (tmp_path / "agent.py").read_text()
+
+
+def test_knowledge_splice_false_when_missing_agent_py(tmp_path):
+    assert ensure_knowledge_in_agent_py(tmp_path) is False
+
+
+def test_knowledge_splice_false_when_unparseable(tmp_path):
+    (tmp_path / "agent.py").write_text("def broken(:\n")
+    assert ensure_knowledge_in_agent_py(tmp_path) is False
+
+
+def test_knowledge_splice_false_when_knowledge_already_declared(tmp_path):
+    (tmp_path / "agent.py").write_text(
+        'from apx_agent import DataAgent\n\nagent = DataAgent("c", "s", knowledge="x")\n'
+    )
+    assert ensure_knowledge_in_agent_py(tmp_path) is False
