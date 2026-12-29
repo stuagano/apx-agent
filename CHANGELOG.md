@@ -136,6 +136,12 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One vendored claude-test-kit (#1774).** The duplicate `python/.ctk/ctk`
+  copy is gone: the repo-root `ctk/` package — the source `caps init` vendors
+  into other projects — is the single kit and now carries `pytest_plugin.py`.
+  Python tests and pyright resolve `ctk` via `pythonpath` / `extraPaths`
+  `[".."]` in `python/pyproject.toml`; behavior is unchanged.
+
 - **pgvector-store constructor shared by the Lakebase memory and example
   stores (#1772).** `_init_pgvector_store` in `_memory_lakebase.py` now owns
   the `embedding_fn` / `embedding_dim` checks, the SQLAlchemy import and the
