@@ -188,6 +188,17 @@ def test_constructor_requires_positive_embedding_dim() -> None:
         )
 
 
+def test_constructor_rejects_invalid_table_name() -> None:
+    _, fn = make_recording_embedder()
+    with pytest.raises(ValueError, match="illegal character"):
+        LakebaseExampleStore(
+            engine=RecordingEngine(),
+            embedding_fn=fn,
+            embedding_dim=3,
+            table_name="apx-examples",
+        )
+
+
 # ===========================================================================
 # DDL
 # ===========================================================================
