@@ -7,9 +7,7 @@ plan's user API scopes into it (#1330)."""
 
 from __future__ import annotations
 
-import re
 import shutil
-import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -145,7 +143,7 @@ def union_agent_toml_scopes(project_root: Path, scopes: Iterable[str]) -> list[s
     """
     import click
 
-    from ._project_gen import _toml_value
+    from ._project_gen import _TOMLSectionMissing, _set_toml_key_text, _toml_value
 
     path = project_root / _NAME
     if not path.is_file():
@@ -158,28 +156,17 @@ def union_agent_toml_scopes(project_root: Path, scopes: Iterable[str]) -> list[s
     if not missing:
         return []
     merged = sorted(declared | set(missing))
-    lines = path.read_text().splitlines(keepends=True)
-    header = re.compile(r"^\s*\[\s*auth\.user\s*\]\s*(#.*)?$")
-    key = re.compile(r"^\s*additional_api_scopes\s*=")
-    start = next((i for i, raw in enumerate(lines) if header.match(raw)), None)
-    if start is None:
+    try:
+        out = _set_toml_key_text(
+            path.read_text(), "auth.user", "additional_api_scopes",
+            _toml_value(merged), add_section=False)
+    except _TOMLSectionMissing:
         raise click.ClickException(
             f"{_NAME}: no [auth.user] section — add one with required = true and "
-            f"additional_api_scopes = {_toml_value(merged)}.")
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
-    hit = next((i for i in range(start + 1, end) if key.match(lines[i])), None)
-    line = f"additional_api_scopes = {_toml_value(merged)}\n"
-    if hit is None:
-        lines.insert(start + 1, line)
-    else:
-        lines[hit] = line
-    out = "".join(lines)
-    try:
-        tomllib.loads(out)
-    except tomllib.TOMLDecodeError as exc:
+            f"additional_api_scopes = {_toml_value(merged)}.") from None
+    except ValueError as exc:
         raise click.ClickException(
-            f"{_NAME}: rewriting additional_api_scopes would break the TOML ({exc}); "
-            f"set it to {_toml_value(merged)} by hand.") from exc
+            f"{_NAME}: {exc}; set it to {_toml_value(merged)} by hand.") from exc
     path.write_text(out)
     after = load_agent_toml(project_root)
     if after is None or {str(s) for s in after.user_auth.additional_api_scopes} != set(merged):

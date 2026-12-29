@@ -22,6 +22,7 @@ from __future__ import annotations
 import inspect
 import keyword
 import re
+import tomllib
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
@@ -63,6 +64,52 @@ def _toml_value(v: Any) -> str:
     if v is None:
         return '""'
     return str(v)
+
+
+_TOML_HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
+
+
+class _TOMLSectionMissing(ValueError):
+    """_set_toml_key_text: the [section] is absent and ``add_section`` is false."""
+
+
+def _set_toml_key_text(
+    text: str, section: str, key: str, value: str, *, add_section: bool = True
+) -> str:
+    """Set ``key = <value>`` inside ``[section]`` of *text*, leaving every other line alone.
+
+    *value* is an already-formatted TOML value (e.g. from ``_toml_value``) so
+    lists and bools work. Comments, sibling keys and later sections survive
+    the rewrite, and the result is validated as TOML before it is returned.
+    With ``add_section=False`` a missing section raises ``_TOMLSectionMissing``
+    instead of being appended; a result that isn't valid TOML raises
+    ``ValueError`` (the caller writes nothing).
+    """
+    line = f"{key} = {value}\n"
+    lines = text.splitlines(keepends=True)
+    headers = [(i, m.group(1)) for i, raw in enumerate(lines) if (m := _TOML_HEADER.match(raw))]
+    start = next((i for i, name in headers if name == section), None)
+    if start is None:
+        if not add_section:
+            raise _TOMLSectionMissing(f"no [{section}] section")
+        body = "".join(lines)
+        if body and not body.endswith("\n"):
+            body += "\n"
+        out = body + ("\n" if body else "") + f"[{section}]\n" + line
+    else:
+        end = next((i for i, _ in headers if i > start), len(lines))
+        pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        hit = next((i for i in range(start + 1, end) if pattern.match(lines[i])), None)
+        if hit is None:
+            lines.insert(start + 1, line)
+        else:
+            lines[hit] = line
+        out = "".join(lines)
+    try:
+        tomllib.loads(out)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"setting {key} in [{section}] would not be valid TOML: {exc}") from exc
+    return out
 
 
 def _write_toml_section(
