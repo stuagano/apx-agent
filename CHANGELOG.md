@@ -136,6 +136,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **Shared ChatAgent turn epilogue (#1786).** `predict` and `predict_stream`
+  in `_chat_agent.py` reuse `_turn_span_kwargs` (AGENT span inputs/audit
+  attributes), `_accrue_paused_turn` (charge the partial turn to the session
+  budget on an approval pause, #768), and `_finish_turn` (budget enforcement
+  plus the conversation persist with the #375 resume guard) instead of three
+  duplicated blocks; the pause persist shares `_persist_turn`. Behavior is
+  unchanged: approval responses/chunks, message slicing, the compile span and
+  the order of yields and persistence stay as they were.
+
 - **One line-preserving TOML key upsert (#1782).** `_set_toml_key_text` in
   `_project_gen.py` — next to `_toml_value` — owns the find-the-section,
   replace-or-insert-the-key, validate-as-TOML edit that `union_agent_toml_scopes`
