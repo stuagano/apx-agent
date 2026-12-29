@@ -152,6 +152,18 @@ def test_update_returns_none_for_missing_id() -> None:
     assert store.update("nope", {"output": "x"}) is None
 
 
+def test_update_reembed_keeps_non_embedding_fields() -> None:
+    # The re-embed path must carry every field over, not just the ones a
+    # hand-written copy happens to list (#1783).
+    store = InMemoryExampleStore(embedding_fn=make_toy_embedder())
+    ex = store.add(make_input(input="old", metadata={"k": "v"}))
+    updated = store.update(ex.id, {"input": "new"})
+    assert updated is not None
+    assert updated.metadata == {"k": "v"}
+    assert updated.created_at == ex.created_at
+    assert updated.embedding is not None and updated.embedding != ex.embedding
+
+
 def test_delete_returns_true_on_hit_false_on_miss() -> None:
     store = InMemoryExampleStore()
     ex = store.add(make_input())

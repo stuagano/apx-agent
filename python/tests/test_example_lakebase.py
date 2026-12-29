@@ -366,6 +366,20 @@ def test_update_re_embeds_when_input_changes() -> None:
     assert inserts[0][1]["input"] == "new"
 
 
+def test_update_reembed_keeps_non_embedding_fields() -> None:
+    # The re-embed path must carry every field over, not just the ones a
+    # hand-written copy happens to list (#1783).
+    engine = RecordingEngine(rows_to_return=[[_canned_row(metadata='{"k": "v"}')]])
+    calls, fn = make_recording_embedder()
+    store = _store(engine, embedding_fn=fn, auto_create=False)
+    updated = store.update("ex_1", {"input": "new"})
+    assert updated is not None
+    assert updated.metadata == {"k": "v"}
+    inserts = [c for c in engine.calls if "INSERT INTO" in c[0]]
+    assert len(inserts) == 1
+    assert inserts[0][1]["metadata"] == '{"k": "v"}'
+
+
 def test_update_no_reembed_when_input_unchanged() -> None:
     engine = RecordingEngine(rows_to_return=[[_canned_row()]])
     calls, fn = make_recording_embedder()
