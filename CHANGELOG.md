@@ -136,6 +136,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One wrapper-to-StructuredTool builder for plain and stateful tools
+  (#1780).** `_make_structured_tool` in `_state_tool.py` owns the tail both
+  `_compile._make_langchain_tool` and `_make_stateful_langchain_tool`
+  duplicated: copying the author fn's `__name__` / `__doc__` onto the wrappers
+  and calling `StructuredTool.from_function` with the fn name, the
+  `(doc or name).strip()` description fallback and the args schema. Each
+  caller keeps its own wrappers and sync bridge (`_run_coroutine_sync` vs
+  `run_or_offload`); the zero-argument `_EmptyToolInput` schema and the
+  stateful `Command` finish path are unchanged.
+
 - **Durable Re-mount detail order restored (#1778).** The entrypoint surface
   scan walks the AST once again, listing hand-added surface calls and route
   decorators in the entry order the single walk produces, as before #1777.

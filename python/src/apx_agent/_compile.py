@@ -89,7 +89,7 @@ from ._inspection import (
     _state_param_name,
     _tool_dependency_callables,
 )
-from ._state_tool import _make_stateful_langchain_tool
+from ._state_tool import _make_stateful_langchain_tool, _make_structured_tool
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
@@ -263,8 +263,6 @@ def _make_langchain_tool(fn: Any, ctx: CompileContext) -> Any:
     Dependencies resolve against ``ctx`` and are captured in a closure; the
     LLM-visible schema contains only plain typed parameters.
     """
-    from langchain_core.tools import StructuredTool
-
     signature = _inspect_tool_fn(fn)
     input_model = _make_input_model(fn, signature.plain_params)
     if input_model is None:
@@ -330,29 +328,14 @@ def _make_langchain_tool(fn: Any, ctx: CompileContext) -> Any:
             # genie_tool, uc_function_tool, ...) work in the sync path too.
             return _run_coroutine_sync(lambda: fn(**kwargs, **resolved_deps))
 
-        _async_wrapper.__name__ = _sync_bridge.__name__ = fn.__name__
-        _async_wrapper.__doc__ = _sync_bridge.__doc__ = fn.__doc__
-        return StructuredTool.from_function(
-            func=_sync_bridge,
-            coroutine=_async_wrapper,
-            name=fn.__name__,
-            description=(fn.__doc__ or fn.__name__).strip(),
-            args_schema=input_model,
-        )
+        return _make_structured_tool(fn, input_model, _sync_bridge, _async_wrapper)
 
     def _sync_wrapper(**kwargs: Any) -> Any:
         from ._step_contract import run_sync_tool
 
         return run_sync_tool(fn, **kwargs, **resolved_deps)
 
-    _sync_wrapper.__name__ = fn.__name__
-    _sync_wrapper.__doc__ = fn.__doc__
-    return StructuredTool.from_function(
-        func=_sync_wrapper,
-        name=fn.__name__,
-        description=(fn.__doc__ or fn.__name__).strip(),
-        args_schema=input_model,
-    )
+    return _make_structured_tool(fn, input_model, _sync_wrapper)
 
 
 # ---------------------------------------------------------------------------
