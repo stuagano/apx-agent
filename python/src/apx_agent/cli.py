@@ -84,6 +84,7 @@ from ._deploy_state import (
     utc_now_iso,
 )
 from ._meta import compare_pinned_sha, discover_framework_sha
+from ._module_spec import ModuleAttr, ModuleSpecError, import_module_attr, parse_module_spec
 from ._project_yml import (
     _APP_BASE_ENV,
     _APP_BUILD_FRAMEWORK_FILES,
@@ -95,11 +96,6 @@ from ._project_yml import (
 from ._schema import introspect_function_signatures, introspect_schema_columns, APX_DIR
 
 logger = logging.getLogger(__name__)
-
-
-class _ModuleSpec(NamedTuple):
-    module_path: str
-    variable: str
 
 
 class _AppNameResolution(NamedTuple):
@@ -206,22 +202,22 @@ def _fix_msg(title: str, detail: str, fix: str | None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _parse_module_spec(spec: str) -> _ModuleSpec:
+def _parse_module_spec(spec: str) -> ModuleAttr:
     """Parse ``"module:variable"`` into ``(module, variable)``.
 
     Raises a ``click.BadParameter`` on malformed input.
     """
-    if ":" not in spec:
-        raise click.BadParameter(
-            f"Expected MODULE:VARIABLE, got {spec!r}. "
-            f"Example: 'my_agent:agent'."
-        )
-    module_path, _, variable = spec.partition(":")
-    if not module_path or not variable:
+    try:
+        return parse_module_spec(spec)
+    except ModuleSpecError as e:
+        if e.missing_colon:
+            raise click.BadParameter(
+                f"Expected MODULE:VARIABLE, got {spec!r}. "
+                f"Example: 'my_agent:agent'."
+            ) from None
         raise click.BadParameter(
             f"Both MODULE and VARIABLE must be non-empty, got {spec!r}."
-        )
-    return _ModuleSpec(module_path=module_path, variable=variable)
+        ) from None
 
 
 def _read_apx_agent_config(pyproject_path: Path | None = None) -> dict[str, Any]:
@@ -317,21 +313,17 @@ def _load_agent(module_spec: str) -> Any:
     without explicit packaging.
     """
     module_path, variable = _parse_module_spec(module_spec)
-    cwd = str(Path.cwd())
-    if cwd not in sys.path:
-        sys.path.insert(0, cwd)
     try:
-        module = importlib.import_module(module_path)
+        return import_module_attr(module_path, variable)
     except ImportError as e:
         raise click.ClickException(
             f"Failed to import {module_path!r}: {e}. "
             f"Make sure the module is on PYTHONPATH or in the current directory."
         ) from e
-    if not hasattr(module, variable):
+    except AttributeError:
         raise click.ClickException(
             f"Module {module_path!r} has no attribute {variable!r}."
-        )
-    return getattr(module, variable)
+        ) from None
 
 
 def _load_finalized_agent(module_spec: str) -> Any:
@@ -18075,21 +18067,17 @@ def _load_store(
         )
 
     module_path, variable = _parse_module_spec(spec)
-    cwd = str(Path.cwd())
-    if cwd not in sys.path:
-        sys.path.insert(0, cwd)
     try:
-        module = importlib.import_module(module_path)
+        return import_module_attr(module_path, variable)
     except ImportError as e:
         raise click.ClickException(
             f"Failed to import store module {module_path!r}: {e}. "
             f"Make sure the module is on PYTHONPATH or in the current directory."
         ) from e
-    if not hasattr(module, variable):
+    except AttributeError:
         raise click.ClickException(
             f"Module {module_path!r} has no attribute {variable!r}."
-        )
-    return getattr(module, variable)
+        ) from None
 
 
 def _parse_tags(tags_csv: str | None) -> tuple[str, ...] | None:

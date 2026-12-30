@@ -136,6 +136,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One cwd-aware MODULE:ATTR importer for the four loaders (#1788).**
+  `_module_spec.py` owns the parse (`parse_module_spec`) and the sys.path +
+  import + getattr mechanics (`import_module_attr`) that `cli._load_agent`,
+  `cli._load_store`, `_wiring.resolve_agent` and `_eval_monitor.load_scorer`
+  each duplicated; `cli._parse_module_spec` maps the shared `ModuleSpecError`
+  back to its `click.BadParameter` messages. Every caller keeps its exception
+  type and user-facing wording, and behavior is unchanged.
+
 - **Shared ChatAgent turn epilogue (#1786).** `predict` and `predict_stream`
   in `_chat_agent.py` reuse `_turn_span_kwargs` (AGENT span inputs/audit
   attributes), `_accrue_paused_turn` (charge the partial turn to the session
