@@ -396,48 +396,83 @@ def migrate_registry_schema(
     run_sql(ws, _REGISTRY_MIGRATION_ALTER.format(table=registry_table), warehouse_id=warehouse_id)
     run_sql(ws, _REGISTRY_MIGRATION_BACKFILL.format(table=registry_table), warehouse_id=warehouse_id)
 
-_REGISTRY_MERGE = """
-MERGE INTO {table} AS target
-USING (SELECT
-  {agent_id}   AS agent_id,
-  {name}       AS name,
-  {display_name} AS display_name,
-  {description} AS description,
-  {endpoint_url} AS endpoint_url,
-  {endpoint_type} AS endpoint_type,
-  {workspace_host} AS workspace_host,
-  {supervisor_agent_id} AS supervisor_agent_id,
-  {published_by} AS published_by,
-  {published_at} AS published_at,
-  {updated_at}  AS updated_at,
-  {runtime_target} AS runtime_target,
-  {stage}       AS stage,
-  {owner}       AS owner
-) AS src ON target.agent_id = src.agent_id
-WHEN MATCHED THEN UPDATE SET
-  name = src.name,
-  display_name = src.display_name,
-  description = src.description,
-  endpoint_url = src.endpoint_url,
-  endpoint_type = src.endpoint_type,
-  workspace_host = src.workspace_host,
-  supervisor_agent_id = COALESCE(src.supervisor_agent_id, target.supervisor_agent_id),
-  published_by = src.published_by,
-  updated_at = src.updated_at,
-  runtime_target = src.runtime_target,
-  stage = COALESCE(target.stage, src.stage),
-  owner = COALESCE(target.owner, src.owner)
-WHEN NOT MATCHED THEN INSERT (
-  agent_id, name, display_name, description, endpoint_url, endpoint_type,
-  workspace_host, supervisor_agent_id, published_by, published_at, updated_at,
-  runtime_target, stage, owner
-) VALUES (
-  src.agent_id, src.name, src.display_name, src.description, src.endpoint_url,
-  src.endpoint_type, src.workspace_host, src.supervisor_agent_id,
-  src.published_by, src.published_at, src.updated_at,
-  src.runtime_target, src.stage, src.owner
-)
-"""
+class _MergeCol(NamedTuple):
+    """One column of a registry MERGE spec; see ``_merge_from_spec``."""
+
+    name: str
+    #: USING-SELECT expression; ``None`` renders the ``{name}`` placeholder
+    #: the writer fills via ``.format()``.
+    source: str | None = None
+    #: WHEN MATCHED update rule: ``"src"`` overwrites with the new value,
+    #: ``"gap"`` fills a NULL target from src (``COALESCE(src, target)``),
+    #: ``"keep"`` preserves a non-NULL target (``COALESCE(target, src)``),
+    #: and ``None`` is insert-only — written on insert, never updated (the
+    #: ``agent_id`` merge key, and ``published_at``).
+    rule: str | None = "src"
+
+
+def _merge_from_spec(columns: list[_MergeCol]) -> str:
+    """Build a registry MERGE template from one ordered column spec.
+
+    The spec is the single source of truth for the column list: the SELECT,
+    UPDATE SET, INSERT and VALUES clauses are all derived from it, so a
+    column cannot reach one clause and miss the other three. Keeps the
+    ``{table}`` and per-column ``{name}`` placeholders for the writer's
+    ``.format()``; ``tests/test_publish_merge_sql.py`` pins the output.
+    """
+
+    def src_expr(col: _MergeCol) -> str:
+        return col.source if col.source is not None else "{" + col.name + "}"
+
+    def update_expr(col: _MergeCol) -> str:
+        if col.rule == "src":
+            return f"src.{col.name}"
+        if col.rule == "gap":
+            return f"COALESCE(src.{col.name}, target.{col.name})"
+        if col.rule == "keep":
+            return f"COALESCE(target.{col.name}, src.{col.name})"
+        raise ValueError(f"unknown MERGE update rule {col.rule!r} for {col.name}")
+
+    select = ",\n".join(f"  {src_expr(c)} AS {c.name}" for c in columns)
+    update = ",\n".join(
+        f"  {c.name} = {update_expr(c)}" for c in columns if c.rule is not None
+    )
+    names = ", ".join(c.name for c in columns)
+    values = ", ".join(f"src.{c.name}" for c in columns)
+    return (
+        "MERGE INTO {table} AS target\n"
+        f"USING (SELECT\n{select}\n) AS src ON target.agent_id = src.agent_id\n"
+        "WHEN MATCHED THEN UPDATE SET\n"
+        f"{update}\n"
+        "WHEN NOT MATCHED THEN INSERT (\n"
+        f"  {names}\n"
+        ") VALUES (\n"
+        f"  {values}\n"
+        ")\n"
+    )
+
+
+# One ordered spec per writer; agent_id and published_at are insert-only
+# (rule=None): the merge key and the first-publish time never change. A
+# re-publish must not clobber lifecycle values other writers set, so stage
+# and owner keep their existing values.
+_REGISTRY_MERGE = _merge_from_spec([
+    _MergeCol("agent_id", rule=None),
+    _MergeCol("name"),
+    _MergeCol("display_name"),
+    _MergeCol("description"),
+    _MergeCol("endpoint_url"),
+    _MergeCol("endpoint_type"),
+    _MergeCol("workspace_host"),
+    # gap: a re-publish without a supervisor id keeps the registered one.
+    _MergeCol("supervisor_agent_id", rule="gap"),
+    _MergeCol("published_by"),
+    _MergeCol("published_at", rule=None),
+    _MergeCol("updated_at"),
+    _MergeCol("runtime_target"),
+    _MergeCol("stage", rule="keep"),
+    _MergeCol("owner", rule="keep"),
+])
 
 
 def _q(s: str | None) -> str:
@@ -673,52 +708,24 @@ def _sandbox_agent_id(sandbox_name: str, host: str) -> str:
     return _slug(f"{sandbox_name}_{host.replace('https://', '').split('.')[0]}")
 
 
-_SANDBOX_PREVIEW_MERGE = """
-MERGE INTO {table} AS target
-USING (SELECT
-  {agent_id}   AS agent_id,
-  {name}       AS name,
-  {display_name} AS display_name,
-  {description} AS description,
-  {workspace_host} AS workspace_host,
-  {published_by} AS published_by,
-  {published_at} AS published_at,
-  {updated_at}  AS updated_at,
-  'sandbox'    AS runtime_target,
-  'preview'    AS stage,
-  {owner}      AS owner,
-  {version}    AS version,
-  {sandbox_name} AS sandbox_name,
-  {expires_at} AS expires_at,
-  {status}     AS status,
-  {last_seen}  AS last_seen
-) AS src ON target.agent_id = src.agent_id
-WHEN MATCHED THEN UPDATE SET
-  name = src.name,
-  display_name = src.display_name,
-  description = src.description,
-  workspace_host = src.workspace_host,
-  published_by = src.published_by,
-  updated_at = src.updated_at,
-  runtime_target = src.runtime_target,
-  stage = src.stage,
-  owner = COALESCE(target.owner, src.owner),
-  version = src.version,
-  sandbox_name = src.sandbox_name,
-  expires_at = src.expires_at,
-  status = src.status,
-  last_seen = src.last_seen
-WHEN NOT MATCHED THEN INSERT (
-  agent_id, name, display_name, description, workspace_host, published_by,
-  published_at, updated_at, runtime_target, stage, owner, version,
-  sandbox_name, expires_at, status, last_seen
-) VALUES (
-  src.agent_id, src.name, src.display_name, src.description, src.workspace_host,
-  src.published_by, src.published_at, src.updated_at, src.runtime_target,
-  src.stage, src.owner, src.version, src.sandbox_name, src.expires_at,
-  src.status, src.last_seen
-)
-"""
+_SANDBOX_PREVIEW_MERGE = _merge_from_spec([
+    _MergeCol("agent_id", rule=None),
+    _MergeCol("name"),
+    _MergeCol("display_name"),
+    _MergeCol("description"),
+    _MergeCol("workspace_host"),
+    _MergeCol("published_by"),
+    _MergeCol("published_at", rule=None),
+    _MergeCol("updated_at"),
+    _MergeCol("runtime_target", "'sandbox'"),
+    _MergeCol("stage", "'preview'"),
+    _MergeCol("owner", rule="keep"),
+    _MergeCol("version"),
+    _MergeCol("sandbox_name"),
+    _MergeCol("expires_at"),
+    _MergeCol("status"),
+    _MergeCol("last_seen"),
+])
 
 _SANDBOX_PREVIEW_RETIRE = """
 UPDATE {table} SET stage = 'retired', status = 'stopped', updated_at = {now}
@@ -865,50 +872,23 @@ def touch_sandbox_preview(
 # key must not linger. run_as / version fill gaps only (COALESCE src, target),
 # and so does endpoint_url — a promote whose app-URL read failed must not erase
 # the URL an earlier deploy recorded (#1456).
-_PROMOTE_MERGE = """
-MERGE INTO {table} AS target
-USING (SELECT
-  {agent_id}   AS agent_id,
-  {name}       AS name,
-  {display_name} AS display_name,
-  {description} AS description,
-  {endpoint_url} AS endpoint_url,
-  'apps'       AS endpoint_type,
-  {workspace_host} AS workspace_host,
-  {published_by} AS published_by,
-  {published_at} AS published_at,
-  {updated_at}  AS updated_at,
-  'app'        AS runtime_target,
-  'prod'       AS stage,
-  {owner}      AS owner,
-  {run_as}     AS run_as,
-  {version}    AS version
-) AS src ON target.agent_id = src.agent_id
-WHEN MATCHED THEN UPDATE SET
-  name = src.name,
-  display_name = src.display_name,
-  description = src.description,
-  endpoint_url = COALESCE(src.endpoint_url, target.endpoint_url),
-  endpoint_type = src.endpoint_type,
-  workspace_host = src.workspace_host,
-  published_by = src.published_by,
-  updated_at = src.updated_at,
-  runtime_target = src.runtime_target,
-  stage = src.stage,
-  owner = COALESCE(target.owner, src.owner),
-  run_as = COALESCE(src.run_as, target.run_as),
-  version = COALESCE(src.version, target.version)
-WHEN NOT MATCHED THEN INSERT (
-  agent_id, name, display_name, description, endpoint_url, endpoint_type,
-  workspace_host, published_by, published_at, updated_at, runtime_target,
-  stage, owner, run_as, version
-) VALUES (
-  src.agent_id, src.name, src.display_name, src.description, src.endpoint_url,
-  src.endpoint_type, src.workspace_host, src.published_by, src.published_at,
-  src.updated_at, src.runtime_target, src.stage, src.owner, src.run_as,
-  src.version
-)
-"""
+_PROMOTE_MERGE = _merge_from_spec([
+    _MergeCol("agent_id", rule=None),
+    _MergeCol("name"),
+    _MergeCol("display_name"),
+    _MergeCol("description"),
+    _MergeCol("endpoint_url", rule="gap"),
+    _MergeCol("endpoint_type", "'apps'"),
+    _MergeCol("workspace_host"),
+    _MergeCol("published_by"),
+    _MergeCol("published_at", rule=None),
+    _MergeCol("updated_at"),
+    _MergeCol("runtime_target", "'app'"),
+    _MergeCol("stage", "'prod'"),
+    _MergeCol("owner", rule="keep"),
+    _MergeCol("run_as", rule="gap"),
+    _MergeCol("version", rule="gap"),
+])
 
 # The preview the deploy replaced: the caller's same-named rows still at
 # stage='preview' (e.g. the sandbox preview of the same project), never the
