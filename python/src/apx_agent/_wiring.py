@@ -32,6 +32,7 @@ from ._prompt_assembly import compose_instructions
 from ._defaults import _make_workspace_client
 from ._inspection import _load_agent_config
 from ._mcp import _build_mcp_components
+from ._module_spec import ModuleSpecError, import_module_attr, parse_module_spec
 from ._models import (
     A2ASkill,
     AgentCard,
@@ -656,44 +657,38 @@ def resolve_agent(
     Runs BEFORE ``finalize_agent`` (which then layers knobs/persona/tools/guards). The
     agent always comes from Python: a pyproject ``template = {...}`` no longer builds one
     (3d); a YAML spec's ``template:`` is rendered into agent.py by ``generate_project``.
-    Imports via ``importlib`` (NOT ``cli._load_agent`` — that would create a
-    ``cli → _wiring`` cycle). *config* and *ws* are accepted for callers' symmetry.
+    Imports via the shared ``_module_spec`` helper (NOT ``cli._load_agent`` — that
+    would create a ``cli → _wiring`` cycle). *config* and *ws* are accepted for
+    callers' symmetry.
 
     On the serve path (``create_app``), an explicit ``agent=`` skips this entirely.
     """
-    import importlib
-    import sys as _sys
-    from pathlib import Path as _Path
-
     if not module_spec:
         raise TemplateConfigError(
             "No agent to resolve: define `agent` in agent.py (a YAML spec with `template:` "
             "generates one: apx-agent agents run <spec>.yaml)."
         )
-    if ":" not in module_spec:
-        raise TemplateConfigError(
-            f"module_spec must be 'module:variable', got {module_spec!r}."
-        )
-    mod_path, _, var_name = module_spec.partition(":")
-    if not mod_path or not var_name:
+    try:
+        mod_path, var_name = parse_module_spec(module_spec)
+    except ModuleSpecError as e:
+        if e.missing_colon:
+            raise TemplateConfigError(
+                f"module_spec must be 'module:variable', got {module_spec!r}."
+            ) from None
         raise TemplateConfigError(
             f"Both module and variable must be non-empty in module_spec, got {module_spec!r}."
-        )
-    cwd = str(_Path.cwd())
-    if cwd not in _sys.path:
-        _sys.path.insert(0, cwd)
+        ) from None
     try:
-        mod = importlib.import_module(mod_path)
+        return import_module_attr(mod_path, var_name)
     except ImportError as e:
         raise TemplateConfigError(
             f"Failed to import {mod_path!r}: {e}. "
             "Make sure the module is on PYTHONPATH or in the current directory."
         ) from e
-    if not hasattr(mod, var_name):
+    except AttributeError:
         raise TemplateConfigError(
             f"Module {mod_path!r} has no attribute {var_name!r}."
-        )
-    return getattr(mod, var_name)
+        ) from None
 
 
 # Re-exported under the old name: _tool_config lazily imports _resolve_env_var

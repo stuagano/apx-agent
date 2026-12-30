@@ -13,15 +13,13 @@ mlflow symbols are module globals so tests can monkeypatch them.
 """
 from __future__ import annotations
 
-import importlib
-import sys
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from apx_agent._doctor import _TRACE_DESTINATION_TAG, _local_experiment_id
 from apx_agent._labeling import list_align_runs
 from apx_agent._mlflow_tracing import _resolve_experiment_id
+from apx_agent._module_spec import ModuleSpecError, import_module_attr, parse_module_spec
 
 try:  # mlflow is the `eval` extra
     import mlflow as _mlflow
@@ -101,14 +99,12 @@ def load_scorer(spec: str) -> Any:
     _require_mlflow()
     from mlflow.genai.scorers import Scorer
 
-    module_name, sep, attr = spec.partition(":")
-    if not sep or not module_name or not attr:
-        raise MonitorError(f"--from must be 'module:attr'; got {spec!r}")
-    cwd = str(Path.cwd())
-    if cwd not in sys.path:
-        sys.path.insert(0, cwd)
     try:
-        obj = getattr(importlib.import_module(module_name), attr)
+        module_name, attr = parse_module_spec(spec)
+    except ModuleSpecError:
+        raise MonitorError(f"--from must be 'module:attr'; got {spec!r}") from None
+    try:
+        obj = import_module_attr(module_name, attr)
     except (ImportError, AttributeError) as e:
         raise MonitorError(f"could not load scorer {spec!r}: {e}") from e
     if not isinstance(obj, Scorer):
