@@ -136,6 +136,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One column-spec builder for the three registry MERGEs (#1792).**
+  `_merge_from_spec` in `_publish.py` derives the SELECT, UPDATE SET, INSERT
+  and VALUES clauses of `_REGISTRY_MERGE`, `_SANDBOX_PREVIEW_MERGE` and
+  `_PROMOTE_MERGE` from one ordered `_MergeCol` spec each, so a column can no
+  longer reach one clause and miss the other three. Per-column update rules
+  (overwrite, gap-fill, keep-existing, insert-only), the `.format()`
+  placeholders and the generated SQL are unchanged, pinned to the
+  pre-refactor statements after whitespace normalization by a new test.
+
 - **One load-or-None config preamble for the seven config-backed doctor checks (#1790).**
   `_project_config(cwd)` in `_doctor.py` owns the not-an-apx-project /
   isolated-load-failure / no-config abstention that `check_sub_agents`,
