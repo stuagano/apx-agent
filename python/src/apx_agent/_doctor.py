@@ -1230,6 +1230,24 @@ def check_mlflow_tracing_config(cwd: Path) -> Check | None:
     return Check(label, Status.OK, f"MLflow installed; experiment {experiment}", None)
 
 
+def _project_config(cwd: Path) -> AgentConfig | None:
+    """The project's effective config, or ``None`` when there is nothing to load.
+
+    Shared abstention preamble of the config-backed checks (#1790): not an apx
+    project, an isolated-load failure or no config all mean the check has
+    nothing to report. A load failure stays a FAIL only in ``_declared_settings``,
+    which needs the reason.
+    """
+    if not _is_apx_project(cwd):
+        return None
+    try:
+        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
+
+        return effective_config_isolated(cwd)  # settings declared on the agent count (3d)
+    except Exception:
+        return None
+
+
 def check_sub_agents(cwd: Path) -> Check | None:
     """Probe each declared sub-agent's agent card (issue #445).
 
@@ -1241,14 +1259,7 @@ def check_sub_agents(cwd: Path) -> Check | None:
     flakiness must not redden doctor — so unreachable peers WARN with
     per-URL reasons.
     """
-    if not _is_apx_project(cwd):
-        return None
-    try:
-        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
-
-        cfg = effective_config_isolated(cwd)  # settings declared on the agent count (3d)
-    except Exception:
-        return None
+    cfg = _project_config(cwd)
     if cfg is None or not cfg.sub_agents:
         return None
     probes = probe_sub_agents(cfg.sub_agents)
@@ -1277,14 +1288,7 @@ def _declared_app_peer_urls(cwd: Path) -> list[str] | None:
     Returns ``None`` when cwd is not an apx project or config cannot be
     loaded. An empty list means the project has no App peers to check.
     """
-    if not _is_apx_project(cwd):
-        return None
-    try:
-        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
-
-        cfg = effective_config_isolated(cwd)  # settings declared on the agent count (3d)
-    except Exception:
-        return None
+    cfg = _project_config(cwd)
     if cfg is None:
         return None
     from ._apps_authorization import _is_apps_https_url  # noqa: PLC0415
@@ -2065,14 +2069,7 @@ def check_memory_backend(cwd: Path, *, auth_ok: bool) -> Check | None:
     Returns ``None`` when no memory config is present (nothing to check).
     Skips the live probe when auth is not available.
     """
-    if not _is_apx_project(cwd):
-        return None
-    try:
-        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
-
-        cfg = effective_config_isolated(cwd)  # settings declared on the agent count (3d)
-    except Exception:
-        return None
+    cfg = _project_config(cwd)
     if cfg is None or cfg.memory is None:
         return None
 
@@ -2141,14 +2138,7 @@ def check_memory_retention(cwd: Path) -> Check | None:
     Managed reports that the platform states no retention — apx invents none.
     In-memory has nothing to report (rows end with the process).
     """
-    if not _is_apx_project(cwd):
-        return None
-    try:
-        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
-
-        cfg = effective_config_isolated(cwd)
-    except Exception:
-        return None
+    cfg = _project_config(cwd)
     if cfg is None or cfg.memory is None:
         return None
     mem = cfg.memory
@@ -2189,14 +2179,7 @@ def check_memory_pipeline(cwd: Path, *, auth_ok: bool) -> Check | None:
     Without one, nothing distills sessions into long-term memory: only what the
     agent saves with its memory tools is remembered.
     """
-    if not _is_apx_project(cwd):
-        return None
-    try:
-        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
-
-        cfg = effective_config_isolated(cwd)
-    except Exception:
-        return None
+    cfg = _project_config(cwd)
     if cfg is None or cfg.memory is None or cfg.session is None:
         return None
     if cfg.memory.type != "managed" or cfg.session.type != "managed":
@@ -2229,14 +2212,7 @@ def check_lakebase_deprecated(cwd: Path) -> Check | None:
 
     Offline: config only. The agent keeps working; the check names the move.
     """
-    if not _is_apx_project(cwd):
-        return None
-    try:
-        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
-
-        cfg = effective_config_isolated(cwd)
-    except Exception:
-        return None
+    cfg = _project_config(cwd)
     if cfg is None:
         return None
     from ._memory_wiring import LAKEBASE_DEPRECATION  # noqa: PLC0415
@@ -2326,14 +2302,7 @@ def check_abac_compute_floor(cwd: Path, *, auth_ok: bool) -> Check | None:
     Returns ``None`` when no data-governance declaration exists.
     """
     label = "ABAC compute floor"
-    if not _is_apx_project(cwd):
-        return None
-    try:
-        from ._doctor_durable import effective_config_isolated  # noqa: PLC0415
-
-        cfg = effective_config_isolated(cwd)  # settings declared on the agent count (3d)
-    except Exception:
-        return None
+    cfg = _project_config(cwd)
     if cfg is None or cfg.data is None:
         return None
 

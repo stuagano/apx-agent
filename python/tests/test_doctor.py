@@ -2221,3 +2221,25 @@ class TestCheckMlflowTracingConfig:
         check = doctor.check_mlflow_tracing_config(tmp_path)
         assert check.status is Status.OK
         assert "123" in check.detail
+
+
+def test_project_config_abstains_and_passes_through(tmp_path, monkeypatch):
+    # #1790: the shared load-or-None preamble behind the config-backed checks.
+    assert doctor._project_config(tmp_path) is None  # not an apx project
+
+    def boom(cwd):
+        raise RuntimeError("boom")
+
+    from apx_agent import AgentConfig
+    from apx_agent._project_gen import generate_project
+
+    generate_project(AgentConfig(name="native", target="durable_agent_server"), tmp_path)
+    monkeypatch.setattr("apx_agent._doctor_durable.effective_config_isolated", boom)
+    assert doctor._project_config(tmp_path) is None  # load failure abstains
+
+    monkeypatch.setattr("apx_agent._doctor_durable.effective_config_isolated", lambda cwd: None)
+    assert doctor._project_config(tmp_path) is None  # no config abstains
+
+    sentinel = AgentConfig(name="native", target="durable_agent_server")
+    monkeypatch.setattr("apx_agent._doctor_durable.effective_config_isolated", lambda cwd: sentinel)
+    assert doctor._project_config(tmp_path) is sentinel
