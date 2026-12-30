@@ -136,6 +136,16 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One load-or-None config preamble for the seven config-backed doctor checks (#1790).**
+  `_project_config(cwd)` in `_doctor.py` owns the not-an-apx-project /
+  isolated-load-failure / no-config abstention that `check_sub_agents`,
+  `_declared_app_peer_urls`, `check_memory_backend`, `check_memory_retention`,
+  `check_memory_pipeline`, `check_lakebase_deprecated` and
+  `check_abac_compute_floor` each duplicated; each keeps only its own field
+  guard (`cfg.sub_agents`, `cfg.memory`, `cfg.session`, `cfg.data`). Behavior
+  is unchanged, and `_declared_settings` still turns a load failure into a
+  FAIL check.
+
 - **One cwd-aware MODULE:ATTR importer for the four loaders (#1788).**
   `_module_spec.py` owns the parse (`parse_module_spec`) and the sys.path +
   import + getattr mechanics (`import_module_attr`) that `cli._load_agent`,
