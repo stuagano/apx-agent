@@ -7034,6 +7034,142 @@ class TestPullComments:
         assert "Could not read comments" in result.output
 
 
+_OKF_NO_WORKSPACE_ERROR = (
+    "Error: Could not connect to a workspace to read comments for c.s.\n"
+)
+
+
+def _seed_okf_project(tmp_path):
+    import json
+    from apx_agent._okf import OKFDocument, write_okf_bundle
+
+    apx = tmp_path / ".apx"
+    manifest = {
+        "catalog": "c",
+        "schema": "s",
+        "tables": {"pay_runs": ["gross_pay(decimal(6,2))"]},
+    }
+    write_okf_bundle(
+        manifest,
+        apx / "okf",
+        timestamp="z",
+        descriptions={"pay_runs": {"gross_pay": "Gross before deductions."}},
+    )
+    path = apx / "okf" / "tables" / "pay_runs.md"
+    doc = OKFDocument.parse(path.read_text())
+    doc.body = "# Overview\nPayroll facts.\n\n" + doc.body
+    path.write_text(doc.serialize())
+    (apx / "schema.json").write_text(json.dumps(manifest))
+    return apx
+
+
+class TestOkfLiveContext:
+    def test_no_workspace_raises_exact_error(self, tmp_path, monkeypatch):
+        # #1796: the shared helper owns the no-workspace ClickException.
+        from apx_agent import cli
+
+        _seed_okf_project(tmp_path)
+        monkeypatch.setattr(cli, "_make_ws_for_scaffold", lambda *a, **k: None)
+        read_live = MagicMock(side_effect=AssertionError("live read must not run"))
+        monkeypatch.setattr(cli, "_read_live_uc_comments", read_live)
+        monkeypatch.chdir(tmp_path)
+
+        with pytest.raises(click.ClickException) as raised:
+            cli._okf_live_context(None)
+        assert raised.value.message == (
+            "Could not connect to a workspace to read comments for c.s."
+        )
+        read_live.assert_not_called()
+
+    def test_commands_keep_exact_no_workspace_error(self, tmp_path, monkeypatch):
+        from apx_agent import cli
+        from apx_agent.cli import agents
+
+        _seed_okf_project(tmp_path)
+        monkeypatch.setattr(cli, "_make_ws_for_scaffold", lambda *a, **k: None)
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+        for args in (
+            ["pull-comments"],
+            ["push-comments", "--diff"],
+            ["drift-pr", "--direction", "push"],
+            ["drift-pr", "--direction", "pull"],
+        ):
+            result = runner.invoke(agents, args)
+            assert result.exit_code == 1, (args, result.output)
+            assert result.output == _OKF_NO_WORKSPACE_ERROR
+            assert result.stderr == _OKF_NO_WORKSPACE_ERROR
+            assert result.stdout == ""
+
+    def test_commands_use_shared_helper(self, tmp_path, monkeypatch):
+        from apx_agent import cli
+        from apx_agent.cli import agents
+
+        _seed_okf_project(tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        def boom(profile):
+            raise click.ClickException("shared-okf-live-context")
+
+        monkeypatch.setattr(cli, "_okf_live_context", boom)
+        runner = CliRunner()
+        for args in (
+            ["pull-comments"],
+            ["push-comments", "--diff"],
+            ["drift-pr", "--direction", "push"],
+        ):
+            result = runner.invoke(agents, args)
+            assert result.exit_code != 0, (args, result.output)
+            assert result.output == "Error: shared-okf-live-context\n"
+
+    def test_success_returns_project_workspace_and_live_comments(
+        self, tmp_path, monkeypatch
+    ):
+        from types import SimpleNamespace
+        from apx_agent import cli
+
+        _seed_okf_project(tmp_path)
+        fake_tables = [
+            SimpleNamespace(
+                name="pay_runs",
+                comment="Core payroll table.",
+                columns=[SimpleNamespace(name="gross_pay", comment="Gross.")],
+            )
+        ]
+        fake_ws = SimpleNamespace(
+            tables=SimpleNamespace(
+                list=lambda catalog_name, schema_name: fake_tables
+            )
+        )
+        monkeypatch.setattr(cli, "_make_ws_for_scaffold", lambda *a, **k: fake_ws)
+        monkeypatch.chdir(tmp_path)
+
+        ctx = cli._okf_live_context("prof")
+        assert ctx.project.catalog == "c"
+        assert ctx.project.schema == "s"
+        assert ctx.project.okf_root == tmp_path / ".apx" / "okf"
+        assert ctx.ws is fake_ws
+        assert ctx.live == {
+            "pay_runs": {"_table": "Core payroll table.", "gross_pay": "Gross."}
+        }
+
+    def test_comment_plan_matches_okf_diff_helpers(self, tmp_path):
+        from apx_agent import cli
+        from apx_agent._okf import (
+            diff_okf_uc_comments,
+            format_comment_diff,
+            okf_comments_for_uc,
+        )
+
+        apx = _seed_okf_project(tmp_path)
+        live = {"pay_runs": {"_table": "", "gross_pay": ""}}
+        desired = okf_comments_for_uc(apx / "okf")
+        expected = diff_okf_uc_comments(desired, live)
+        plan = cli._okf_uc_comment_plan(apx / "okf", live)
+        assert plan.changes == expected
+        assert plan.plan == format_comment_diff(expected)
+
+
 class TestPushComments:
     def _seed_okf(self, tmp_path):
         import json
