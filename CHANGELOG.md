@@ -136,6 +136,14 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One export-row builder for both `_normalise_trace` input shapes (#1794).**
+  `_export_row` in `_trace_export.py` assembles the flat Delta row that the
+  DataFrame-row and Trace-object branches of `_normalise_trace` used to build
+  separately, so a column added to the export table cannot land in one branch
+  and be missed in the other. Identity fields still come from each shape
+  (`trace_id` / `experiment_id` / `status` / timestamps); apx.* attrs, skip
+  cases, and root-span/tag precedence are unchanged.
+
 - **One column-spec builder for the three registry MERGEs (#1792).**
   `_merge_from_spec` in `_publish.py` derives the SELECT, UPDATE SET, INSERT
   and VALUES clauses of `_REGISTRY_MERGE`, `_SANDBOX_PREVIEW_MERGE` and
