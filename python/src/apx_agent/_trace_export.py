@@ -70,6 +70,38 @@ def _escape_sql(value: str | None) -> str:
     return sql_str_literal(value)
 
 
+def _export_row(
+    trace_id: str,
+    experiment_id: str,
+    status: str,
+    start_ms: Any,
+    exec_ms: Any,
+    attrs: dict[str, Any],
+) -> dict[str, Any]:
+    """Assemble one export-table row from identity fields and apx.* attrs.
+
+    Both ``_normalise_trace`` input shapes feed this builder so a column
+    added to the export table cannot land in one branch and be missed in
+    the other.
+    """
+    return {
+        "trace_id": trace_id,
+        "experiment_id": experiment_id,
+        "agent_name": attrs.get("apx.agent.name"),
+        "operation": attrs.get("apx.operation"),
+        "status": status,
+        "start_time_ms": _coerce_int(start_ms),
+        "execution_time_ms": _coerce_int(exec_ms),
+        "session_id": attrs.get("apx.session.id"),
+        "user_token_provided": _coerce_bool(attrs.get("apx.user.token_provided")),
+        "model_endpoint": attrs.get("apx.model.endpoint"),
+        "tool_count": _coerce_int(attrs.get("apx.tools.count")),
+        "governance_action": attrs.get("apx.governance.action"),
+        "governance_policy_id": attrs.get("apx.governance.policy_id"),
+        "tags": json.dumps({k: v for k, v in attrs.items() if k.startswith("apx.")}, default=str),
+    }
+
+
 def _normalise_trace(trace: Any) -> dict[str, Any] | None:
     """Pull the apx.* attributes off a Trace object into a flat dict.
 
@@ -83,22 +115,14 @@ def _normalise_trace(trace: Any) -> dict[str, Any] | None:
         trace_id = trace.get("trace_id") or trace.get("request_id")
         if not trace_id:
             return None
-        return {
-            "trace_id": str(trace_id),
-            "experiment_id": str(trace.get("experiment_id") or ""),
-            "agent_name": attrs.get("apx.agent.name"),
-            "operation": attrs.get("apx.operation"),
-            "status": str(trace.get("status") or ""),
-            "start_time_ms": _coerce_int(trace.get("timestamp_ms") or trace.get("start_time_ms")),
-            "execution_time_ms": _coerce_int(trace.get("execution_time_ms")),
-            "session_id": attrs.get("apx.session.id"),
-            "user_token_provided": _coerce_bool(attrs.get("apx.user.token_provided")),
-            "model_endpoint": attrs.get("apx.model.endpoint"),
-            "tool_count": _coerce_int(attrs.get("apx.tools.count")),
-            "governance_action": attrs.get("apx.governance.action"),
-            "governance_policy_id": attrs.get("apx.governance.policy_id"),
-            "tags": json.dumps({k: v for k, v in attrs.items() if k.startswith("apx.")}, default=str),
-        }
+        return _export_row(
+            str(trace_id),
+            str(trace.get("experiment_id") or ""),
+            str(trace.get("status") or ""),
+            trace.get("timestamp_ms") or trace.get("start_time_ms"),
+            trace.get("execution_time_ms"),
+            attrs,
+        )
     # Trace object case
     info = getattr(trace, "info", None)
     data = getattr(trace, "data", None)
@@ -118,22 +142,14 @@ def _normalise_trace(trace: Any) -> dict[str, Any] | None:
     root_attrs = dict(getattr(root, "attributes", {}) or {})
     tags = dict(getattr(info, "tags", {}) or {})
     attrs = {**tags, **root_attrs}  # span attrs take precedence
-    return {
-        "trace_id": str(trace_id),
-        "experiment_id": str(getattr(info, "experiment_id", "") or ""),
-        "agent_name": attrs.get("apx.agent.name"),
-        "operation": attrs.get("apx.operation"),
-        "status": str(getattr(info, "status", "") or ""),
-        "start_time_ms": _coerce_int(getattr(info, "timestamp_ms", None)),
-        "execution_time_ms": _coerce_int(getattr(info, "execution_time_ms", None)),
-        "session_id": attrs.get("apx.session.id"),
-        "user_token_provided": _coerce_bool(attrs.get("apx.user.token_provided")),
-        "model_endpoint": attrs.get("apx.model.endpoint"),
-        "tool_count": _coerce_int(attrs.get("apx.tools.count")),
-        "governance_action": attrs.get("apx.governance.action"),
-        "governance_policy_id": attrs.get("apx.governance.policy_id"),
-        "tags": json.dumps({k: v for k, v in attrs.items() if k.startswith("apx.")}, default=str),
-    }
+    return _export_row(
+        str(trace_id),
+        str(getattr(info, "experiment_id", "") or ""),
+        str(getattr(info, "status", "") or ""),
+        getattr(info, "timestamp_ms", None),
+        getattr(info, "execution_time_ms", None),
+        attrs,
+    )
 
 
 def _root_span(spans: list[Any]) -> Any:

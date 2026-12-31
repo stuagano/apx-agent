@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -83,6 +84,213 @@ def test_normalise_trace_object() -> None:
 def test_normalise_returns_none_when_no_trace_id() -> None:
     assert _normalise_trace({"tags": {}}) is None
     assert _normalise_trace(SimpleNamespace(info=None)) is None
+
+
+_SHARED_ATTRS: dict[str, Any] = {
+    "apx.agent.name": "triage",
+    "apx.operation": "predict",
+    "apx.session.id": "user:alice:thread-1",
+    "apx.user.token_provided": True,
+    "apx.model.endpoint": "https://fake.cloud.databricks.com/serving-endpoints/demo",
+    "apx.tools.count": 5,
+    "apx.governance.action": "allow",
+    "apx.governance.policy_id": "pol-1",
+    "mlflow.traceName": "ignored",
+}
+
+_UNSET = object()
+
+
+def _dataframe_row(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "trace_id": "tr-shared",
+        "experiment_id": "exp-1",
+        "tags": dict(_SHARED_ATTRS),
+        "status": "OK",
+        "timestamp_ms": 1700000000000,
+        "execution_time_ms": 1234,
+    }
+    row.update(overrides)
+    return row
+
+
+def _trace_object(
+    *,
+    tags: dict[str, Any] | None = None,
+    span_attrs: dict[str, Any] | None = None,
+    spans: list[SimpleNamespace] | None = None,
+    info: Any = _UNSET,
+    data: Any = _UNSET,
+) -> SimpleNamespace:
+    if span_attrs is None:
+        span_attrs = dict(_SHARED_ATTRS)
+    if spans is None:
+        spans = [SimpleNamespace(attributes=span_attrs, parent_id=None)]
+    if info is _UNSET:
+        info = SimpleNamespace(
+            trace_id="tr-shared",
+            experiment_id="exp-1",
+            status="OK",
+            timestamp_ms=1700000000000,
+            execution_time_ms=1234,
+            tags={} if tags is None else tags,
+        )
+    if data is _UNSET:
+        data = SimpleNamespace(spans=spans)
+    return SimpleNamespace(info=info, data=data)
+
+
+def test_normalise_dataframe_and_trace_object_build_identical_rows() -> None:
+    """Both input shapes that describe the same trace must emit the same export row."""
+    row = _normalise_trace(_dataframe_row())
+    obj = _normalise_trace(_trace_object())
+    assert row is not None
+    assert obj is not None
+    assert row == obj
+    assert row["trace_id"] == "tr-shared"
+    assert row["experiment_id"] == "exp-1"
+    assert row["status"] == "OK"
+    assert row["start_time_ms"] == 1700000000000
+    assert row["execution_time_ms"] == 1234
+    assert row["agent_name"] == "triage"
+    assert row["operation"] == "predict"
+    assert row["session_id"] == "user:alice:thread-1"
+    assert row["user_token_provided"] is True
+    assert row["model_endpoint"] == "https://fake.cloud.databricks.com/serving-endpoints/demo"
+    assert row["tool_count"] == 5
+    assert row["governance_action"] == "allow"
+    assert row["governance_policy_id"] == "pol-1"
+    assert "mlflow.traceName" not in row["tags"]
+    assert "apx.agent.name" in row["tags"]
+
+
+def test_normalise_skip_cases_for_both_input_shapes() -> None:
+    """Unusable traces stay skipped: no trace_id, no info, no spans."""
+    assert _normalise_trace({"tags": dict(_SHARED_ATTRS)}) is None
+    assert _normalise_trace({"request_id": "", "tags": {}}) is None
+    assert _normalise_trace(_trace_object(info=None)) is None
+    assert _normalise_trace(
+        _trace_object(
+            info=SimpleNamespace(
+                trace_id=None,
+                request_id=None,
+                experiment_id="exp-1",
+                status="OK",
+                timestamp_ms=1,
+                execution_time_ms=2,
+                tags={},
+            )
+        )
+    ) is None
+    assert _normalise_trace(_trace_object(spans=[])) is None
+    assert _normalise_trace(_trace_object(data=None)) is None
+    assert _normalise_trace(_trace_object(data=SimpleNamespace(spans=None))) is None
+
+
+def test_normalise_request_id_fallback_matches_across_shapes() -> None:
+    row = _normalise_trace({"request_id": "req-1", "tags": {}})
+    obj = _normalise_trace(
+        _trace_object(
+            info=SimpleNamespace(
+                trace_id=None,
+                request_id="req-1",
+                experiment_id=None,
+                status=None,
+                timestamp_ms=None,
+                execution_time_ms=None,
+                tags={},
+            ),
+            span_attrs={},
+        )
+    )
+    assert row is not None
+    assert obj is not None
+    assert row == obj
+    assert row["trace_id"] == "req-1"
+    assert row["experiment_id"] == ""
+    assert row["status"] == ""
+    assert row["start_time_ms"] is None
+    assert row["execution_time_ms"] is None
+
+
+def test_normalise_dataframe_reads_attributes_when_tags_missing() -> None:
+    from_attrs = _normalise_trace(
+        {
+            "trace_id": "tr-attrs",
+            "attributes": {"apx.agent.name": "from-attrs"},
+            "status": "OK",
+        }
+    )
+    empty_tags = _normalise_trace(
+        {
+            "trace_id": "tr-attrs",
+            "tags": {},
+            "attributes": {"apx.agent.name": "from-attrs"},
+            "status": "OK",
+        }
+    )
+    assert from_attrs is not None
+    assert empty_tags is not None
+    assert from_attrs == empty_tags
+    assert from_attrs["agent_name"] == "from-attrs"
+
+
+def test_normalise_dataframe_start_time_ms_fallback() -> None:
+    norm = _normalise_trace(
+        {"trace_id": "tr-start", "tags": {}, "start_time_ms": 99, "status": "OK"}
+    )
+    assert norm is not None
+    assert norm["start_time_ms"] == 99
+
+
+def test_normalise_root_span_and_tag_precedence() -> None:
+    """Root-span attrs win over a child listed first, and over info.tags."""
+    child = SimpleNamespace(
+        attributes={"apx.agent.name": "child", "apx.operation": "child-op"},
+        parent_id="root",
+    )
+    root = SimpleNamespace(
+        attributes={"apx.agent.name": "root", "apx.operation": "from-span"},
+        parent_id=None,
+    )
+    norm = _normalise_trace(
+        _trace_object(
+            tags={"apx.agent.name": "from-tag", "apx.session.id": "sess-tag"},
+            spans=[child, root],
+            info=SimpleNamespace(
+                trace_id="tr-p",
+                experiment_id="e",
+                status="OK",
+                timestamp_ms=1,
+                execution_time_ms=2,
+                tags={"apx.agent.name": "from-tag", "apx.session.id": "sess-tag"},
+            ),
+        )
+    )
+    assert norm is not None
+    assert norm["agent_name"] == "root"
+    assert norm["operation"] == "from-span"
+    assert norm["session_id"] == "sess-tag"
+    assert '"apx.agent.name": "root"' in norm["tags"]
+    assert "from-tag" not in norm["tags"]
+    assert "child" not in norm["tags"]
+
+
+def test_normalise_both_shapes_use_shared_export_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both branches must assemble the row through ``_export_row``."""
+    from apx_agent import _trace_export
+
+    calls: list[Any] = []
+    real = _trace_export._export_row
+
+    def _wrapped(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(args if args else kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_trace_export, "_export_row", _wrapped)
+    assert _trace_export._normalise_trace(_dataframe_row()) is not None
+    assert _trace_export._normalise_trace(_trace_object()) is not None
+    assert len(calls) == 2
 
 
 # ---------------------------------------------------------------------------
