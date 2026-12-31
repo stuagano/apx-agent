@@ -136,6 +136,15 @@ All notable changes to apx-agent. Format loosely follows
 
 ### Changed
 
+- **One OKF live-comments preamble for pull-comments, push-comments and drift-pr (#1796).**
+  `_okf_live_context(profile)` in `cli.py` owns the `_require_okf_project` /
+  `_make_ws_for_scaffold` / no-workspace `ClickException` /
+  `_read_live_uc_comments` setup the three commands duplicated, and
+  `_okf_uc_comment_plan` owns the `okf_comments_for_uc` →
+  `diff_okf_uc_comments` → `format_comment_diff` step shared by
+  `push-comments` and `drift-pr --direction push`. Command output and error
+  text are unchanged.
+
 - **One export-row builder for both `_normalise_trace` input shapes (#1794).**
   `_export_row` in `_trace_export.py` assembles the flat Delta row that the
   DataFrame-row and Trace-object branches of `_normalise_trace` used to build

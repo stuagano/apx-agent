@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         ResolvedAppDependency,
     )
     from ._models import AgentConfig
+    from ._okf import CommentDiff
     from ._registry import RegistryTables
     from databricks.sdk import WorkspaceClient
 
@@ -5332,6 +5333,55 @@ def _read_live_uc_comments(ws: "Any", catalog: str, schema: str) -> dict:
     return comments
 
 
+class _OkfLiveContext(NamedTuple):
+    """OKF project, workspace client, and live UC comments for comment sync."""
+
+    project: _OkfProject
+    ws: Any
+    live: dict
+
+
+def _okf_live_context(profile: str | None) -> _OkfLiveContext:
+    """Shared OKF project / workspace / live-comment setup (#1796).
+
+    Used by ``pull-comments``, ``push-comments`` and ``drift-pr``. Raises the
+    same ClickException the three commands used to raise inline when the
+    workspace client cannot be built.
+    """
+    project = _require_okf_project()
+    catalog, schema = project.catalog, project.schema
+    ws = _make_ws_for_scaffold(profile)
+    if ws is None:
+        raise click.ClickException(
+            f"Could not connect to a workspace to read comments for {catalog}.{schema}."
+        )
+    return _OkfLiveContext(
+        project=project,
+        ws=ws,
+        live=_read_live_uc_comments(ws, catalog, schema),
+    )
+
+
+class _OkfCommentPlan(NamedTuple):
+    """OKF→UC comment diff plus the formatted plan text."""
+
+    changes: list[CommentDiff]
+    plan: str
+
+
+def _okf_uc_comment_plan(okf_root: Path, live: dict) -> _OkfCommentPlan:
+    """Diff curated OKF comments against a live UC snapshot and format the plan."""
+    from ._okf import (
+        diff_okf_uc_comments,
+        format_comment_diff,
+        okf_comments_for_uc,
+    )
+
+    desired = okf_comments_for_uc(okf_root)
+    changes = diff_okf_uc_comments(desired, live)
+    return _OkfCommentPlan(changes=changes, plan=format_comment_diff(changes))
+
+
 @agents.command("pull-comments")
 @click.option("--profile", default=None,
               help="Databricks CLI profile to read UC comments with. "
@@ -5348,15 +5398,13 @@ def pull_comments(profile: str | None, overwrite: bool) -> None:
     """
     from ._okf import apply_uc_comments
 
-    project = _require_okf_project()
-    catalog, schema, okf_root = project.catalog, project.schema, project.okf_root
-    ws = _make_ws_for_scaffold(profile)
-    if ws is None:
-        raise click.ClickException(
-            f"Could not connect to a workspace to read comments for {catalog}.{schema}."
-        )
-    comments = _read_live_uc_comments(ws, catalog, schema)
-    n = apply_uc_comments(okf_root, comments, overwrite=overwrite)
+    ctx = _okf_live_context(profile)
+    catalog, schema, okf_root = (
+        ctx.project.catalog,
+        ctx.project.schema,
+        ctx.project.okf_root,
+    )
+    n = apply_uc_comments(okf_root, ctx.live, overwrite=overwrite)
     click.echo(
         f"pull-comments: enriched {n} table{'s' if n != 1 else ''} in {okf_root} "
         f"from {catalog}.{schema} (read-only)."
@@ -5387,25 +5435,19 @@ def push_comments(
     never blanks an existing UC comment. Writes run as the CLI identity via
     the SQL warehouse (requires UC MODIFY).
     """
-    from ._okf import (
-        diff_okf_uc_comments,
-        format_comment_diff,
-        okf_comments_for_uc,
-    )
     from ._sql import run_sql
     from ._sql_escape import sql_escape
 
-    project = _require_okf_project()
-    catalog, schema, okf_root = project.catalog, project.schema, project.okf_root
-    ws = _make_ws_for_scaffold(profile)
-    if ws is None:
-        raise click.ClickException(
-            f"Could not connect to a workspace to read comments for {catalog}.{schema}."
-        )
-    desired = okf_comments_for_uc(okf_root)
-    live = _read_live_uc_comments(ws, catalog, schema)
-    changes = diff_okf_uc_comments(desired, live)
-    click.echo(format_comment_diff(changes))
+    ctx = _okf_live_context(profile)
+    catalog, schema, okf_root = (
+        ctx.project.catalog,
+        ctx.project.schema,
+        ctx.project.okf_root,
+    )
+    ws = ctx.ws
+    comment_plan = _okf_uc_comment_plan(okf_root, ctx.live)
+    changes = comment_plan.changes
+    click.echo(comment_plan.plan)
     if not changes:
         click.echo(f"push-comments: {catalog}.{schema} already matches OKF.")
         return
@@ -5586,28 +5628,22 @@ def drift_pr(
     """
     from datetime import datetime, timezone
 
-    from ._okf import (
-        apply_uc_comments,
-        diff_okf_uc_comments,
-        format_comment_diff,
-        okf_comments_for_uc,
-    )
+    from ._okf import apply_uc_comments
 
-    project = _require_okf_project()
-    catalog, schema, okf_root = project.catalog, project.schema, project.okf_root
-    ws = _make_ws_for_scaffold(profile)
-    if ws is None:
-        raise click.ClickException(
-            f"Could not connect to a workspace to read comments for {catalog}.{schema}."
-        )
-    live = _read_live_uc_comments(ws, catalog, schema)
+    ctx = _okf_live_context(profile)
+    catalog, schema, okf_root = (
+        ctx.project.catalog,
+        ctx.project.schema,
+        ctx.project.okf_root,
+    )
+    live = ctx.live
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     repo = _git_repo_root(Path.cwd())
 
     if direction == "push":
-        desired = okf_comments_for_uc(okf_root)
-        changes = diff_okf_uc_comments(desired, live)
-        plan = format_comment_diff(changes)
+        comment_plan = _okf_uc_comment_plan(okf_root, live)
+        changes = comment_plan.changes
+        plan = comment_plan.plan
         click.echo(plan)
         if not changes:
             click.echo(f"drift-pr: {catalog}.{schema} already matches OKF — no PR.")
